@@ -7,15 +7,20 @@
 //! failure returns `None`, which makes the caller reopen the directory through the
 //! portable `read_dir` reference path.
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::fs::File;
 use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::{Attrs, EntryKind, compose_ns};
 
 const BUFFER_BYTES: usize = 64 * 1024;
+/// Cap retained scratch capacity across directories so a single huge directory never pins
+/// hundreds of KiB per worker thread (`RETAINED_NAME_BYTES` + `RETAINED_ENTRIES * 64 B` ≈
+/// 24 KiB per worker, covering >99% of directories while keeping multi-worker RSS flat).
+const RETAINED_NAME_BYTES: usize = 8 * 1024;
+const RETAINED_ENTRIES: usize = 256;
 
 // libc exposes the bulk call and the other attr.h constants, but not this one.
 const ATTR_CMN_ERROR: libc::attrgroup_t = 0x2000_0000;
@@ -43,19 +48,65 @@ const REQUESTED_DIRECTORY: libc::attrgroup_t =
     libc::ATTR_DIR_MOUNTSTATUS | libc::ATTR_DIR_ALLOCSIZE | libc::ATTR_DIR_DATALENGTH;
 const REQUESTED_FILE: libc::attrgroup_t = libc::ATTR_FILE_ALLOCSIZE | libc::ATTR_FILE_DATALENGTH;
 
-pub(super) struct Entry {
-    pub(super) name: OsString,
+pub(super) struct Entry<'a> {
+    pub(super) name: &'a OsStr,
     pub(super) kind: EntryKind,
     pub(super) attrs: Attrs,
 }
 
+struct BulkEntry {
+    name_start: u32,
+    name_end: u32,
+    kind: EntryKind,
+    attrs: Attrs,
+}
+
+pub(super) struct Listing<'a> {
+    names: &'a [u8],
+    entries: std::vec::Drain<'a, BulkEntry>,
+}
+
+impl<'a> Iterator for Listing<'a> {
+    type Item = Entry<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let entry = self.entries.next()?;
+        let start = entry.name_start as usize;
+        let end = entry.name_end as usize;
+        Some(Entry {
+            name: OsStr::from_bytes(&self.names[start..end]),
+            kind: entry.kind,
+            attrs: entry.attrs,
+        })
+    }
+}
+
 pub(super) struct Reader {
     buffer: Box<[u8]>,
+    names: Vec<u8>,
+    entries: Vec<BulkEntry>,
 }
 
 impl Reader {
     pub(super) fn new() -> Self {
-        Self { buffer: vec![0; BUFFER_BYTES].into_boxed_slice() }
+        Self {
+            buffer: vec![0; BUFFER_BYTES].into_boxed_slice(),
+            names: Vec::new(),
+            entries: Vec::new(),
+        }
+    }
+
+    /// Release oversized scratch allocations back to the allocator once a huge directory
+    /// finishes so worker threads do not pin peak buffers across the rest of the walk.
+    pub(super) fn trim_scratch(&mut self) {
+        self.names.clear();
+        if self.names.capacity() > RETAINED_NAME_BYTES {
+            self.names = Vec::new();
+        }
+        self.entries.clear();
+        if self.entries.capacity() > RETAINED_ENTRIES {
+            self.entries = Vec::new();
+        }
     }
 
     /// Read one complete directory, or decline so the portable backend can retry it.
@@ -68,27 +119,32 @@ impl Reader {
     /// This backend replaces `read_dir` *and* the per-entry `stat` in one call, so a
     /// successful read reports both. That is the point of the backend, and counting it
     /// this way is what makes the saving legible beside the portable path.
-    pub(super) fn read(&mut self, path: &Path) -> Option<Vec<Entry>> {
+    pub(super) fn read(&mut self, path: &Path) -> Option<Listing<'_>> {
         // A test hook injects into per-entry lookups and listings, which only the portable
         // path makes.
         #[cfg(test)]
         if super::walk_hook_covers(path) {
             return None;
         }
-        let (entries, enumeration_calls) = self.read_bulk(path)?;
+        self.trim_scratch();
+        let Some(enumeration_calls) = self.read_bulk(path) else {
+            self.trim_scratch();
+            return None;
+        };
+        let entry_count = self.entries.len() as u64;
         crate::counters::bump(|c| {
             c.dir_opens += 1;
-            c.dir_entries += entries.len() as u64;
-            c.stats += entries.len() as u64;
+            c.dir_entries += entry_count;
+            c.stats += entry_count;
             // Counted only on a complete successful read, matching `dir_opens`: a
             // declined directory is retried by the portable backend, and counting on
             // each syscall would double those retries.
             c.dir_enumeration_calls += enumeration_calls;
         });
-        Some(entries)
+        Some(Listing { names: &self.names, entries: self.entries.drain(..) })
     }
 
-    fn read_bulk(&mut self, path: &Path) -> Option<(Vec<Entry>, u64)> {
+    fn read_bulk(&mut self, path: &Path) -> Option<u64> {
         let directory = File::open(path).ok()?;
         let mut request = libc::attrlist {
             bitmapcount: libc::ATTR_BIT_MAP_COUNT,
@@ -99,7 +155,6 @@ impl Reader {
             fileattr: REQUESTED_FILE,
             forkattr: 0,
         };
-        let mut entries = Vec::new();
         let mut enumeration_calls = 0u64;
 
         loop {
@@ -122,7 +177,7 @@ impl Reader {
             }
             enumeration_calls = enumeration_calls.saturating_add(1);
             if count == 0 {
-                return Some((entries, enumeration_calls));
+                return Some(enumeration_calls);
             }
 
             let count = usize::try_from(count).ok()?;
@@ -133,9 +188,12 @@ impl Reader {
                 if length < size_of::<u32>() || end > self.buffer.len() {
                     return None;
                 }
-                let entry = parse_entry(&self.buffer[offset..end])?;
-                if entry.name != "." && entry.name != ".." {
-                    entries.push(entry);
+                let (name, kind, attrs) = parse_entry(&self.buffer[offset..end])?;
+                if name != b"." && name != b".." {
+                    let start = u32::try_from(self.names.len()).ok()?;
+                    self.names.extend_from_slice(name);
+                    let name_end = u32::try_from(self.names.len()).ok()?;
+                    self.entries.push(BulkEntry { name_start: start, name_end, kind, attrs });
                 }
                 offset = end;
             }
@@ -143,7 +201,7 @@ impl Reader {
     }
 }
 
-fn parse_entry(record: &[u8]) -> Option<Entry> {
+fn parse_entry(record: &[u8]) -> Option<(&[u8], EntryKind, Attrs)> {
     let mut cursor = Cursor::new(record);
     let declared = usize::try_from(cursor.u32()?).ok()?;
     if declared != record.len() {
@@ -238,10 +296,10 @@ fn parse_entry(record: &[u8]) -> Option<Entry> {
         return None;
     }
 
-    Some(Entry {
-        name: OsString::from_vec(name.to_vec()),
+    Some((
+        name,
         kind,
-        attrs: Attrs {
+        Attrs {
             size,
             allocated,
             mtime_ns: compose_ns(mtime.0, mtime.1),
@@ -251,7 +309,7 @@ fn parse_entry(record: &[u8]) -> Option<Entry> {
             // from Darwin's signed 32-bit dev_t.
             dev: u64::from_ne_bytes(i64::from(dev).to_ne_bytes()),
         },
-    })
+    ))
 }
 
 fn read_u32(bytes: &[u8]) -> Option<u32> {
@@ -377,11 +435,11 @@ mod tests {
             })
             .collect();
 
-        let actual: BTreeMap<_, _> = Reader::new()
+        let mut reader = Reader::new();
+        let actual: BTreeMap<_, _> = reader
             .read(directory.path())
             .expect("APFS supports the requested bulk attributes")
-            .into_iter()
-            .map(|entry| (entry.name, (entry.kind, entry.attrs)))
+            .map(|entry| (entry.name.to_os_string(), (entry.kind, entry.attrs)))
             .collect();
 
         assert_eq!(actual, expected);
@@ -391,9 +449,9 @@ mod tests {
     fn parser_accepts_only_complete_in_bounds_records() {
         let valid = valid_file_record();
         assert_eq!(
-            parse_entry(&valid).map(|entry| (entry.name, entry.kind, entry.attrs)),
+            parse_entry(&valid),
             Some((
-                OsString::from("file"),
+                &b"file"[..],
                 EntryKind::File,
                 Attrs {
                     size: 7,
@@ -458,6 +516,46 @@ mod tests {
             4 + size_of::<libc::attribute_set_t>() + size_of::<u32>() + 2 * size_of::<u32>();
         signed_device[device_position..device_position + 4]
             .copy_from_slice(&(-1_i32).to_ne_bytes());
-        assert_eq!(parse_entry(&signed_device).map(|entry| entry.attrs.dev), Some(u64::MAX));
+        assert_eq!(parse_entry(&signed_device).map(|(_, _, attrs)| attrs.dev), Some(u64::MAX));
+    }
+
+    #[test]
+    fn reader_reuses_and_bounds_scratch_without_leaking_previous_directory_entries() {
+        let first = tempfile::tempdir().expect("first dir");
+        let second = tempfile::tempdir().expect("second dir");
+        let empty = tempfile::tempdir().expect("empty dir");
+        fs::write(first.path().join("alpha.txt"), b"1").expect("alpha");
+        fs::write(first.path().join("beta.txt"), b"22").expect("beta");
+        fs::write(second.path().join("gamma.rs"), b"333").expect("gamma");
+
+        let mut reader = Reader::new();
+        // Pre-oversize scratch buffers to confirm `read` trims them back toward the retention caps.
+        reader.names.reserve(RETAINED_NAME_BYTES * 2);
+        reader.entries.reserve(RETAINED_ENTRIES * 2);
+        let oversized_names = reader.names.capacity();
+        let oversized_entries = reader.entries.capacity();
+
+        let first_names: Vec<_> = reader
+            .read(first.path())
+            .expect("first listing")
+            .map(|entry| entry.name.to_os_string())
+            .collect();
+        assert_eq!(first_names.len(), 2);
+        assert!(reader.names.capacity() < oversized_names);
+        assert!(reader.entries.capacity() < oversized_entries);
+
+        let second_names: Vec<_> = reader
+            .read(second.path())
+            .expect("second listing")
+            .map(|entry| entry.name.to_os_string())
+            .collect();
+        assert_eq!(second_names, vec![std::ffi::OsString::from("gamma.rs")]);
+
+        let empty_names: Vec<_> = reader
+            .read(empty.path())
+            .expect("empty listing")
+            .map(|entry| entry.name.to_os_string())
+            .collect();
+        assert_eq!(empty_names, Vec::<std::ffi::OsString>::new());
     }
 }

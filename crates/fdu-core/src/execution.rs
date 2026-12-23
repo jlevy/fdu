@@ -1281,6 +1281,21 @@ fn run_roots(
     }
     let aliases = roots.aliases();
     let aliases = (!aliases.is_empty()).then_some(&aliases);
+    let mut pool_workers = crate::scan::multi_root_worker_budget(delivery.workers.scan);
+    if request.request().basis.content.is_enabled() && delivery.workers.analysis != 0 {
+        pool_workers = pool_workers.min(delivery.workers.analysis);
+    }
+    if pool_workers > 1 && count >= pool_workers {
+        return run_roots_parallel(
+            request,
+            delivery,
+            inventory,
+            collect_scan_diagnostics,
+            progress,
+            aliases,
+            pool_workers,
+        );
+    }
     let mut states = Vec::with_capacity(count);
     let mut saves = Vec::with_capacity(count);
     let mut performance = Vec::with_capacity(count);
@@ -1316,6 +1331,128 @@ fn run_roots(
         if collect_scan_diagnostics {
             diagnostics.push(run.diagnostics);
         }
+    }
+    // Every root is walked, so no write can land inside one while it is.
+    let pending = crate::spawn_saves(saves, progress);
+    Ok(RootsRun { states, pending, performance, diagnostics })
+}
+
+/// Execute many roots across one bounded worker pool (`pool_workers` threads, each running
+/// its claimed roots inline with 1 scan worker and 1 analysis worker) instead of spawning a
+/// fresh thread pool per root (`fdu-ich9`, `H222`).
+///
+/// Results, saves, diagnostics, and first-error / alias-overlap refusal order are assembled
+/// strictly in request order `0..count`, matching sequential [`run_roots`] identically.
+fn run_roots_parallel(
+    request: &RootsRequest,
+    delivery: &Delivery,
+    inventory: InventoryRequirement,
+    collect_scan_diagnostics: bool,
+    progress: Option<&Progress>,
+    aliases: Option<&RootAliases>,
+    pool_workers: usize,
+) -> Result<RootsRun> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    enum RootOutcome {
+        Ok(Box<RootRun>),
+        Err(Error),
+        Reached { save: Option<crate::SaveJob>, other: usize, at: std::path::PathBuf },
+    }
+
+    let roots = request.roots();
+    let items: Vec<(&NamedRoot, Request)> = request.per_root().collect();
+    let count = items.len();
+    let mut worker_delivery = delivery.clone();
+    worker_delivery.workers.scan = Some(1);
+    worker_delivery.workers.analysis = 1;
+
+    let next = AtomicUsize::new(0);
+    let first_failure = AtomicUsize::new(usize::MAX);
+    let outcomes: Mutex<Vec<Option<RootOutcome>>> = Mutex::new((0..count).map(|_| None).collect());
+
+    std::thread::scope(|scope| {
+        for _ in 0..pool_workers {
+            let items = &items;
+            let worker_delivery = &worker_delivery;
+            let next = &next;
+            let first_failure = &first_failure;
+            let outcomes = &outcomes;
+            scope.spawn(move || {
+                let _counter_guard = crate::counters::thread_flush_guard();
+                loop {
+                    let position = next.fetch_add(1, Ordering::Relaxed);
+                    if position >= count || position > first_failure.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let (root, root_request) = &items[position];
+                    if let Some(progress) = progress {
+                        progress.enter_root(position, count);
+                    }
+                    let ran = worker_delivery.for_canonical_root(&root.path).and_then(|delivery| {
+                        run_root(
+                            root_request,
+                            &delivery,
+                            inventory,
+                            collect_scan_diagnostics,
+                            progress,
+                            aliases.map(|aliases| (aliases, position)),
+                        )
+                    });
+                    let outcome = match ran {
+                        Ok(run) => match validate_state_root(&run.state, root) {
+                            Err(error) => {
+                                first_failure.fetch_min(position, Ordering::Release);
+                                RootOutcome::Err(error)
+                            }
+                            Ok(()) => {
+                                if let Some((other, at)) = run.reached {
+                                    first_failure.fetch_min(position, Ordering::Release);
+                                    RootOutcome::Reached { save: run.save, other, at }
+                                } else {
+                                    RootOutcome::Ok(Box::new(run))
+                                }
+                            }
+                        },
+                        Err(error) => {
+                            first_failure.fetch_min(position, Ordering::Release);
+                            RootOutcome::Err(for_root(error, root, true))
+                        }
+                    };
+                    outcomes.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[position] =
+                        Some(outcome);
+                }
+            });
+        }
+    });
+
+    let mut states = Vec::with_capacity(count);
+    let mut saves = Vec::with_capacity(count);
+    let mut performance = Vec::with_capacity(count);
+    let mut diagnostics = Vec::with_capacity(if collect_scan_diagnostics { count } else { 0 });
+    let slots = outcomes.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (position, slot) in slots.into_iter().enumerate() {
+        match slot.expect("every root up to the first failure ran") {
+            RootOutcome::Ok(run) => {
+                let run = *run;
+                saves.extend(run.save);
+                states.push(run.state);
+                performance.push(run.performance);
+                if collect_scan_diagnostics {
+                    diagnostics.push(run.diagnostics);
+                }
+            }
+            RootOutcome::Err(error) => return Err(failed(error, saves, progress)),
+            RootOutcome::Reached { save, other, at } => {
+                saves.extend(save);
+                let refusal = roots.reached_inside(position, other, &at);
+                return Err(failed(Error::InvalidRequest(refusal), saves, progress));
+            }
+        }
+    }
+    if let Some(progress) = progress {
+        progress.enter_root(count - 1, count);
     }
     // Every root is walked, so no write can land inside one while it is.
     let pending = crate::spawn_saves(saves, progress);
@@ -5814,5 +5951,97 @@ mod tests {
         assert!(snapshot_path.exists(), "dropping PreparedCapture must finish its snapshot write");
         let loaded = crate::snapshot::load(&snapshot_path).expect("load saved snapshot");
         assert!(loaded.is_some(), "saved snapshot must be complete and readable");
+    }
+
+    #[test]
+    fn parallel_multi_root_pool_matches_sequential_order_errors_and_progress() {
+        let base = tempfile::tempdir().expect("tempdir");
+        let root_count = 12usize;
+        let mut paths = Vec::with_capacity(root_count);
+        for i in 0..root_count {
+            let dir = base.path().join(format!("root-{i:02}"));
+            fs::create_dir_all(dir.join("sub")).expect("dir");
+            fs::write(dir.join("a.rs"), format!("fn r{i}() {{}}\n")).expect("rs");
+            fs::write(dir.join("sub/b.txt"), "x".repeat(i + 1)).expect("txt");
+            paths.push(dir);
+        }
+        let roots = Roots::resolve(&paths).expect("resolve 12 roots");
+
+        // (a) Parallel pool matches sequential (scan=1) on both folded Tree and Summary tiers,
+        // and progress ends deterministically at the final root with exact cumulative sums.
+        for view in [ViewSpec::Tree, ViewSpec::Summary] {
+            let query = Query { views: vec![view], ..Query::default() };
+            let (request, base_delivery) =
+                roots_split(&roots, &config(CachePolicy::Off, None), &query);
+            let mut seq_delivery = base_delivery.clone();
+            seq_delivery.workers.scan = Some(1);
+            let mut par_delivery = base_delivery.clone();
+            par_delivery.workers.scan = Some(4);
+
+            let seq = prepare_roots_report(&request, &seq_delivery).expect("sequential");
+            let progress = Progress::new();
+            let par = prepare_roots_report_with_progress(&request, &par_delivery, &progress)
+                .expect("par");
+            assert_eq!(par.performance.len(), root_count);
+            assert_eq!(par.performance, seq.performance, "view={view:?}");
+            let mut par_report = par.report;
+            let mut seq_report = seq.report;
+            let pinned = SystemTime::UNIX_EPOCH;
+            for report in [&mut par_report, &mut seq_report] {
+                report.provenance.generated_at = pinned;
+                report.provenance.scan_started_at = Some(pinned);
+                report.provenance.tiers.entries.observed_at_ns = Some(0);
+                report.age_reference_ns = Some(0);
+            }
+            let par_json = crate::report_format::render(
+                &par_report,
+                crate::report_format::Format::Json,
+                false,
+            )
+            .expect("par json");
+            let seq_json = crate::report_format::render(
+                &seq_report,
+                crate::report_format::Format::Json,
+                false,
+            )
+            .expect("seq json");
+            assert_eq!(par_json, seq_json, "view={view:?}");
+            let sum = PerformanceSummary::sum(&par.performance);
+            let snap = progress.snapshot();
+            assert_eq!(snap.root, Some((root_count as u64 - 1, root_count as u64)));
+            assert_eq!(
+                (snap.files, snap.bytes, snap.allocated),
+                (sum.walked_files, sum.walked_bytes, sum.walked_allocated)
+            );
+        }
+
+        // (b) Multiple vanishing roots fail with the lowest-index root's error and save only
+        // earlier roots (`0..first_failing`), matching sequential `run_roots`.
+        let cache = tempfile::tempdir().expect("cache");
+        let query = Query { views: vec![ViewSpec::Tree], ..Query::default() };
+        let (request, base_delivery) = roots_split(&roots, &config(CachePolicy::On, None), &query);
+        let mut par_delivery = under(cache.path(), &base_delivery);
+        par_delivery.workers.scan = Some(4);
+        let snap_paths: Vec<PathBuf> = roots
+            .as_slice()
+            .iter()
+            .map(|root| {
+                crate::default_cache_path_in(&root.path, Some(cache.path()))
+                    .expect("cache path")
+                    .expect("dir cache path")
+            })
+            .collect();
+        fs::remove_dir_all(&paths[3]).expect("remove root 3");
+        fs::remove_dir_all(&paths[9]).expect("remove root 9");
+        let error = prepare_roots_report(&request, &par_delivery).expect_err("root 3 vanished");
+        let label3 = &roots.as_slice()[3].label;
+        assert!(matches!(&error, Error::Io { path, .. } if path == label3), "{error}");
+        for (idx, snap) in snap_paths.iter().enumerate() {
+            if idx < 3 {
+                assert!(snap.exists(), "root {idx} before failure must be saved");
+            } else {
+                assert!(!snap.exists(), "root {idx} at/after failure must not be saved");
+            }
+        }
     }
 }

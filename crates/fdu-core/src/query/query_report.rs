@@ -4802,12 +4802,14 @@ fn root_file_rows(
         *row_measures_omitted = true;
     }
     if let Some(measuring) = requested_measuring.filter(|_| include_row_measures) {
-        let members = walked.map_or(source, |walked| walked.members.as_slice());
         // A symlink or other entry counts no regular file, so it carries no measure.
         let counts = |kind: EntryKind| matches!(kind, EntryKind::File | EntryKind::Dir);
         let paths =
             rows.iter().filter(|row| counts(row.kind)).map(|row| (row.path.as_path(), row.kind));
-        let mut measures = count_members(index, held, measuring, members, paths);
+        let mut measures = match walked {
+            Some(walked) => count_members(index, held, measuring, &walked.members, paths),
+            None => count_unfiltered_index(index, held, measuring, paths),
+        };
         for row in rows.iter_mut().filter(|row| counts(row.kind)) {
             // A directory's own ignored state does not describe the files beneath
             // it. Use the same selected or unfiltered control coverage as a tree row.
@@ -4863,6 +4865,153 @@ fn count_members<'p>(
             || index.classify(&file.path),
         );
     }
+    measures
+}
+
+/// Count every regular file of an unfiltered index directly into the displayed rows at
+/// `rows` via an `EntryId`-keyed DFS, skipping `every_entry`, per-file `PathBuf`
+/// materialization, and per-ancestor hash-table lookups (`H220`).
+fn count_unfiltered_index<'p>(
+    index: &Index,
+    held: Option<crate::stored_state::ContentProjection<'_>>,
+    measuring: RowMeasuring,
+    rows: impl Iterator<Item = (&'p Path, EntryKind)>,
+) -> RowTallies {
+    enum Step {
+        Enter(EntryId),
+        Leave { pop_slot: bool, pop_path: bool },
+    }
+
+    debug_assert!(!index.is_folded(), "a folded index keeps too few files to measure");
+    let displayed: Vec<(&'p Path, EntryKind)> = rows.collect();
+    let mut measures = RowTallies::new(measuring, displayed.iter().copied());
+    if measures.is_empty() {
+        return measures;
+    }
+
+    let mut slot_by_id: std::collections::HashMap<EntryId, usize> =
+        std::collections::HashMap::with_capacity(displayed.len());
+    let mut needed_dirs: std::collections::HashSet<EntryId> = std::collections::HashSet::new();
+    let mut has_file_slots = false;
+    for (path, kind) in displayed {
+        let Some(slot) = measures.slot_of(path) else { continue };
+        let Some(id) = index.lookup(path) else { continue };
+        if kind == EntryKind::File {
+            has_file_slots = true;
+        }
+        slot_by_id.insert(id, slot);
+        let mut cursor = if kind == EntryKind::Dir { Some(id) } else { index.parent_of(id) };
+        while let Some(dir) = cursor {
+            if !needed_dirs.insert(dir) {
+                break;
+            }
+            cursor = index.parent_of(dir);
+        }
+    }
+    if slot_by_id.is_empty() {
+        return measures;
+    }
+
+    let observes_controls = index.observes_controls();
+    let all_controls_known = index.all_controls_known();
+    let needs_rel_path = held.is_some() || (observes_controls && !all_controls_known);
+
+    let mut stack = Vec::with_capacity(64);
+    stack.push(Step::Enter(EntryId::ROOT));
+    let mut active_slots: Vec<usize> = Vec::with_capacity(16);
+    let mut rel_path = PathBuf::new();
+
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::Leave { pop_slot, pop_path } => {
+                if pop_slot {
+                    active_slots.pop();
+                }
+                if pop_path {
+                    rel_path.pop();
+                }
+            }
+            Step::Enter(dir_id) => {
+                let pushed_path = if needs_rel_path && dir_id != EntryId::ROOT {
+                    if let Some(name) = index.name_of(dir_id) {
+                        rel_path.push(name);
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                let pushed_slot = if let Some(&slot) = slot_by_id.get(&dir_id) {
+                    active_slots.push(slot);
+                    true
+                } else {
+                    false
+                };
+                stack.push(Step::Leave { pop_slot: pushed_slot, pop_path: pushed_path });
+
+                let Some(children) = index.children_of(dir_id) else { continue };
+                let children_known = if !observes_controls {
+                    false
+                } else if all_controls_known {
+                    true
+                } else {
+                    index.children_classification_known(&rel_path)
+                };
+                let has_active = !active_slots.is_empty();
+                for (name, child_id) in children {
+                    let Some((kind, bytes, allocated, entry_ignored)) =
+                        index.entry_measure_fields(child_id)
+                    else {
+                        continue;
+                    };
+                    match kind {
+                        EntryKind::File => {
+                            let file_slot = if has_file_slots {
+                                slot_by_id.get(&child_id).copied()
+                            } else {
+                                None
+                            };
+                            if !has_active && file_slot.is_none() {
+                                continue;
+                            }
+                            let ignored = children_known.then_some(entry_ignored);
+                            if let Some(tier) = held {
+                                rel_path.push(name);
+                                measures.add_file_to_slots(
+                                    &active_slots,
+                                    file_slot,
+                                    bytes,
+                                    allocated,
+                                    ignored,
+                                    || tier.file(&rel_path),
+                                    || index.classify_name_type_and_family(name),
+                                );
+                                rel_path.pop();
+                            } else {
+                                measures.add_file_to_slots(
+                                    &active_slots,
+                                    file_slot,
+                                    bytes,
+                                    allocated,
+                                    ignored,
+                                    || None,
+                                    || index.classify_name_type_and_family(name),
+                                );
+                            }
+                        }
+                        EntryKind::Dir => {
+                            if has_active || needed_dirs.contains(&child_id) {
+                                stack.push(Step::Enter(child_id));
+                            }
+                        }
+                        EntryKind::Symlink | EntryKind::Other => {}
+                    }
+                }
+            }
+        }
+    }
+
     measures
 }
 
@@ -4987,9 +5136,16 @@ fn every_entry(index: &Index) -> Vec<FileRow> {
                 continue;
             };
             let child_path = path.join(name);
+            let row_path = if kind == EntryKind::Dir {
+                let cloned = child_path.clone();
+                stack.push((child, child_path));
+                cloned
+            } else {
+                child_path
+            };
             rows.push(FileRow {
                 root: 0,
-                path: child_path.clone(),
+                path: row_path,
                 kind,
                 bytes: attrs.size,
                 allocated: attrs.allocated,
@@ -5004,9 +5160,6 @@ fn every_entry(index: &Index) -> Vec<FileRow> {
                 classification: None,
                 measures: None,
             });
-            if kind == EntryKind::Dir {
-                stack.push((child, child_path));
-            }
         }
     }
     rows
@@ -5194,15 +5347,17 @@ fn tree_root(read: &RootRead<'_>, recency: TreeRecency<'_>, name: String) -> Tre
     }
 }
 
-/// The files one root's tree rows count, read once when a metric sort or a measure needs
-/// them: the walk's members, or every entry of an unfiltered root.
+/// The files one root's tree rows count, read once when a metric sort or a filtered
+/// measure needs them: the walk's members, or every entry of an unfiltered root when
+/// metric-sorted. Unfiltered measures without a metric sort traverse the index directly
+/// by `EntryId` ([`count_unfiltered_index`]) instead of materializing `every_entry`.
 fn tree_members<'r>(
     read: &'r RootRead<'_>,
     query: &Query,
     measuring: Option<RowMeasuring>,
 ) -> Option<Cow<'r, [FileRow]>> {
     let sorted = matches!(query.selection.sort, Some(SortKey::Metric(_)));
-    (sorted || measuring.is_some()).then(|| read.members())
+    (sorted || (measuring.is_some() && read.walked.is_some())).then(|| read.members())
 }
 
 /// The values a metric sort ranks one root's tree rows by, keyed by root-relative path.
@@ -5230,14 +5385,17 @@ fn finish_tree_rows(
     root: &mut TreeNode,
 ) {
     let held = read.content(content);
-    let mut measures = measuring.zip(members).map(|(measuring, members)| {
+    let mut measures = measuring.map(|measuring| {
         let mut paths = Vec::new();
         let mut pending = vec![&*root];
         while let Some(node) = pending.pop() {
             paths.push((node.path.as_path(), node.kind));
             pending.extend(node.children.iter());
         }
-        count_members(read.index, held, measuring, members, paths.into_iter())
+        match members {
+            Some(members) => count_members(read.index, held, measuring, members, paths.into_iter()),
+            None => count_unfiltered_index(read.index, held, measuring, paths.into_iter()),
+        }
     });
     let mut pending = vec![root];
     while let Some(node) = pending.pop() {
@@ -11919,6 +12077,77 @@ mod tests {
             assert_eq!(top[0].bytes, None);
             assert_eq!(top[0].allocated, None);
             assert_eq!(top[0].ignored, None);
+        }
+    }
+
+    #[test]
+    fn count_unfiltered_index_matches_count_members_across_controls_and_subtree_pruning() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("src/nested")).expect("dirs");
+        std::fs::create_dir_all(dir.path().join("ignored_dir")).expect("ignored dir");
+        std::fs::create_dir_all(dir.path().join("pruned_branch")).expect("pruned dir");
+        std::fs::write(dir.path().join(".gitignore"), b"ignored_dir/\n*.log\n").expect("gi");
+        std::fs::write(dir.path().join("Makefile"), b"all:\n\techo hi\n").expect("mk");
+        std::fs::write(dir.path().join("src/lib.rs"), b"pub fn a() {}\n").expect("rs");
+        std::fs::write(dir.path().join("src/nested/data.xyz123"), b"12345").expect("unk");
+        std::fs::write(dir.path().join("src/nested/debug.log"), b"ignored").expect("log");
+        std::fs::write(dir.path().join("ignored_dir/inside.rs"), b"fn b() {}\n").expect("ign");
+        std::fs::write(dir.path().join("pruned_branch/other.md"), b"# Title\n").expect("md");
+
+        let (normal_index, _) =
+            crate::scan::scan_into_index(dir.path(), &crate::ScanConfig::default()).expect("scan");
+        let tight_limits =
+            crate::ControlLimits { budget: Some(4), ..crate::ControlLimits::default() };
+        let (refused_index, _) = crate::scan::scan_into_index(
+            dir.path(),
+            &crate::ScanConfig { control_limits: tight_limits, ..crate::ScanConfig::default() },
+        )
+        .expect("refused scan");
+        assert!(normal_index.all_controls_known());
+        assert!(!refused_index.all_controls_known());
+
+        for index in [&normal_index, &refused_index] {
+            let members = every_entry(index);
+            let measuring = RowMeasuring::for_request(AnalysisSet::NONE, Some(Bound::Limit(3)))
+                .expect("type mix");
+            // (a) Full displayed tree including ROOT and files.
+            let full_rows: Vec<(&Path, EntryKind)> = vec![
+                (Path::new(""), EntryKind::Dir),
+                (Path::new("src"), EntryKind::Dir),
+                (Path::new("src/nested"), EntryKind::Dir),
+                (Path::new("ignored_dir"), EntryKind::Dir),
+                (Path::new("Makefile"), EntryKind::File),
+            ];
+            let mut expected =
+                count_members(index, None, measuring, &members, full_rows.iter().copied());
+            let mut actual =
+                count_unfiltered_index(index, None, measuring, full_rows.iter().copied());
+            for &(path, kind) in &full_rows {
+                let known = if kind == EntryKind::Dir {
+                    index.ignored_classification_complete_below(path)
+                } else {
+                    index.ignored_classification(path).is_some()
+                };
+                assert_eq!(actual.finish(path, known), expected.finish(path, known), "{path:?}");
+            }
+
+            // (b) Subset list without ROOT, exercising `needed_dirs` subtree pruning.
+            let subset_rows: Vec<(&Path, EntryKind)> = vec![
+                (Path::new("src/nested"), EntryKind::Dir),
+                (Path::new("Makefile"), EntryKind::File),
+            ];
+            let mut expected =
+                count_members(index, None, measuring, &members, subset_rows.iter().copied());
+            let mut actual =
+                count_unfiltered_index(index, None, measuring, subset_rows.iter().copied());
+            for &(path, kind) in &subset_rows {
+                let known = if kind == EntryKind::Dir {
+                    index.ignored_classification_complete_below(path)
+                } else {
+                    index.ignored_classification(path).is_some()
+                };
+                assert_eq!(actual.finish(path, known), expected.finish(path, known), "{path:?}");
+            }
         }
     }
 }

@@ -2935,6 +2935,16 @@ impl WorkerController {
     }
 }
 
+/// Resolve the bounded worker budget for coordinating parallel multi-root walks (`H222`).
+pub(crate) fn multi_root_worker_budget(threads: Option<usize>) -> usize {
+    match threads {
+        Some(threads) => threads.clamp(1, MAX_SCAN_THREADS),
+        None => std::thread::available_parallelism()
+            .map_or(1, std::num::NonZero::get)
+            .clamp(1, DEFAULT_SCAN_THREADS_CAP),
+    }
+}
+
 fn automatic_worker_pool(available: usize) -> WorkerPool {
     let initial = available.clamp(1, DEFAULT_SCAN_THREADS_CAP);
     // Preserve the serial fallback when the platform cannot report more than one
@@ -3000,6 +3010,17 @@ fn scan_concurrent(
             unreachable!("the shared runner consumes scale-up messages")
         }
     };
+    if pool.initial == 1 && pool.maximum == 1 && diagnostics.is_none() {
+        let mut report = walk_inline_with(
+            root,
+            config,
+            root_dev,
+            StreamingEmission::for_sink(config, sink_mode),
+            &mut consume,
+        );
+        report.errors.sort_by_cached_key(ToString::to_string);
+        return report;
+    }
     run_concurrent_walk(
         root,
         config,
@@ -3060,16 +3081,23 @@ fn scan_concurrent_detached(
         };
         // A folded index and a full one observe every entry alike, so a tree row's age is
         // the same on either ([`DetachedEmission`]).
-        run_concurrent_walk(
-            root,
-            config,
-            root_dev,
-            pool,
-            diagnostics,
-            policy,
-            walk_detached_worker,
-            &mut consume,
-        )
+        if pool.initial == 1 && pool.maximum == 1 && diagnostics.is_none() {
+            let mut report =
+                walk_inline_with(root, config, root_dev, DetachedEmission::new(), &mut consume);
+            report.errors.sort_by_cached_key(ToString::to_string);
+            report
+        } else {
+            run_concurrent_walk(
+                root,
+                config,
+                root_dev,
+                pool,
+                diagnostics,
+                policy,
+                walk_detached_worker,
+                &mut consume,
+            )
+        }
     };
     if let Some(error) = build_error {
         return Err(error);
@@ -3252,6 +3280,29 @@ where
     report
 }
 
+/// Channel or inline delivery target for [`WalkEmission`].
+trait WalkSink {
+    fn send_walk(&mut self, message: WalkMessage) -> bool;
+}
+
+impl WalkSink for &std::sync::mpsc::Sender<WalkMessage> {
+    fn send_walk(&mut self, message: WalkMessage) -> bool {
+        self.send(message).is_ok()
+    }
+}
+
+struct InlineSink<'a, F>(&'a mut F);
+
+impl<F> WalkSink for InlineSink<'_, F>
+where
+    F: FnMut(WalkMessage),
+{
+    fn send_walk(&mut self, message: WalkMessage) -> bool {
+        (self.0)(message);
+        true
+    }
+}
+
 /// Compile-time adapter for the one directory walker.
 ///
 /// The filesystem, queue, admission, and diagnostics logic stays singular. Generic
@@ -3263,7 +3314,7 @@ trait WalkEmission {
     fn begin_directory(&mut self, path: &Path) -> Self::Directory;
 
     #[allow(clippy::too_many_arguments)]
-    fn record_entry(
+    fn record_entry<S: WalkSink>(
         &mut self,
         root: &Path,
         rel_dir: &Path,
@@ -3279,24 +3330,24 @@ trait WalkEmission {
         directory: &mut Self::Directory,
         discovered: &mut Vec<QueuedDirectory>,
         report: &mut ScanReport,
-        sender: &std::sync::mpsc::Sender<WalkMessage>,
+        sender: &mut S,
         chunk_send_ns: &mut u64,
         diagnostics: Option<&ScanDiagnosticsRecorder>,
     ) -> bool;
 
     fn finish_directory(&mut self, directory: Self::Directory);
 
-    fn publish_before_discovery(
+    fn publish_before_discovery<S: WalkSink>(
         &mut self,
         has_discovered: bool,
-        sender: &std::sync::mpsc::Sender<WalkMessage>,
+        sender: &mut S,
         chunk_send_ns: &mut u64,
         diagnostics: Option<&ScanDiagnosticsRecorder>,
     ) -> bool;
 
-    fn finish(
+    fn finish<S: WalkSink>(
         &mut self,
-        sender: &std::sync::mpsc::Sender<WalkMessage>,
+        sender: &mut S,
         report: &mut ScanReport,
         diagnostics: Option<&ScanDiagnosticsRecorder>,
     );
@@ -3382,13 +3433,13 @@ impl StreamingEmission {
     /// yet probes for it once per listing: one metadata lookup, and a read on a hit
     /// (`read_directory_control`). Returns whether the consumer is still there.
     #[allow(clippy::too_many_arguments)]
-    fn send_if_full(
+    fn send_if_full<S: WalkSink>(
         &mut self,
         root: &Path,
         rel_dir: &Path,
         config: &ScanConfig,
         report: &mut ScanReport,
-        sender: &std::sync::mpsc::Sender<WalkMessage>,
+        sender: &mut S,
         chunk_send_ns: &mut u64,
         diagnostics: Option<&ScanDiagnosticsRecorder>,
     ) -> bool {
@@ -3466,9 +3517,9 @@ impl StreamingEmission {
         kept.unwrap_or_else(|| Vec::with_capacity(self.batch_size))
     }
 
-    fn send_full(
+    fn send_full<S: WalkSink>(
         &mut self,
-        sender: &std::sync::mpsc::Sender<WalkMessage>,
+        sender: &mut S,
         diagnostics: Option<&ScanDiagnosticsRecorder>,
     ) -> bool {
         let ops = std::mem::take(&mut self.batch);
@@ -3490,7 +3541,7 @@ impl WalkEmission for StreamingEmission {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn record_entry(
+    fn record_entry<S: WalkSink>(
         &mut self,
         root: &Path,
         rel_dir: &Path,
@@ -3506,7 +3557,7 @@ impl WalkEmission for StreamingEmission {
         _directory: &mut Self::Directory,
         discovered: &mut Vec<QueuedDirectory>,
         report: &mut ScanReport,
-        sender: &std::sync::mpsc::Sender<WalkMessage>,
+        sender: &mut S,
         chunk_send_ns: &mut u64,
         diagnostics: Option<&ScanDiagnosticsRecorder>,
     ) -> bool {
@@ -3537,10 +3588,10 @@ impl WalkEmission for StreamingEmission {
         }
     }
 
-    fn publish_before_discovery(
+    fn publish_before_discovery<S: WalkSink>(
         &mut self,
         has_discovered: bool,
-        sender: &std::sync::mpsc::Sender<WalkMessage>,
+        sender: &mut S,
         chunk_send_ns: &mut u64,
         diagnostics: Option<&ScanDiagnosticsRecorder>,
     ) -> bool {
@@ -3553,9 +3604,9 @@ impl WalkEmission for StreamingEmission {
         sent
     }
 
-    fn finish(
+    fn finish<S: WalkSink>(
         &mut self,
-        sender: &std::sync::mpsc::Sender<WalkMessage>,
+        sender: &mut S,
         report: &mut ScanReport,
         diagnostics: Option<&ScanDiagnosticsRecorder>,
     ) {
@@ -3678,7 +3729,7 @@ impl WalkEmission for DetachedEmission {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn record_entry(
+    fn record_entry<S: WalkSink>(
         &mut self,
         root: &Path,
         rel_dir: &Path,
@@ -3694,7 +3745,7 @@ impl WalkEmission for DetachedEmission {
         directory: &mut Self::Directory,
         discovered: &mut Vec<QueuedDirectory>,
         report: &mut ScanReport,
-        _sender: &std::sync::mpsc::Sender<WalkMessage>,
+        _sender: &mut S,
         _chunk_send_ns: &mut u64,
         _diagnostics: Option<&ScanDiagnosticsRecorder>,
     ) -> bool {
@@ -3722,10 +3773,10 @@ impl WalkEmission for DetachedEmission {
         self.directories.push(directory);
     }
 
-    fn publish_before_discovery(
+    fn publish_before_discovery<S: WalkSink>(
         &mut self,
         _has_discovered: bool,
-        sender: &std::sync::mpsc::Sender<WalkMessage>,
+        sender: &mut S,
         chunk_send_ns: &mut u64,
         diagnostics: Option<&ScanDiagnosticsRecorder>,
     ) -> bool {
@@ -3744,9 +3795,9 @@ impl WalkEmission for DetachedEmission {
         sent
     }
 
-    fn finish(
+    fn finish<S: WalkSink>(
         &mut self,
-        _sender: &std::sync::mpsc::Sender<WalkMessage>,
+        _sender: &mut S,
         _report: &mut ScanReport,
         _diagnostics: Option<&ScanDiagnosticsRecorder>,
     ) {
@@ -3840,12 +3891,317 @@ fn walk_worker_transient_fold_identified(
     )
 }
 
+struct WalkDirReaders {
+    #[cfg(target_os = "macos")]
+    bulk_reader: macos_bulk::Reader,
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    dents_reader: linux_dents::Reader,
+}
+
+impl WalkDirReaders {
+    fn new() -> Self {
+        Self {
+            #[cfg(target_os = "macos")]
+            bulk_reader: macos_bulk::Reader::new(),
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            dents_reader: linux_dents::Reader::new(),
+        }
+    }
+}
+
+/// Read one directory through the fastest available platform backend and emit every entry.
+/// Returns `false` if the downstream consumer hung up mid-directory.
+#[allow(clippy::too_many_arguments)]
+fn read_walk_directory<E: WalkEmission, S: WalkSink>(
+    root: &Path,
+    rel_dir: &Path,
+    depth: usize,
+    region: RegionId,
+    dir_dev: u64,
+    root_dev: u64,
+    config: &ScanConfig,
+    readers: &mut WalkDirReaders,
+    emission: &mut E,
+    discovered: &mut Vec<QueuedDirectory>,
+    report: &mut ScanReport,
+    sender: &mut S,
+    chunk_send_ns: &mut u64,
+    diagnostics: Option<&ScanDiagnosticsRecorder>,
+) -> bool {
+    let abs_dir = root.join(rel_dir);
+    let mut directory = emission.begin_directory(rel_dir);
+    let _ = &readers;
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(diagnostics) = diagnostics {
+            diagnostics.macos_bulk_attempted();
+        }
+        let mut used_bulk = false;
+        if !walk_hook_covers(&abs_dir)
+            && let Some(entries) = readers.bulk_reader.read(&abs_dir)
+        {
+            if let Some(diagnostics) = diagnostics {
+                diagnostics.macos_bulk_succeeded();
+            }
+            report.dirs_read += 1;
+            for entry in entries {
+                if !emission.record_entry(
+                    root,
+                    rel_dir,
+                    depth,
+                    region,
+                    dir_dev,
+                    entry.name,
+                    entry.kind,
+                    entry.attrs,
+                    false,
+                    root_dev,
+                    config,
+                    &mut directory,
+                    discovered,
+                    report,
+                    sender,
+                    chunk_send_ns,
+                    diagnostics,
+                ) {
+                    return false;
+                }
+            }
+            used_bulk = true;
+        }
+        if used_bulk {
+            readers.bulk_reader.trim_scratch();
+            emission.finish_directory(directory);
+            return true;
+        }
+        if let Some(diagnostics) = diagnostics {
+            diagnostics.macos_bulk_fell_back();
+        }
+    }
+    // Counted in the Linux backend fields: an attempt, then a success or a
+    // fallback, and a fallback goes on to count as a portable attempt below, so
+    // `dirs_read` is the native successes plus the portable reads.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        if let Some(diagnostics) = diagnostics {
+            diagnostics.linux_dents_attempted();
+        }
+        let policy = linux_dents::StatPolicy {
+            skip_dir_symlink_stat: emission.skip_dir_symlink_stat(),
+            one_filesystem: config.one_filesystem,
+        };
+        // Plain `if`, not `bool::then(|| …)`: the listing borrows the reader for the
+        // loop.
+        let listing = if walk_hook_covers(&abs_dir) {
+            None
+        } else {
+            readers.dents_reader.read(&abs_dir, policy)
+        };
+        if let Some(listing) = listing {
+            if let Some(diagnostics) = diagnostics {
+                diagnostics.linux_dents_succeeded();
+            }
+            report.dirs_read += 1;
+            for entry in listing {
+                let (kind, attrs, automount) = match entry.outcome {
+                    linux_dents::Outcome::Observed { kind, attrs, automount } => {
+                        (kind, attrs, automount)
+                    }
+                    linux_dents::Outcome::Failed(error) => {
+                        // The same path std's `DirEntry::path` builds: the listing
+                        // path joined with the name.
+                        report.errors.push(Error::io(abs_dir.join(entry.name), error));
+                        continue;
+                    }
+                };
+                if !emission.record_entry(
+                    root,
+                    rel_dir,
+                    depth,
+                    region,
+                    dir_dev,
+                    entry.name,
+                    kind,
+                    attrs,
+                    automount,
+                    root_dev,
+                    config,
+                    &mut directory,
+                    discovered,
+                    report,
+                    sender,
+                    chunk_send_ns,
+                    diagnostics,
+                ) {
+                    return false;
+                }
+            }
+            emission.finish_directory(directory);
+            return true;
+        }
+        if let Some(diagnostics) = diagnostics {
+            diagnostics.linux_dents_fell_back();
+        }
+    }
+
+    crate::counters::bump(|c| c.dir_opens += 1);
+    if let Some(diagnostics) = diagnostics {
+        diagnostics.portable_attempted();
+    }
+
+    let listing = match fs::read_dir(&abs_dir) {
+        Ok(listing) => {
+            if let Some(diagnostics) = diagnostics {
+                diagnostics.portable_succeeded();
+            }
+            listing
+        }
+        Err(e) => {
+            report.errors.push(Error::io(abs_dir, e));
+            return true;
+        }
+    };
+    report.dirs_read += 1;
+
+    let policy = ListingPolicy {
+        skip_dir_symlink_stat: emission.skip_dir_symlink_stat(),
+        one_filesystem: config.one_filesystem,
+    };
+    let mut searchability = Searchability::Unproven;
+    for item in listing {
+        let item = match item {
+            Ok(item) => item,
+            Err(e) => {
+                report.errors.push(Error::io(&abs_dir, e));
+                continue;
+            }
+        };
+        crate::counters::bump(|c| c.dir_entries += 1);
+        let name = item.file_name();
+        let (kind, attrs) = match listed_child_kind_and_attrs(&item, policy, &mut searchability) {
+            Ok(Some(observed)) => observed,
+            Ok(None) => continue,
+            Err(error) => {
+                report.errors.push(Error::io(item.path(), error));
+                continue;
+            }
+        };
+        if !emission.record_entry(
+            root,
+            rel_dir,
+            depth,
+            region,
+            dir_dev,
+            &name,
+            kind,
+            attrs,
+            // Std's stat does not say; only the Linux reader reads the bit.
+            false,
+            root_dev,
+            config,
+            &mut directory,
+            discovered,
+            report,
+            sender,
+            chunk_send_ns,
+            diagnostics,
+        ) {
+            // The consumer is gone; nothing further will be read.
+            return false;
+        }
+    }
+    emission.finish_directory(directory);
+    true
+}
+
+/// Inline single-worker walk directly on the calling thread, avoiding OS thread spawns,
+/// `mpsc` walk channels, and queue locks while keeping identical `DirectoryQueueState`
+/// traversal order (`H222`).
+fn walk_inline_with<E, C>(
+    root: &Path,
+    config: &ScanConfig,
+    root_dev: u64,
+    mut emission: E,
+    consume: &mut C,
+) -> ScanReport
+where
+    E: WalkEmission,
+    C: FnMut(WalkMessage),
+{
+    let worker_started = std::time::Instant::now();
+    let mut report = ScanReport::default();
+    let mut tally = ProgressTally::new(config.progress.as_ref());
+    let mut state = DirectoryQueueState::seeded(
+        (PathBuf::new(), 0, root_dev),
+        config.order,
+        None,
+        1,
+        1,
+        WorkerPolicyExperiment::ShippedOneShot,
+    );
+    let mut claimed: Vec<QueuedDirectory> = Vec::with_capacity(DIR_CLAIM);
+    let mut discovered: Vec<QueuedDirectory> = Vec::new();
+    let mut readers = WalkDirReaders::new();
+    let mut sink = InlineSink(consume);
+    let mut consumer_gone = false;
+
+    'walk: while state.take(DIR_CLAIM, config.order, &mut claimed) > 0 {
+        let chunk_started = std::time::Instant::now();
+        let mut chunk_send_ns: u64 = 0;
+        for (rel_dir, depth, region, dir_dev) in claimed.drain(..) {
+            if !read_walk_directory(
+                root,
+                &rel_dir,
+                depth,
+                region,
+                dir_dev,
+                root_dev,
+                config,
+                &mut readers,
+                &mut emission,
+                &mut discovered,
+                &mut report,
+                &mut sink,
+                &mut chunk_send_ns,
+                None,
+            ) {
+                consumer_gone = true;
+                break 'walk;
+            }
+        }
+        if !emission.publish_before_discovery(
+            !discovered.is_empty(),
+            &mut sink,
+            &mut chunk_send_ns,
+            None,
+        ) {
+            report.attribution.send_ns += chunk_send_ns;
+            report.attribution.work_ns += elapsed_ns(chunk_started).saturating_sub(chunk_send_ns);
+            consumer_gone = true;
+            break 'walk;
+        }
+        report.attribution.send_ns += chunk_send_ns;
+        report.attribution.work_ns += elapsed_ns(chunk_started).saturating_sub(chunk_send_ns);
+        tally.flush(&report);
+        for item in discovered.drain(..) {
+            state.push(item, config.order);
+        }
+    }
+
+    if !consumer_gone {
+        emission.finish(&mut sink, &mut report, None);
+    }
+    tally.flush(&report);
+    report.attribution.wall_ns = elapsed_ns(worker_started);
+    report
+}
+
 fn walk_worker_with<E: WalkEmission>(
     root: &Path,
     config: &ScanConfig,
     root_dev: u64,
     queue: &DirectoryQueue,
-    sender: &std::sync::mpsc::Sender<WalkMessage>,
+    mut sender: &std::sync::mpsc::Sender<WalkMessage>,
     diagnostics: Option<&std::sync::Arc<ScanDiagnosticsRecorder>>,
     mut emission: E,
 ) -> ScanReport {
@@ -3857,10 +4213,7 @@ fn walk_worker_with<E: WalkEmission>(
     let mut claimed: Vec<QueuedDirectory> = Vec::with_capacity(DIR_CLAIM);
     let mut discovered: Vec<QueuedDirectory> = Vec::new();
     let mut consumer_gone = false;
-    #[cfg(target_os = "macos")]
-    let mut bulk_reader = macos_bulk::Reader::new();
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    let mut dents_reader = linux_dents::Reader::new();
+    let mut readers = WalkDirReaders::new();
 
     'walk: while let Some(claim) = queue.claim(&mut claimed, &mut report.attribution) {
         // One timing pair per claimed chunk, never per entry: the chunk is the unit
@@ -3870,193 +4223,31 @@ fn walk_worker_with<E: WalkEmission>(
         let mut chunk_send_ns: u64 = 0;
         let entries_before = report.entries;
         for (rel_dir, depth, region, dir_dev) in claimed.drain(..) {
-            let abs_dir = root.join(&rel_dir);
-            let mut directory = emission.begin_directory(&rel_dir);
-            #[cfg(target_os = "macos")]
-            {
-                if let Some(diagnostics) = diagnostics {
-                    diagnostics.macos_bulk_attempted();
-                }
-                if let Some(entries) =
-                    (!walk_hook_covers(&abs_dir)).then(|| bulk_reader.read(&abs_dir)).flatten()
-                {
-                    if let Some(diagnostics) = diagnostics {
-                        diagnostics.macos_bulk_succeeded();
-                    }
-                    report.dirs_read += 1;
-                    for entry in entries {
-                        if !emission.record_entry(
-                            root,
-                            &rel_dir,
-                            depth,
-                            region,
-                            dir_dev,
-                            &entry.name,
-                            entry.kind,
-                            entry.attrs,
-                            false,
-                            root_dev,
-                            config,
-                            &mut directory,
-                            &mut discovered,
-                            &mut report,
-                            sender,
-                            &mut chunk_send_ns,
-                            diagnostics.map(AsRef::as_ref),
-                        ) {
-                            consumer_gone = true;
-                            break 'walk;
-                        }
-                    }
-                    emission.finish_directory(directory);
-                    continue;
-                }
-                if let Some(diagnostics) = diagnostics {
-                    diagnostics.macos_bulk_fell_back();
-                }
+            if !read_walk_directory(
+                root,
+                &rel_dir,
+                depth,
+                region,
+                dir_dev,
+                root_dev,
+                config,
+                &mut readers,
+                &mut emission,
+                &mut discovered,
+                &mut report,
+                &mut sender,
+                &mut chunk_send_ns,
+                diagnostics.map(AsRef::as_ref),
+            ) {
+                consumer_gone = true;
+                break 'walk;
             }
-            // Counted in the Linux backend fields: an attempt, then a success or a
-            // fallback, and a fallback goes on to count as a portable attempt below, so
-            // `dirs_read` is the native successes plus the portable reads.
-            #[cfg(all(target_os = "linux", target_env = "gnu"))]
-            {
-                if let Some(diagnostics) = diagnostics {
-                    diagnostics.linux_dents_attempted();
-                }
-                let policy = linux_dents::StatPolicy {
-                    skip_dir_symlink_stat: emission.skip_dir_symlink_stat(),
-                    one_filesystem: config.one_filesystem,
-                };
-                // Plain `if`, not `bool::then(|| …)`: the listing borrows the reader for the
-                // loop.
-                let listing = if walk_hook_covers(&abs_dir) {
-                    None
-                } else {
-                    dents_reader.read(&abs_dir, policy)
-                };
-                if let Some(listing) = listing {
-                    if let Some(diagnostics) = diagnostics {
-                        diagnostics.linux_dents_succeeded();
-                    }
-                    report.dirs_read += 1;
-                    for entry in listing {
-                        let (kind, attrs, automount) = match entry.outcome {
-                            linux_dents::Outcome::Observed { kind, attrs, automount } => {
-                                (kind, attrs, automount)
-                            }
-                            linux_dents::Outcome::Failed(error) => {
-                                // The same path std's `DirEntry::path` builds: the listing
-                                // path joined with the name.
-                                report.errors.push(Error::io(abs_dir.join(entry.name), error));
-                                continue;
-                            }
-                        };
-                        if !emission.record_entry(
-                            root,
-                            &rel_dir,
-                            depth,
-                            region,
-                            dir_dev,
-                            entry.name,
-                            kind,
-                            attrs,
-                            automount,
-                            root_dev,
-                            config,
-                            &mut directory,
-                            &mut discovered,
-                            &mut report,
-                            sender,
-                            &mut chunk_send_ns,
-                            diagnostics.map(AsRef::as_ref),
-                        ) {
-                            consumer_gone = true;
-                            break 'walk;
-                        }
-                    }
-                    emission.finish_directory(directory);
-                    continue;
-                }
-                if let Some(diagnostics) = diagnostics {
-                    diagnostics.linux_dents_fell_back();
-                }
-            }
-
-            crate::counters::bump(|c| c.dir_opens += 1);
-            if let Some(diagnostics) = diagnostics {
-                diagnostics.portable_attempted();
-            }
-
-            let listing = match fs::read_dir(&abs_dir) {
-                Ok(listing) => {
-                    if let Some(diagnostics) = diagnostics {
-                        diagnostics.portable_succeeded();
-                    }
-                    listing
-                }
-                Err(e) => {
-                    report.errors.push(Error::io(abs_dir, e));
-                    continue;
-                }
-            };
-            report.dirs_read += 1;
-
-            let policy = ListingPolicy {
-                skip_dir_symlink_stat: emission.skip_dir_symlink_stat(),
-                one_filesystem: config.one_filesystem,
-            };
-            let mut searchability = Searchability::Unproven;
-            for item in listing {
-                let item = match item {
-                    Ok(item) => item,
-                    Err(e) => {
-                        report.errors.push(Error::io(&abs_dir, e));
-                        continue;
-                    }
-                };
-                crate::counters::bump(|c| c.dir_entries += 1);
-                let name = item.file_name();
-                let (kind, attrs) =
-                    match listed_child_kind_and_attrs(&item, policy, &mut searchability) {
-                        Ok(Some(observed)) => observed,
-                        Ok(None) => continue,
-                        Err(error) => {
-                            report.errors.push(Error::io(item.path(), error));
-                            continue;
-                        }
-                    };
-                if !emission.record_entry(
-                    root,
-                    &rel_dir,
-                    depth,
-                    region,
-                    dir_dev,
-                    &name,
-                    kind,
-                    attrs,
-                    // Std's stat does not say; only the Linux reader reads the bit.
-                    false,
-                    root_dev,
-                    config,
-                    &mut directory,
-                    &mut discovered,
-                    &mut report,
-                    sender,
-                    &mut chunk_send_ns,
-                    diagnostics.map(AsRef::as_ref),
-                ) {
-                    // The consumer is gone; nothing further will be read.
-                    consumer_gone = true;
-                    break 'walk;
-                }
-            }
-            emission.finish_directory(directory);
         }
         // Publish facts that authorize newly discovered directories before making
         // those directories claimable. Both emission modes preserve this boundary.
         if !emission.publish_before_discovery(
             !discovered.is_empty(),
-            sender,
+            &mut sender,
             &mut chunk_send_ns,
             diagnostics.map(AsRef::as_ref),
         ) {
@@ -4091,7 +4282,7 @@ fn walk_worker_with<E: WalkEmission>(
     }
 
     if !consumer_gone {
-        emission.finish(sender, &mut report, diagnostics.map(AsRef::as_ref));
+        emission.finish(&mut sender, &mut report, diagnostics.map(AsRef::as_ref));
     }
     // A worker that left mid-chunk because its consumer was gone still read what it
     // read, and the report it returns says so.
@@ -4254,7 +4445,7 @@ fn join_listed_name(rel_dir: &Path, name: &OsStr) -> PathBuf {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn record_walk_entry(
+fn record_walk_entry<S: WalkSink>(
     root: &Path,
     rel_dir: &Path,
     depth: usize,
@@ -4269,7 +4460,7 @@ fn record_walk_entry(
     emission: &mut StreamingEmission,
     discovered: &mut Vec<QueuedDirectory>,
     report: &mut ScanReport,
-    sender: &std::sync::mpsc::Sender<WalkMessage>,
+    sender: &mut S,
     chunk_send_ns: &mut u64,
     diagnostics: Option<&ScanDiagnosticsRecorder>,
 ) -> bool {
@@ -4716,15 +4907,15 @@ fn open_control_file(path: &Path) -> std::io::Result<fs::File> {
     fs::File::open(path)
 }
 
-fn send_scanner_batch(
-    sender: &std::sync::mpsc::Sender<WalkMessage>,
+fn send_scanner_batch<S: WalkSink>(
+    sender: &mut S,
     batch: ScannerBatch,
     diagnostics: Option<&ScanDiagnosticsRecorder>,
 ) -> bool {
     if let Some(diagnostics) = diagnostics {
         diagnostics.handoff_sent();
     }
-    let sent = sender.send(WalkMessage::Batch(batch)).is_ok();
+    let sent = sender.send_walk(WalkMessage::Batch(batch));
     if !sent {
         // Balance the reservation when the receiver disappeared before accepting it.
         if let Some(diagnostics) = diagnostics {
@@ -4734,8 +4925,8 @@ fn send_scanner_batch(
     sent
 }
 
-fn send_detached_directories(
-    sender: &std::sync::mpsc::Sender<WalkMessage>,
+fn send_detached_directories<S: WalkSink>(
+    sender: &mut S,
     directories: Vec<DetachedDirectory>,
     recycle: std::sync::mpsc::Sender<Vec<DetachedDirectory>>,
     diagnostics: Option<&ScanDiagnosticsRecorder>,
@@ -4743,7 +4934,7 @@ fn send_detached_directories(
     if let Some(diagnostics) = diagnostics {
         diagnostics.handoff_sent();
     }
-    let sent = sender.send(WalkMessage::DetachedDirectories { directories, recycle }).is_ok();
+    let sent = sender.send_walk(WalkMessage::DetachedDirectories { directories, recycle });
     if !sent && let Some(diagnostics) = diagnostics {
         diagnostics.handoff_received();
     }
@@ -6434,7 +6625,7 @@ fn reconcile_target_inner(
         }
         let (mut known, records_completeness) = target.listing_baseline(&rel_dir)?;
         let mut listing_complete = true;
-        let process_entry = |name: OsString,
+        let process_entry = |name: &OsStr,
                              kind: EntryKind,
                              attrs: Attrs,
                              automount: bool,
@@ -6446,10 +6637,10 @@ fn reconcile_target_inner(
                              sink: &mut dyn FnMut(&Commit),
                              report: &mut ReconcileReport|
          -> Result<()> {
-            let rel_path = rel_dir.join(&name);
-            listed_control.listed(&name);
+            let rel_path = rel_dir.join(name);
+            listed_control.listed(name);
             let disposition =
-                crate::admission::decide(&name, kind, config.hidden(), config.exclude_special);
+                crate::admission::decide(name, kind, config.hidden(), config.exclude_special);
             if population_prunes(
                 config.population,
                 &rel_path,
@@ -6472,7 +6663,7 @@ fn reconcile_target_inner(
                 }
                 if disposition == crate::admission::Disposition::ControlOnly {
                     let read = read_listed_control_op(config, &root, &rel_path, kind);
-                    listed_control.read(&name, &read);
+                    listed_control.read(name, &read);
                     push_read_control(target, &rel_path, baseline, read, batch, report)?;
                 }
                 if batch.len() >= config.batch_size.max(1) {
@@ -6482,7 +6673,7 @@ fn reconcile_target_inner(
             }
             let descend = should_descend(kind, attrs, automount, depth, root_dev, config);
             let attrs = if descend {
-                entered_directory_attrs(attrs, dir_dev, automount, || abs_dir.join(&name))
+                entered_directory_attrs(attrs, dir_dev, automount, || abs_dir.join(name))
             } else {
                 attrs
             };
@@ -6492,7 +6683,7 @@ fn reconcile_target_inner(
                 flush_reconcile_batch(target, batch, sink, report)?;
             }
             let read = read_listed_control_op(config, &root, &rel_path, kind);
-            listed_control.read(&name, &read);
+            listed_control.read(name, &read);
             push_read_control(target, &rel_path, baseline, read, batch, report)?;
             if batch.len() >= config.batch_size.max(1) {
                 flush_reconcile_batch(target, batch, sink, report)?;
@@ -6513,9 +6704,9 @@ fn reconcile_target_inner(
         {
             report.scan.dirs_read += 1;
             for entry in entries {
-                let baseline = match known.remove(&entry.name) {
+                let baseline = match known.remove(entry.name) {
                     Some(baseline) => baseline,
-                    None => target.expectation(&rel_dir.join(&entry.name))?,
+                    None => target.expectation(&rel_dir.join(entry.name))?,
                 };
                 process_entry(
                     entry.name,
@@ -6615,7 +6806,7 @@ fn reconcile_target_inner(
                     }
                 };
                 process_entry(
-                    name,
+                    &name,
                     kind,
                     attrs,
                     automount,
@@ -6891,16 +7082,16 @@ fn reconcile_wave_worker(
 
             {
                 let mut process_entry =
-                    |name: OsString,
+                    |name: &OsStr,
                      kind: EntryKind,
                      attrs: Attrs,
                      automount: bool,
                      baseline: PathExpectation,
                      listed_control: &mut ListedControl| {
-                        let rel_path = rel_dir.join(&name);
-                        listed_control.listed(&name);
+                        let rel_path = rel_dir.join(name);
+                        listed_control.listed(name);
                         let disposition = crate::admission::decide(
-                            &name,
+                            name,
                             kind,
                             config.hidden(),
                             config.exclude_special,
@@ -6919,7 +7110,7 @@ fn reconcile_wave_worker(
                         }
                         if disposition == crate::admission::Disposition::ControlOnly {
                             let read = read_control_op(config, root, &rel_path, kind);
-                            listed_control.read(&name, &read);
+                            listed_control.read(name, &read);
                             match read {
                                 Ok(Some(Op::ControlUpsert { path, source })) => {
                                     if !index.control_table().source_is(&path, &source) {
@@ -6955,7 +7146,7 @@ fn reconcile_wave_worker(
                             should_descend(kind, attrs, automount, *depth, root_dev, config);
                         let attrs = if descend {
                             entered_directory_attrs(attrs, *dir_dev, automount, || {
-                                abs_dir.join(&name)
+                                abs_dir.join(name)
                             })
                         } else {
                             attrs
@@ -6980,7 +7171,7 @@ fn reconcile_wave_worker(
                             );
                         }
                         let read = read_control_op(config, root, &rel_path, kind);
-                        listed_control.read(&name, &read);
+                        listed_control.read(name, &read);
                         match read {
                             Ok(Some(Op::ControlUpsert { path, source })) => {
                                 if !index.control_table().source_is(&path, &source) {
@@ -6997,7 +7188,7 @@ fn reconcile_wave_worker(
                             // itself; a case variant's does not, so its lookup's removal
                             // is sent.
                             Ok(Some(Op::ControlRemove { path }))
-                                if crate::control::control_spelling(&name)
+                                if crate::control::control_spelling(name)
                                     == Some(crate::control::ControlSpelling::Variant)
                                     && index.control_table().contains(&path) =>
                             {
@@ -7041,14 +7232,14 @@ fn reconcile_wave_worker(
                     };
 
                 #[cfg(target_os = "macos")]
-                let used_bulk = if let Some(entries) =
-                    (!walk_hook_covers(&abs_dir)).then(|| bulk_reader.read(&abs_dir)).flatten()
-                {
+                let used_bulk = if walk_hook_covers(&abs_dir) {
+                    false
+                } else if let Some(entries) = bulk_reader.read(&abs_dir) {
                     result.scan.dirs_read += 1;
                     for entry in entries {
                         let baseline = known
-                            .remove(&entry.name)
-                            .unwrap_or_else(|| index.expectation(&rel_dir.join(&entry.name)));
+                            .remove(entry.name)
+                            .unwrap_or_else(|| index.expectation(&rel_dir.join(entry.name)));
                         process_entry(
                             entry.name,
                             entry.kind,
@@ -7107,7 +7298,7 @@ fn reconcile_wave_worker(
                                 }
                             };
                             process_entry(
-                                name,
+                                &name,
                                 kind,
                                 attrs,
                                 automount,
@@ -8331,12 +8522,12 @@ mod tests {
     fn publish_detached(
         emission: &mut DetachedEmission,
         directory: DetachedDirectory,
-        sender: &std::sync::mpsc::Sender<WalkMessage>,
+        mut sender: &std::sync::mpsc::Sender<WalkMessage>,
         receiver: &std::sync::mpsc::Receiver<WalkMessage>,
     ) -> (Vec<DetachedDirectory>, std::sync::mpsc::Sender<Vec<DetachedDirectory>>) {
         emission.finish_directory(directory);
         let mut send_ns = 0;
-        assert!(emission.publish_before_discovery(true, sender, &mut send_ns, None));
+        assert!(emission.publish_before_discovery(true, &mut sender, &mut send_ns, None));
         match receiver.try_recv().expect("a published chunk") {
             WalkMessage::DetachedDirectories { directories, recycle } => (directories, recycle),
             _ => panic!("the detached walker publishes only listings"),

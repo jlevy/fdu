@@ -3095,6 +3095,15 @@ impl Index {
         crate::classify::classify_with(&self.types, relative_path, None)
     }
 
+    /// Classify one filename's `(file_type, family)` without constructing a path or
+    /// computing path flags (`H220`).
+    pub(crate) fn classify_name_type_and_family(
+        &self,
+        name: &OsStr,
+    ) -> (crate::classify::FileTypeId, crate::classify::ContentFamily) {
+        self.types.classify_type_and_family(name)
+    }
+
     #[cfg(test)]
     fn with_journal_capacity_bytes(
         root_path: impl Into<PathBuf>,
@@ -5218,6 +5227,14 @@ impl Index {
         self.observes_controls() && self.controls_known_in(directory)
     }
 
+    /// Whether every control file in this index was admitted and read, so every directory
+    /// has a known child ignore classification without per-directory ancestor checks.
+    pub(crate) fn all_controls_known(&self) -> bool {
+        self.observes_controls()
+            && self.controls.refused_len() == 0
+            && self.unreadable_control_paths.is_empty()
+    }
+
     /// Whether every control file that governs the entries in `directory` was admitted
     /// and read: none was refused, and none could not be read.
     fn controls_known_in(&self, directory: &Path) -> bool {
@@ -5461,6 +5478,17 @@ impl Index {
     /// Name for an entry id. The root's name is empty; stale handles return `None`.
     pub fn name_of(&self, id: EntryId) -> Option<&OsStr> {
         Some(&self.try_entry(id)?.name)
+    }
+
+    /// Parent entry id, or `None` for the root or a stale handle.
+    pub(crate) fn parent_of(&self, id: EntryId) -> Option<EntryId> {
+        self.try_entry(id)?.parent
+    }
+
+    /// Kind, apparent size, allocated size, and ignore flag in one arena lookup.
+    pub(crate) fn entry_measure_fields(&self, id: EntryId) -> Option<(EntryKind, u64, u64, bool)> {
+        let entry = self.try_entry(id)?;
+        Some((entry.kind, entry.attrs.size, entry.attrs.allocated, entry.ignored))
     }
 
     /// Sparse content tier, when analysis has been enabled.
