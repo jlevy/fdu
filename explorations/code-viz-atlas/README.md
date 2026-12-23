@@ -109,11 +109,10 @@ demand.
 
 ## Active Roadmap
 
-For the systematic five-tier Retina multi-resolution document renderer (Document Display
-List IR, mip-cached Tier 1 contact-sheet atlases, Tier 2 fit ribbons, virtualized
-`512 px` Tier 3 scrollable zoomable mini-ribbons, physical-pixel per-element LOD, and
-Tier 4 DOM scaling), see
-[plan-2026-12-23-zoomable-retina-document-pyramid.md](../../docs/project/specs/active/plan-2026-12-23-zoomable-retina-document-pyramid.md).
+For **VizDoc**, the standalone, plugin-ready five-scale Retina document renderer
+(`DisplayList` IR, mip-cached `CardAtlas`, `FitStrip`, virtualized `512 px`
+`TileRibbon`, physical-pixel `LodPolicy`, and bounded `DomReader`), see
+[plan-2026-12-23-vizdoc-multiscale-document-rendering.md](../../docs/project/specs/active/plan-2026-12-23-vizdoc-multiscale-document-rendering.md).
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.
