@@ -261,6 +261,76 @@ PROBE_JOBS: Dict[str, Job] = {
         needs_snapshot=True,
         snapshot_preparation_mode="all-units-seed",
     ),
+    "content-alternating-units": Job(
+        id="content-alternating-units",
+        argv=(
+            "{binary}",
+            "content-alternating-units",
+            "--root",
+            "{root}",
+            "--snapshot",
+            "{snapshot}",
+        ),
+        start_state="warm",
+        description=(
+            "Restore code and document per-unit sidecars back to back on one seeded "
+            "snapshot, exercising alternating warm unit joins."
+        ),
+        needs_snapshot=True,
+        snapshot_preparation_mode="all-units-seed",
+    ),
+    "graph-extract": Job(
+        id="graph-extract",
+        argv=("{binary}", "graph-extract", "--root", "{root}"),
+        start_state="cold",
+        description=(
+            "Stream a full code-structure graph (JSON Lines) over a prepared capture "
+            "(requires probe built with --features structure)."
+        ),
+        allowed_exit_codes=(0, 2),
+        allow_incomplete=True,
+        verify_oracle=False,
+        parallel_cpu=True,
+    ),
+    "graph-metadata": Job(
+        id="graph-metadata",
+        argv=("{binary}", "graph-metadata", "--root", "{root}"),
+        start_state="cold",
+        description=(
+            "Stream a metadata-only path graph (JSON Lines) over a prepared capture."
+        ),
+        verify_oracle=False,
+    ),
+    "render-long": Job(
+        id="render-long",
+        argv=("{binary}", "render-long", "--root", "{root}"),
+        start_state="cold",
+        description=(
+            "Render an unbounded flat file listing in --format long into a byte-counting "
+            "discard writer after untimed report construction."
+        ),
+        parallel_cpu=True,
+    ),
+    "render-paths": Job(
+        id="render-paths",
+        argv=("{binary}", "render-paths", "--root", "{root}"),
+        start_state="cold",
+        description=(
+            "Render an unbounded flat file listing in --format paths into a byte-counting "
+            "discard writer after untimed report construction."
+        ),
+        parallel_cpu=True,
+    ),
+    "row-measures-type-mix": Job(
+        id="row-measures-type-mix",
+        argv=("{binary}", "row-measures-type-mix", "--root", "{root}"),
+        start_state="cold",
+        description=(
+            "Build an unbounded tree report with per-directory TypeMix row measures over "
+            "a retained index."
+        ),
+        parallel_cpu=True,
+    ),
     "code-sloc": Job(
         id="code-sloc",
         argv=("{binary}", "code-sloc", "--root", "{root}"),
@@ -768,7 +838,12 @@ def _host_regime(name: str, load_workers: int):
             process.stdout.close()
 
 
-def _host_pressure_snapshot(regime: Optional[HostRegime]) -> Dict[str, Any]:
+def _host_pressure_snapshot(
+    regime: Optional[HostRegime],
+    *,
+    measure_cpu: bool = True,
+    query_power_thermal: bool = True,
+) -> Dict[str, Any]:
     cpu_count = os.cpu_count() or 1
     try:
         load_1m, load_5m, load_15m = os.getloadavg()
@@ -776,7 +851,20 @@ def _host_pressure_snapshot(regime: Optional[HostRegime]) -> Dict[str, Any]:
     except (AttributeError, OSError):
         load_1m = load_5m = load_15m = None
         load_unavailable_reason = "load average is unavailable on this platform"
-    cpu_busy_pct, cpu_busy_unavailable_reason = _cpu_busy_pct()
+    if measure_cpu:
+        cpu_busy_pct, cpu_busy_unavailable_reason = _cpu_busy_pct()
+    else:
+        cpu_busy_pct, cpu_busy_unavailable_reason = (
+            None,
+            "instantaneous CPU boundary check skipped outside gated timed pairs",
+        )
+    if query_power_thermal:
+        power_source = _darwin_power_source()
+        thermal_pressure = _darwin_thermal_pressure()
+    else:
+        initial = regime.initial if regime is not None else {}
+        power_source = initial.get("power_source")
+        thermal_pressure = initial.get("thermal_pressure")
     unavailable = [
         reason
         for reason in (load_unavailable_reason, cpu_busy_unavailable_reason)
@@ -791,9 +879,9 @@ def _host_pressure_snapshot(regime: Optional[HostRegime]) -> Dict[str, Any]:
         "load_1m_per_cpu": round(load_1m / cpu_count, 4) if load_1m is not None else None,
         "load_5m": round(load_5m, 3) if load_5m is not None else None,
         "load_15m": round(load_15m, 3) if load_15m is not None else None,
-        "power_source": _darwin_power_source(),
+        "power_source": power_source,
         "system": platform.system(),
-        "thermal_pressure": _darwin_thermal_pressure(),
+        "thermal_pressure": thermal_pressure,
         "unavailable_reason": "; ".join(unavailable) if unavailable else None,
     }
 
@@ -1050,10 +1138,10 @@ def run(
         # collectors. At execution time both modules are fully initialized.
         from benchmarks.realtree import provenance as provenance_contract
 
-        scope_reasons = provenance_contract.apple_silicon_apfs_scope_reasons(provenance_document)
+        scope_reasons = provenance_contract.held_out_scope_reasons(provenance_document)
         if scope_reasons:
             raise MeasureError(
-                "held-out Apple Silicon/APFS scope is not established: " + "; ".join(scope_reasons)
+                "held-out claim scope is not established: " + "; ".join(scope_reasons)
             )
 
     scratch.mkdir(parents=True, exist_ok=True)
@@ -1076,25 +1164,71 @@ def run(
     samples: List[Sample] = []
     schedule = _interleave(variants, jobs, trials, warmups)
     total = len(schedule)
+    gated = host_regime != "uncontrolled"
     with _host_regime(host_regime, background_load_workers) as regime:
-        for position, (variant, job, ordinal, warmup) in enumerate(schedule, start=1):
-            if purge:
-                _purge_page_cache()
-            sample = _measure_once(
-                variant=variant,
-                job=job,
-                root=root,
-                snapshot=snapshots.get((variant.name, job.id)),
-                ordinal=ordinal,
-                warmup=warmup,
-                fingerprint_document=before,
-                expected_phase_profile=phase_profile,
-                host_regime=regime,
-                timeout_seconds=timeout_seconds,
+        # Group by (job, ordinal) so gated regimes bracket each paired ordinal once
+        # instead of inserting a multi-second boundary sleep between control and
+        # candidate, preserving millisecond pairing locality.
+        position = 0
+        index = 0
+        while index < total:
+            _, group_job, group_ordinal, group_warmup = schedule[index]
+            group_end = index + 1
+            while (
+                group_end < total
+                and schedule[group_end][1].id == group_job.id
+                and schedule[group_end][2] == group_ordinal
+            ):
+                group_end += 1
+            group = schedule[index:group_end]
+            index = group_end
+
+            use_pair_boundaries = gated and not group_warmup and not purge
+            pair_before = (
+                _host_pressure_snapshot(regime)
+                if use_pair_boundaries
+                else None
             )
-            samples.append(sample)
-            _progress(position, total, sample)
-        final_host_pressure = _host_pressure_snapshot(regime)
+            group_samples: List[Sample] = []
+            for variant, job, ordinal, warmup in group:
+                position += 1
+                if purge:
+                    _purge_page_cache()
+                sample = _measure_once(
+                    variant=variant,
+                    job=job,
+                    root=root,
+                    snapshot=snapshots.get((variant.name, job.id)),
+                    ordinal=ordinal,
+                    warmup=warmup,
+                    fingerprint_document=before,
+                    expected_phase_profile=phase_profile,
+                    host_regime=regime,
+                    timeout_seconds=timeout_seconds,
+                    pressure_before=pair_before,
+                    defer_pressure_after=use_pair_boundaries,
+                )
+                group_samples.append(sample)
+                if not use_pair_boundaries:
+                    samples.append(sample)
+                    _progress(position, total, sample)
+
+            if use_pair_boundaries:
+                pair_after = _host_pressure_snapshot(regime)
+                assert pair_before is not None
+                pair_reasons = _host_pressure_reasons(regime, pair_before, pair_after)
+                base_pos = position - len(group_samples)
+                for offset, sample in enumerate(group_samples, start=1):
+                    sample.host_pressure["after"] = pair_after
+                    if pair_reasons:
+                        sample.reasons.extend(pair_reasons)
+                        sample.valid = False
+                    samples.append(sample)
+                    _progress(base_pos + offset, total, sample)
+
+        final_host_pressure = _host_pressure_snapshot(
+            regime, measure_cpu=gated, query_power_thermal=gated
+        )
 
     after = reference_tree.fingerprint(root, label=label)
     mutation = reference_tree.compare(after, before)
@@ -1280,6 +1414,8 @@ def _measure_once(
     expected_phase_profile: Optional[str],
     host_regime: HostRegime,
     timeout_seconds: float,
+    pressure_before: Optional[Dict[str, Any]] = None,
+    defer_pressure_after: bool = False,
 ) -> Sample:
     if job.writes_snapshot and snapshot is not None:
         snapshot.unlink(missing_ok=True)
@@ -1290,16 +1426,27 @@ def _measure_once(
         snapshot=snapshot,
         extra=variant.extra_args,
     )
-    pressure_before = _host_pressure_snapshot(host_regime)
+    sample_gated = host_regime.name != "uncontrolled" and not warmup
+    if pressure_before is None:
+        pressure_before = _host_pressure_snapshot(
+            host_regime, measure_cpu=sample_gated, query_power_thermal=sample_gated
+        )
     result = _spawn(argv, timeout_seconds=timeout_seconds)
-    pressure_after = _host_pressure_snapshot(host_regime)
+    pressure_after = (
+        {}
+        if defer_pressure_after
+        else _host_pressure_snapshot(
+            host_regime, measure_cpu=sample_gated, query_power_thermal=sample_gated
+        )
+    )
 
     reasons: List[str] = []
     if result["timed_out"]:
         reasons.append("command timed out")
     if result["exit_code"] not in job.allowed_exit_codes:
         reasons.append(f"command exited with {result['exit_code']}")
-    reasons.extend(_host_pressure_reasons(host_regime, pressure_before, pressure_after))
+    if not defer_pressure_after:
+        reasons.extend(_host_pressure_reasons(host_regime, pressure_before, pressure_after))
 
     probe: Dict[str, Any] = {}
     component_ns: Optional[int] = None
@@ -2065,6 +2212,8 @@ def _purge_page_cache() -> None:
     if not drop.exists():
         raise MeasureError("--purge is not supported on this platform")
     try:
+        if hasattr(os, "sync"):
+            os.sync()
         drop.write_text("3\n", encoding="ascii")
     except OSError as error:
         raise MeasureError(f"--purge needs root: {error}") from error

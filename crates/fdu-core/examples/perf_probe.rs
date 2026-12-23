@@ -86,6 +86,7 @@ enum Mode {
     CodeSloc,
     CodeSlocCacheHit,
     CodeSlocSeed,
+    ContentAlternatingUnits,
     ContentBasic,
     ContentBinaryGate,
     ContentCacheHit,
@@ -100,6 +101,8 @@ enum Mode {
     DeltaApply,
     DeltaApplyBatched,
     DeltaApplyLarge,
+    GraphExtract,
+    GraphMetadata,
     MarkdownProse,
     OpenedDiscovery,
     OpenedSecondReport,
@@ -112,6 +115,8 @@ enum Mode {
     RenderJsonString,
     RenderJsonl,
     RenderJsonlString,
+    RenderLong,
+    RenderPaths,
     RenderYaml,
     RenderYamlString,
     ColdOpenSave,
@@ -119,6 +124,7 @@ enum Mode {
     Revalidate,
     RootsDefaultTree,
     RootsSummary,
+    RowMeasuresTypeMix,
     ScanIndex,
     ScanProducer,
     SnapshotLoad,
@@ -136,6 +142,7 @@ impl Mode {
             "code-sloc" => Ok(Self::CodeSloc),
             "code-sloc-cache-hit" => Ok(Self::CodeSlocCacheHit),
             "code-sloc-seed" => Ok(Self::CodeSlocSeed),
+            "content-alternating-units" => Ok(Self::ContentAlternatingUnits),
             "content-basic" => Ok(Self::ContentBasic),
             "content-binary-gate" => Ok(Self::ContentBinaryGate),
             "content-cache-hit" => Ok(Self::ContentCacheHit),
@@ -150,6 +157,8 @@ impl Mode {
             "delta-apply" => Ok(Self::DeltaApply),
             "delta-apply-batched" => Ok(Self::DeltaApplyBatched),
             "delta-apply-large" => Ok(Self::DeltaApplyLarge),
+            "graph-extract" => Ok(Self::GraphExtract),
+            "graph-metadata" => Ok(Self::GraphMetadata),
             "markdown-prose" => Ok(Self::MarkdownProse),
             "opened-discovery" => Ok(Self::OpenedDiscovery),
             "opened-second-report" => Ok(Self::OpenedSecondReport),
@@ -162,11 +171,14 @@ impl Mode {
             "render-json-string" => Ok(Self::RenderJsonString),
             "render-jsonl" => Ok(Self::RenderJsonl),
             "render-jsonl-string" => Ok(Self::RenderJsonlString),
+            "render-long" => Ok(Self::RenderLong),
+            "render-paths" => Ok(Self::RenderPaths),
             "render-yaml" => Ok(Self::RenderYaml),
             "render-yaml-string" => Ok(Self::RenderYamlString),
             "revalidate" => Ok(Self::Revalidate),
             "roots-default-tree" => Ok(Self::RootsDefaultTree),
             "roots-summary" => Ok(Self::RootsSummary),
+            "row-measures-type-mix" => Ok(Self::RowMeasuresTypeMix),
             "cold-open-save" => Ok(Self::ColdOpenSave),
             "default-tree" => Ok(Self::DefaultTree),
             "scan-index" => Ok(Self::ScanIndex),
@@ -187,6 +199,7 @@ impl Mode {
             Self::CodeSloc => "code-sloc",
             Self::CodeSlocCacheHit => "code-sloc-cache-hit",
             Self::CodeSlocSeed => "code-sloc-seed",
+            Self::ContentAlternatingUnits => "content-alternating-units",
             Self::ContentBasic => "content-basic",
             Self::ContentBinaryGate => "content-binary-gate",
             Self::ContentCacheHit => "content-cache-hit",
@@ -201,6 +214,8 @@ impl Mode {
             Self::DeltaApply => "delta-apply",
             Self::DeltaApplyBatched => "delta-apply-batched",
             Self::DeltaApplyLarge => "delta-apply-large",
+            Self::GraphExtract => "graph-extract",
+            Self::GraphMetadata => "graph-metadata",
             Self::MarkdownProse => "markdown-prose",
             Self::OpenedDiscovery => "opened-discovery",
             Self::OpenedSecondReport => "opened-second-report",
@@ -213,11 +228,14 @@ impl Mode {
             Self::RenderJsonString => "render-json-string",
             Self::RenderJsonl => "render-jsonl",
             Self::RenderJsonlString => "render-jsonl-string",
+            Self::RenderLong => "render-long",
+            Self::RenderPaths => "render-paths",
             Self::RenderYaml => "render-yaml",
             Self::RenderYamlString => "render-yaml-string",
             Self::Revalidate => "revalidate",
             Self::RootsDefaultTree => "roots-default-tree",
             Self::RootsSummary => "roots-summary",
+            Self::RowMeasuresTypeMix => "row-measures-type-mix",
             Self::ColdOpenSave => "cold-open-save",
             Self::DefaultTree => "default-tree",
             Self::ScanIndex => "scan-index",
@@ -529,6 +547,7 @@ fn execute(arguments: &Arguments) -> ProbeResult<ProbeOutput> {
             output.summary.complete = true;
             Ok(output)
         }
+        Mode::ContentAlternatingUnits => content_alternating_units(arguments),
         Mode::ContentBasic | Mode::ContentBinaryGate => {
             content_analysis(arguments, basic_request())
         }
@@ -559,8 +578,11 @@ fn execute(arguments: &Arguments) -> ProbeResult<ProbeOutput> {
         Mode::Revalidate => revalidate(arguments),
         Mode::RootsDefaultTree => roots_report(arguments, true),
         Mode::RootsSummary => roots_report(arguments, false),
+        Mode::RowMeasuresTypeMix => row_measures_type_mix(arguments),
         Mode::DeltaApply | Mode::DeltaApplyLarge => delta_apply(arguments),
         Mode::DeltaApplyBatched => delta_apply_batched(arguments),
+        Mode::GraphExtract => graph_export(arguments, true),
+        Mode::GraphMetadata => graph_export(arguments, false),
         Mode::OpenedDiscovery => opened_discovery(arguments),
         Mode::OpenedSecondReport => opened_second_report(arguments),
         Mode::OpenedFlatSelected => opened_selected_read(arguments, SelectedRead::Flat),
@@ -578,6 +600,10 @@ fn execute(arguments: &Arguments) -> ProbeResult<ProbeOutput> {
         }
         Mode::RenderJsonlString => {
             render_report(arguments, fdu_core::report_format::Format::Jsonl, true)
+        }
+        Mode::RenderLong => render_report(arguments, fdu_core::report_format::Format::Long, false),
+        Mode::RenderPaths => {
+            render_report(arguments, fdu_core::report_format::Format::Paths, false)
         }
         Mode::RenderYaml => render_report(arguments, fdu_core::report_format::Format::Yaml, false),
         Mode::RenderYamlString => {
@@ -601,7 +627,15 @@ fn render_report(
     format: fdu_core::report_format::Format,
     materialize: bool,
 ) -> ProbeResult<ProbeOutput> {
-    let (index, report) = report_for_render(arguments)?;
+    let views = if matches!(
+        format,
+        fdu_core::report_format::Format::Paths | fdu_core::report_format::Format::Long
+    ) {
+        vec![ViewSpec::Files]
+    } else {
+        vec![ViewSpec::Tree, ViewSpec::Files]
+    };
+    let (index, report) = report_for_render(arguments, views)?;
 
     let counters = begin_component_counters();
     let started = Instant::now();
@@ -626,12 +660,15 @@ fn render_report(
     Ok(ProbeOutput::new(arguments.mode, "report-retained", component, summary))
 }
 
-fn report_for_render(arguments: &Arguments) -> ProbeResult<(Index, fdu_core::query::Report)> {
+fn report_for_render(
+    arguments: &Arguments,
+    views: Vec<ViewSpec>,
+) -> ProbeResult<(Index, fdu_core::query::Report)> {
     let (index, scan) = fdu_core::scan::scan_into_index(&arguments.root, &arguments.scan)?;
     if !scan.is_complete() {
         return Err(ProbeError("report render setup scan was partial".into()));
     }
-    let mut query = Query { views: vec![ViewSpec::Tree, ViewSpec::Files], ..Query::default() };
+    let mut query = Query { views, ..Query::default() };
     query.selection.depth = Some(Bound::All);
     query.selection.limit = Some(Bound::All);
     let now = std::time::SystemTime::now();
@@ -646,6 +683,142 @@ fn report_for_render(arguments: &Arguments) -> ProbeResult<(Index, fdu_core::que
     );
     let report = fdu_core::query::report(&index, &request, now, None)?;
     Ok((index, report))
+}
+
+/// Time unbounded tree report construction with per-directory `TypeMix` row measures.
+fn row_measures_type_mix(arguments: &Arguments) -> ProbeResult<ProbeOutput> {
+    let (index, scan) = fdu_core::scan::scan_into_index(&arguments.root, &arguments.scan)?;
+    if !scan.is_complete() {
+        return Err(ProbeError("row-measures-type-mix setup scan was partial".into()));
+    }
+    let mut query = Query { views: vec![ViewSpec::Tree], ..Query::default() };
+    query.selection.depth = Some(Bound::All);
+    query.selection.limit = Some(Bound::All);
+    query.selection.type_mix = Some(Bound::Limit(3));
+    let now = std::time::SystemTime::now();
+    let request = Request::new(
+        Basis::new(
+            index.root_path().to_path_buf(),
+            arguments.scan.clone().into(),
+            index.content_set(),
+        ),
+        query,
+        now,
+    );
+    let counters = begin_component_counters();
+    let started = Instant::now();
+    let report = fdu_core::query::report(&index, &request, now, None)?;
+    black_box(&report);
+    let component = started.elapsed();
+    let counters = finish_component_counters(counters.as_ref());
+
+    let mut summary = summarize_index(arguments, &index)?;
+    summary.counters = counters;
+    summary.errors = u64::try_from(report.status.errors.len()).unwrap_or(u64::MAX);
+    summary.complete = report.status.complete;
+    Ok(ProbeOutput::new(arguments.mode, "report-retained", component, summary))
+}
+
+/// Time streaming graph export (metadata-only or full code-structure) over a prepared capture.
+fn graph_export(arguments: &Arguments, include_structure: bool) -> ProbeResult<ProbeOutput> {
+    let (basis, delivery) = open_plan(
+        &arguments.root,
+        &arguments.scan,
+        CachePolicy::Off,
+        None,
+        AnalysisRequest::default(),
+    );
+    let query = Query { views: vec![ViewSpec::Summary], ..Query::default() };
+    let request = Request::new(basis, query, std::time::SystemTime::now());
+    let roots = fdu_core::query::RootsRequest::resolve(
+        std::slice::from_ref(&arguments.root),
+        request,
+        &delivery,
+    )?;
+    let mut capture = fdu_core::prepare_capture(&roots, &delivery)?;
+    let _ = capture.take_pending_save().join_all();
+    let options = if include_structure {
+        fdu_core::graph::GraphExportOptions::structure()
+    } else {
+        fdu_core::graph::GraphExportOptions::metadata()
+    };
+    let registry = fdu_core::structure::StructureRegistry::builtin();
+    if let Err(reason) = options.validate(&registry) {
+        return Err(ProbeError(reason));
+    }
+
+    let counters = begin_component_counters();
+    let started = Instant::now();
+    let mut writer = CountingWriter::default();
+    let complete = if include_structure {
+        let outcome = capture
+            .write_graph(&options, fdu_core::graph::GraphEncoding::JsonLines, &mut writer)
+            .map_err(|error| ProbeError(format!("graph export failed: {error}")))?;
+        black_box(&outcome);
+        outcome.status.is_complete()
+    } else {
+        let status = capture
+            .write_metadata_graph_with_status(
+                fdu_core::graph::GraphEncoding::JsonLines,
+                &mut writer,
+            )
+            .map_err(|error| ProbeError(format!("metadata graph export failed: {error}")))?;
+        black_box(&status);
+        status.is_complete()
+    };
+    black_box(writer.bytes);
+    let component = started.elapsed();
+    let counters = finish_component_counters(counters.as_ref());
+
+    let mut summary = Summary::default();
+    summary.counters = counters;
+    summary.complete = complete;
+    Ok(ProbeOutput::new(
+        arguments.mode,
+        if include_structure { "graph-structure" } else { "graph-metadata" },
+        component,
+        summary,
+    ))
+}
+
+/// Time alternating warm per-unit sidecar restores (code then documents) on one seeded snapshot.
+fn content_alternating_units(arguments: &Arguments) -> ProbeResult<ProbeOutput> {
+    let snapshot = arguments.snapshot()?.to_path_buf();
+    let (code_basis, mut code_delivery) = open_plan(
+        &arguments.root,
+        &arguments.scan,
+        CachePolicy::Auto,
+        Some(snapshot.clone()),
+        code_request(),
+    );
+    code_delivery.stale_ok = true;
+    let (doc_basis, mut doc_delivery) = open_plan(
+        &arguments.root,
+        &arguments.scan,
+        CachePolicy::Auto,
+        Some(snapshot.clone()),
+        document_request(),
+    );
+    doc_delivery.stale_ok = true;
+
+    let counters = begin_component_counters();
+    let started = Instant::now();
+    let (code_index, code_report) = fdu_core::open(&code_basis, &code_delivery)?;
+    let (doc_index, doc_report) = fdu_core::open(&doc_basis, &doc_delivery)?;
+    let component = started.elapsed();
+    let counters = finish_component_counters(counters.as_ref());
+
+    let mut summary = summarize_index(arguments, &doc_index)?;
+    attach_content_summary(&mut summary, &doc_index);
+    summary.counters = counters;
+    summary.content_cache_hits =
+        code_report.content_cache.hits.saturating_add(doc_report.content_cache.hits);
+    summary.complete = code_report.is_complete() && doc_report.is_complete();
+    summary.errors = u64::try_from(code_report.scan.errors.len() + doc_report.scan.errors.len())
+        .unwrap_or(u64::MAX);
+    summary.snapshot_bytes = snapshot.metadata().ok().map(|metadata| metadata.len());
+    drop(code_index);
+    Ok(ProbeOutput::new(arguments.mode, "content-cache", component, summary))
 }
 
 #[derive(Default)]
@@ -3547,7 +3720,8 @@ mod tests {
                 .map(OsString::from),
         )
         .expect("probe arguments");
-        let (_index, report) = report_for_render(&arguments).expect("render report");
+        let (_index, report) = report_for_render(&arguments, vec![ViewSpec::Tree, ViewSpec::Files])
+            .expect("render report");
 
         for format in [
             fdu_core::report_format::Format::Json,
@@ -3594,5 +3768,39 @@ mod tests {
         let rendered =
             ProbeOutput::new(Mode::ScanProducer, "scan", Duration::ZERO, summary).render();
         assert!(rendered.contains("\"newest_file_mtime_ns\":30"));
+    }
+
+    #[test]
+    fn zero_eight_probe_modes_execute_cleanly() {
+        let root = tempfile::tempdir().expect("root tempdir");
+        let scratch = tempfile::tempdir().expect("scratch tempdir");
+        std::fs::write(root.path().join("main.rs"), b"fn main() {}\n").expect("rust file");
+        std::fs::write(root.path().join("guide.md"), b"# Guide\n\nWords.\n")
+            .expect("markdown file");
+        let root_str = root.path().to_str().expect("utf8");
+        for mode in ["render-paths", "render-long", "row-measures-type-mix", "graph-metadata"] {
+            let args = Arguments::parse([mode, "--root", root_str].into_iter().map(OsString::from))
+                .expect("args");
+            let out = execute(&args).expect("mode executes");
+            assert!(out.summary.complete, "{mode} should be complete");
+        }
+        let snapshot = scratch.path().join("units.fdu");
+        let snap_str = snapshot.to_str().expect("utf8");
+        let seed_args = Arguments::parse(
+            ["all-units-seed", "--root", root_str, "--snapshot", snap_str]
+                .into_iter()
+                .map(OsString::from),
+        )
+        .expect("seed args");
+        execute(&seed_args).expect("seed all units");
+        let alt_args = Arguments::parse(
+            ["content-alternating-units", "--root", root_str, "--snapshot", snap_str]
+                .into_iter()
+                .map(OsString::from),
+        )
+        .expect("alt args");
+        let alt_out = execute(&alt_args).expect("alternating units executes");
+        assert!(alt_out.summary.complete);
+        assert!(alt_out.summary.content_cache_hits >= 4);
     }
 }

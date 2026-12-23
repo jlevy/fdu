@@ -310,6 +310,8 @@ jobs:
         run: make perf-test
       - name: The experiment contract must match the model it is compiled from
         run: make perf-schema-check
+      - name: Every experiment record must agree with its own measurements
+        run: make perf-evidence-check
       - name: The ledger must be what the artifacts produce
         run: make perf-ledger-check
       - name: The projection and the evidence page must be what the artifacts produce

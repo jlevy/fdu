@@ -26,7 +26,7 @@ from pydantic import ValidationError
 
 from benchmarks.atomic_write import write_text_atomic
 from benchmarks.realtree import experiment as experiment_model
-from benchmarks.realtree import ledger, native_frontends
+from benchmarks.realtree import ledger
 from benchmarks.realtree.summary import SummaryError, _validator, model_error
 
 EXPERIMENTS_DIR = Path("docs/project/experiments")
@@ -99,11 +99,6 @@ def main(argv: Sequence[str]) -> int:
             "workspace or an unpinned clone."
         ),
     )
-    parser.add_argument("--corpus-provenance", help="How the native source inventory can be obtained again")
-    parser.add_argument("--corpus-reconstructible", action="store_true")
-    parser.add_argument("--original-qualification", type=Path)
-    parser.add_argument("--entity-qualification", type=Path)
-    parser.add_argument("--build-receipt", type=Path)
     parser.add_argument("--control-variant", default=None)
     parser.add_argument("--candidate-variant", default=None)
     parser.add_argument("--body", type=Path, help="Markdown body file; a stub is written otherwise")
@@ -111,30 +106,17 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("--no-validate", action="store_true")
     arguments = parser.parse_args(list(argv))
 
-    if not ((arguments.tree_provenance or "").strip() or (arguments.corpus_provenance or "").strip()):
-        parser.error("provide --tree-provenance for engine evidence or --corpus-provenance for native evidence")
+    if not arguments.tree_provenance or not arguments.tree_provenance.strip():
+        parser.error(
+            "--tree-provenance may not be empty: name the generator command and its "
+            "revision, the clone source and revision, or the reason no recipe exists"
+        )
     try:
         run = ledger.load(arguments.run)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     if not isinstance(run, dict):
         parser.error("the measurement artifact must contain a JSON object")
-    if run.get("schema") == native_frontends.SCHEMA:
-        try:
-            return _record_native(arguments, run)
-        except (OSError, ValueError) as error:
-            parser.error(str(error))
-
-    if any((
-        arguments.corpus_provenance, arguments.corpus_reconstructible,
-        arguments.original_qualification, arguments.entity_qualification, arguments.build_receipt,
-    )):
-        parser.error("native evidence arguments require a native frontend process run")
-    if not arguments.tree_provenance or not arguments.tree_provenance.strip():
-        parser.error(
-            "--tree-provenance may not be empty: name the generator command and its "
-            "revision, the clone source and revision, or the reason no recipe exists"
-        )
 
     try:
         headline = _headline(run, arguments)
@@ -187,49 +169,6 @@ def _complexity(arguments: argparse.Namespace) -> dict[str, Any]:
         "new_failure_modes": arguments.failure_mode,
         "notes": arguments.complexity_note,
     }
-
-
-def _record_native(arguments: argparse.Namespace, run: Mapping[str, Any]) -> int:
-    from benchmarks.realtree import native_experiment
-
-    if arguments.primary_job != native_frontends.JOB:
-        raise ValueError(f"native evidence uses --primary-job {native_frontends.JOB}")
-    if arguments.tree_provenance or arguments.tree_reconstructible:
-        raise ValueError("native evidence uses --corpus-provenance and --corpus-reconstructible")
-    if not arguments.corpus_provenance or not arguments.corpus_provenance.strip():
-        raise ValueError("--corpus-provenance must name how to obtain the original source inventory")
-    if not arguments.original_qualification or not arguments.entity_qualification:
-        raise ValueError("native evidence requires both --original-qualification and --entity-qualification")
-    if arguments.kept not in (None, "neither") or arguments.control_variant or arguments.candidate_variant:
-        raise ValueError("native evidence has a fixed pair and no retained product arm")
-
-    paths = {
-        "run": arguments.run,
-        "original_qualification": arguments.original_qualification,
-        "entity_qualification": arguments.entity_qualification,
-    }
-    if arguments.build_receipt is not None:
-        paths["build_receipt"] = arguments.build_receipt
-    evidence = {role: native_experiment.read_archived_evidence(path) for role, path in paths.items()}
-    payload = native_experiment.replay_and_build(
-        run,
-        evidence=evidence,
-        experiment_id=arguments.id,
-        title=arguments.title,
-        hypotheses=arguments.hypotheses,
-        control=arguments.control,
-        candidate=arguments.candidate,
-        decision=arguments.decision,
-        reason=arguments.reason,
-        corpus_provenance=arguments.corpus_provenance,
-        corpus_reconstructible=arguments.corpus_reconstructible,
-        primary_metric=arguments.primary_metric,
-        complexity=_complexity(arguments),
-        commit=arguments.commit,
-    )
-    return _write_record(arguments, payload, contract=native_experiment.CONTRACT,
-                         schema_name=native_experiment.SCHEMA_NAME)
-
 
 
 def _write_record(

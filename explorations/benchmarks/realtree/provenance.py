@@ -207,10 +207,10 @@ def verify(
     if (document.get("host") or {}).get("class_id") != current_host["class_id"]:
         raise ProvenanceError("anonymous host class no longer matches")
     if require_claim_grade:
-        scope_reasons = apple_silicon_apfs_scope_reasons({**dict(document), "host": current_host})
+        scope_reasons = held_out_scope_reasons({**dict(document), "host": current_host})
         if scope_reasons:
             raise ProvenanceError(
-                "current Apple Silicon/APFS scope is not established: " + "; ".join(scope_reasons)
+                "current claim scope is not established: " + "; ".join(scope_reasons)
             )
     current_filesystem = _filesystem_facts(subject_root)
     recorded_filesystem = document.get("filesystem") or {}
@@ -518,6 +518,38 @@ def _thermal_facts() -> Dict[str, Any]:
         "pressure": pressure,
         "reason": None if pressure is not None else "current thermal pressure was not parseable",
     }
+
+
+def held_out_scope_reasons(
+    document: Mapping[str, Any],
+) -> list[str]:
+    """Platform-aware claim-grade scope checks for held-out measurements.
+
+    macOS holds Apple Silicon + APFS + AC power + normal thermal pressure + rusage;
+    Linux holds Linux + known architecture + known filesystem + rusage so Linux cloud
+    and bare-metal hosts can record held-out cells under the same provenance contract.
+    """
+    host = document.get("host")
+    if not isinstance(host, Mapping):
+        return ["host facts are missing"]
+    system = host.get("system")
+    if system == "Darwin":
+        return apple_silicon_apfs_scope_reasons(document)
+    if system == "Linux":
+        reasons: list[str] = []
+        if not host.get("arch"):
+            reasons.append("host architecture is unavailable")
+        filesystem = document.get("filesystem")
+        if not isinstance(filesystem, Mapping) or not str(filesystem.get("type", "")).strip():
+            reasons.append("subject filesystem type is unavailable")
+        collectors = document.get("collectors")
+        process_rusage = (
+            collectors.get("process_rusage") if isinstance(collectors, Mapping) else None
+        )
+        if not isinstance(process_rusage, Mapping) or process_rusage.get("supported") is not True:
+            reasons.append("per-process resource collection is unavailable")
+        return reasons
+    return [f"held-out claim scope is unsupported on host system {system!r}"]
 
 
 def apple_silicon_apfs_scope_reasons(

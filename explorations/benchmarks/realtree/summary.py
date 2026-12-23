@@ -79,26 +79,16 @@ class SummaryError(RuntimeError):
     """An experiment artifact could not be read or did not validate."""
 
 
-def load_experiment_corpus(
-    directory: Path,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Load both contracts and enforce a single experiment identifier namespace."""
-    engine = []
-    native = []
+def load_experiments(directory: Path) -> List[Dict[str, Any]]:
+    """Load validated experiments measured against an FDU engine tree."""
+    experiments: List[Dict[str, Any]] = []
     for path in sorted(directory.glob("exp-*.md")):
         payload = _read(path)
         payload["_path"] = str(path)
-        group = native if payload.get("kind") == "native-component" else engine
-        group.append(payload)
-    for warning in check_identifiers([*engine, *native]):
+        experiments.append(payload)
+    for warning in check_identifiers(experiments):
         print(f"warning: {warning}", file=sys.stderr)
-    return engine, native
-
-
-def load_experiments(directory: Path) -> List[Dict[str, Any]]:
-    """Load experiments measured against an FDU engine tree."""
-    engine, _native = load_experiment_corpus(directory)
-    return engine
+    return experiments
 
 
 def check_identifiers(experiments: Sequence[Mapping[str, Any]]) -> List[str]:
@@ -190,51 +180,102 @@ def _validator() -> List[str]:
     )
 
 
-def _read(path: Path) -> Dict[str, Any]:
-    completed = subprocess.run(
-        [*_validator(), "validate", str(path)],
-        capture_output=True,
-        timeout=600,
-    )
-    stdout = completed.stdout.decode("utf-8", errors="replace")
+def _normalize_canonical_numbers(value: Any) -> Any:
+    """Match the softschema CLI's canonical integer form for whole-valued floats."""
+    if isinstance(value, dict):
+        return {k: _normalize_canonical_numbers(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_normalize_canonical_numbers(item) for item in value]
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value
+
+
+def _read_in_process(path: Path) -> Optional[Dict[str, Any]]:
+    """Validate and unwrap one experiment artifact via the installed softschema library.
+
+    Returns ``None`` when ``SOFTSCHEMA`` overrides the validator binary or the library is
+    unavailable, so callers fall back to the subprocess path. Otherwise runs the exact same
+    ``read_frontmatter_doc`` + ``validate_artifact`` contract in-process without spawning a
+    Python interpreter per artifact (222 subprocesses on this corpus).
+    """
+    if os.environ.get("SOFTSCHEMA"):
+        return None
     try:
-        document = json.loads(stdout)
-    except json.JSONDecodeError as error:
-        stderr = completed.stderr.decode("utf-8", errors="replace").strip()
-        raise SummaryError(
-            f"{path}: softschema produced no JSON (exit {completed.returncode}): "
-            f"{error}; stderr: {stderr[:400] or '(empty)'}"
-        ) from error
-    if document.get("outcome") != "valid":
-        errors = document.get("structural", {}).get("errors") or []
+        import softschema
+    except ImportError:
+        return None
+    try:
+        _content, frontmatter = softschema.read_frontmatter_doc(path)
+    except Exception as error:
+        raise SummaryError(f"{path}: softschema could not read frontmatter: {error}") from error
+    if not isinstance(frontmatter, dict):
+        raise SummaryError(f"{path}: artifact has no YAML frontmatter")
+    try:
+        metadata = softschema.parse_schema_metadata(frontmatter.get("softschema"))
+    except Exception as error:
+        raise SummaryError(f"{path}: invalid softschema metadata: {error}") from error
+    if metadata is None or not metadata.contract_id:
+        raise SummaryError(f"{path}: artifact has no softschema.contract")
+    if metadata.envelope is not None:
+        envelope_key: Optional[str] = metadata.envelope
+    else:
+        try:
+            envelope_key = softschema.infer_envelope_key(frontmatter)
+        except Exception as error:
+            raise SummaryError(f"{path}: ambiguous envelope: {error}") from error
+    contract = softschema.Contract(
+        id=metadata.contract_id,
+        model=None,
+        envelope_key=envelope_key,
+        schema_path=None,
+        status=metadata.status or softschema.SchemaStatus.soft,
+    )
+    result = softschema.validate_artifact(path, contract=contract, document=frontmatter)
+    if result.outcome != "valid":
+        errors = result.structural.errors or []
         detail = "; ".join(str(item.get("message")) for item in errors[:3])
         raise SummaryError(f"{path}: artifact does not satisfy its contract: {detail}")
-    # `values` is the payload already unwrapped from its envelope, so it is the
-    # experiment itself rather than a mapping containing one.
-    payload = document.get("values")
+    payload = _normalize_canonical_numbers(result.values)
     if not isinstance(payload, dict) or "verdict" not in payload:
         raise SummaryError(f"{path}: no experiment payload")
+    return payload
+
+
+def _read(path: Path) -> Dict[str, Any]:
+    payload = _read_in_process(path)
+    if payload is None:
+        completed = subprocess.run(
+            [*_validator(), "validate", str(path)],
+            capture_output=True,
+            timeout=600,
+        )
+        stdout = completed.stdout.decode("utf-8", errors="replace")
+        try:
+            document = json.loads(stdout)
+        except json.JSONDecodeError as error:
+            stderr = completed.stderr.decode("utf-8", errors="replace").strip()
+            raise SummaryError(
+                f"{path}: softschema produced no JSON (exit {completed.returncode}): "
+                f"{error}; stderr: {stderr[:400] or '(empty)'}"
+            ) from error
+        if document.get("outcome") != "valid":
+            errors = document.get("structural", {}).get("errors") or []
+            detail = "; ".join(str(item.get("message")) for item in errors[:3])
+            raise SummaryError(f"{path}: artifact does not satisfy its contract: {detail}")
+        # `values` is the payload already unwrapped from its envelope, so it is the
+        # experiment itself rather than a mapping containing one.
+        payload = document.get("values")
+        if not isinstance(payload, dict) or "verdict" not in payload:
+            raise SummaryError(f"{path}: no experiment payload")
     # Shape is settled; now the record has to agree with itself. This is the check the
     # drift gates cannot make: they prove the generated views match the record, and
     # regenerating makes them match whatever the record says. Only a comparison of the
     # record against its own measurements refuses a laundered headline.
     try:
-        if payload.get("kind") == "native-component":
-            from benchmarks.realtree import native_experiment
-
-            if document.get("contract_id") != native_experiment.CONTRACT:
-                raise SummaryError(f"{path}: wrong contract for a native component experiment")
-            if document.get("structural", {}).get("ok") is not True:
-                raise SummaryError(f"{path}: native component schema was not checked")
-            validated = native_experiment.NativeComponentExperiment.model_validate(payload)
-            payload = validated.model_dump(mode="json")
-            native_experiment.verify_archived_experiment(payload)
-        else:
-            experiment_model.Experiment.model_validate(payload)
+        experiment_model.Experiment.model_validate(payload)
     except ValidationError as error:
         raise SummaryError(f"{path}: {model_error(error)}") from error
-    except (OSError, ValueError) as error:
-        raise SummaryError(f"{path}: {error}") from error
     return payload
 
 
@@ -251,11 +292,7 @@ def model_error(error: ValidationError) -> str:
     return "; ".join(messages) or "artifact does not satisfy its model"
 
 
-def render(
-    experiments: Sequence[Mapping[str, Any]],
-    *,
-    native_components: Sequence[Mapping[str, Any]] = (),
-) -> str:
+def render(experiments: Sequence[Mapping[str, Any]]) -> str:
     lines: List[str] = []
     lines.append("# fdu Performance Experiment Ledger")
     lines.append("")
@@ -272,16 +309,15 @@ def render(
     )
     lines.append("")
     lines.append(
-        "How the numbers were produced, what each metric means, and the rule that "
-        "decides whether a change is kept: "
-        "[the performance loop guide](../guides/performance-loop.md)."
+        "For the live performance standing and release progression, see "
+        "[the performance progress report](performance-progress.md) and "
+        "[the charted evidence view](performance-evidence/index.html)."
     )
     lines.append("")
     lines.append(
-        "Absolute timings, every experiment's paired effect with its interval, and why "
-        "the two must not be divided into each other: "
-        "[the performance evidence report]"
-        "(report-2026-08-20-fdu-performance-evidence.md)."
+        "How the numbers were produced, what each metric means, and the rule that "
+        "decides whether a change is kept: "
+        "[the performance loop guide](../guides/performance-loop.md)."
     )
     lines.append("")
 
@@ -296,102 +332,12 @@ def render(
         lines.extend(_section(experiment))
 
     lines.extend(_absolute_timings(experiments))
-    if native_components:
-        lines.extend(_native_sections(native_components))
 
     lines.append("")
     lines.append("<!-- This document follows common-doc-guidelines.md.")
     lines.append("See github.com/jlevy/practical-prose and review guidelines before editing.")
     lines.append("-->")
     return "\n".join(lines) + "\n"
-
-
-def _native_sections(experiments: Sequence[Mapping[str, Any]]) -> list[str]:
-    """Show verified component metrics without feeding engine campaign summaries."""
-    lines = [
-        "## Native frontend component measurements",
-        "",
-        "These controlled exploratory comparisons measure the whole parser process, "
-        "including startup, source reads, projection and verification.",
-        "",
-    ]
-    for experiment in experiments:
-        subject = experiment["subject"]
-        method = experiment["method"]
-        result = experiment["results"][0]
-        host = subject["host"]
-        source = Path(experiment["_path"]).name
-        lines.extend((
-            f"### {experiment['id']} {experiment['title']}",
-            "",
-            f"{subject['language']} on {host['system']} {host['arch']}, "
-            f"{subject['files']:,} files and {subject['entities']:,} entities, "
-            f"with {subject['zero_entity_files']:,} empty source projections. "
-            f"{method['control']} and {method['candidate']} ran on a {method['host_regime']} host "
-            f"with {method['os_cache']} source data.",
-            "",
-            f"Cell {result['cell_status']}. Invalid observations include "
-            f"{result['invalid_samples']} timed and {result['invalid_warmups']} warmup samples. "
-            f"[Experiment and raw evidence](../experiments/{source}).",
-            "",
-            "| Metric | Control median | Candidate median | Valid pairs | Paired change | 95% interval |",
-            "| --- | ---: | ---: | ---: | ---: | --- |",
-        ))
-        for metric, label, unit in METRIC_COLUMNS:
-            measured = result["metrics"].get(metric)
-            if measured is None:
-                continue
-            scale = 1048576 if unit == "MiB" else 1000000
-            def median(key: str) -> str:
-                value = measured[key]
-                return f"{value / scale:.3f} {unit}" if value is not None else "—"
-
-            change = measured["change_pct"]
-            low, high = measured["ci95_low_pct"], measured["ci95_high_pct"]
-            change_text = f"{change:+.2f}%" if change is not None else "—"
-            interval = f"[{low:+.2f}%, {high:+.2f}%]" if low is not None and high is not None else "—"
-            lines.append(
-                f"| {label} | {median('control_median')} | {median('candidate_median')} "
-                f"| {measured['pairs']} | {change_text} | {interval} |"
-            )
-        lines.append("")
-        stages = experiment.get("stage_evidence")
-        if stages is not None:
-            from benchmarks.realtree.native_experiment import STAGE_LABELS
-
-            lines.extend((
-                "#### Native stage wall and throughput",
-                "",
-                f"Cell {stages['cell_status']}. Each sample is one valid child ordinal: "
-                f"the serial total over {stages['inner_rounds']} timed passes, each processing "
-                f"the same {stages['source_bytes_per_round']:,} preloaded original source bytes. "
-                "Inner passes are repeated work within a sample. Paired changes and 95% "
-                "intervals describe stage wall; rates are medians of each child's "
-                f"{stages['source_bytes_per_child']:,} bytes divided by that child's stage wall.",
-                "",
-                stages["wall_scope"] + ". " + stages["resource_scope"] + ".",
-                "",
-                "| Cumulative stage | Control wall | Candidate wall | Control MiB/s | Candidate MiB/s | Valid pairs | Paired wall change | 95% wall interval |",
-                "| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
-            ))
-            for name, label in STAGE_LABELS.items():
-                stage = stages["stages"][name]
-                wall = stage["wall_ns"]
-                rates = stage["throughput_mib_s"]
-                values = []
-                for arm in ("control", "candidate"):
-                    value = wall[f"{arm}_median"]
-                    values.append(f"{value / 1e6:.6f} ms" if value is not None else "—")
-                for arm in ("control", "candidate"):
-                    value = rates[f"{arm}_median"]
-                    values.append(f"{value:,.3f}" if value is not None else "—")
-                change = wall["change_pct"]
-                low, high = wall["ci95_low_pct"], wall["ci95_high_pct"]
-                values.extend((str(wall["pairs"]), f"{change:+.2f}%" if change is not None else "—",
-                    f"[{low:+.2f}%, {high:+.2f}%]" if low is not None and high is not None else "—"))
-                lines.append(f"| {label} | " + " | ".join(values) + " |")
-            lines.append("")
-    return lines
 
 
 def _headline(experiments: Sequence[Mapping[str, Any]]) -> List[str]:
@@ -950,16 +896,16 @@ def main(argv: Sequence[str]) -> int:
     arguments = parser.parse_args(list(argv))
 
     try:
-        experiments, native = load_experiment_corpus(arguments.experiments)
+        experiments = load_experiments(arguments.experiments)
     except SummaryError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    if not experiments and not native:
+    if not experiments:
         print("no experiment artifacts found", file=sys.stderr)
         return 1
     arguments.out.parent.mkdir(parents=True, exist_ok=True)
-    write_text_atomic(arguments.out, render(experiments, native_components=native), encoding="utf-8")
-    print(f"wrote {arguments.out} from {len(experiments) + len(native)} experiments", file=sys.stderr)
+    write_text_atomic(arguments.out, render(experiments), encoding="utf-8")
+    print(f"wrote {arguments.out} from {len(experiments)} experiments", file=sys.stderr)
     return 0
 
 

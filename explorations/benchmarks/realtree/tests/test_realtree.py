@@ -983,6 +983,29 @@ class InconclusiveVerdictTests(unittest.TestCase):
         self.assertIn("(n=12)", output.getvalue())
         self.assertNotIn("invalid", output.getvalue())
 
+    def test_the_rendered_report_warns_when_rss_or_cpu_regresses(self) -> None:
+        document = self._document(invalid=0)
+        comp = document["statistics"]["cold-scan-index"]["comparisons"]["candidate_vs_control"]
+        comp["decision"] = {
+            "accepted": True,
+            "inconclusive": False,
+            "reason": "-10.00% median, 95% CI [-12.00%, -8.00%]",
+        }
+        comp["metrics"]["peak_rss_bytes"] = {
+            "median_change_pct": 14.5,
+            "ci95_change_pct": [10.0, 18.0],
+            "pairs": 12,
+        }
+        comp["metrics"]["cpu_ns"] = {
+            "median_change_pct": 6.2,
+            "ci95_change_pct": [3.1, 9.4],
+            "pairs": 12,
+        }
+        rendered = ledger.render(document)
+        self.assertIn("**Secondary metric warning:**", rendered)
+        self.assertIn("peak RSS regressed +14.50% [+10.00%, +18.00%]", rendered)
+        self.assertIn("CPU total regressed +6.20% [+3.10%, +9.40%]", rendered)
+
     def test_a_clean_rejection_still_reads_reject(self) -> None:
         comparison = self._comparison(self._document())
         comparison["metrics"]["wall_ns"]["passes_acceptance"] = False
@@ -1729,6 +1752,121 @@ class ArgumentExpansionTests(unittest.TestCase):
                 root=Path("/tmp/tree"),
                 snapshot=None,
             )
+
+
+class HostPressureOptimizationTests(unittest.TestCase):
+    def test_ungated_pressure_snapshot_skips_cpu_sleep_and_power_queries(self) -> None:
+        regime = measure.HostRegime(
+            name="uncontrolled",
+            initial={"power_source": "AC", "thermal_pressure": "normal"},
+        )
+        with (
+            mock.patch.object(measure, "_cpu_busy_pct", side_effect=AssertionError("must not sleep")),
+            mock.patch.object(
+                measure, "_darwin_power_source", side_effect=AssertionError("must not shell out")
+            ),
+            mock.patch.object(
+                measure, "_darwin_thermal_pressure", side_effect=AssertionError("must not shell out")
+            ),
+        ):
+            snap = measure._host_pressure_snapshot(
+                regime, measure_cpu=False, query_power_thermal=False
+            )
+
+        self.assertIsNone(snap["cpu_busy_pct"])
+        self.assertEqual(snap["power_source"], "AC")
+        self.assertEqual(snap["thermal_pressure"], "normal")
+        self.assertIn("skipped", snap["unavailable_reason"])
+
+    def test_gated_pairs_bracket_each_ordinal_once_instead_of_between_variants(self) -> None:
+        quiet = {
+            "controlled_load_alive": None,
+            "cpu_busy_pct": 1.0,
+            "load_1m": 0.1,
+            "load_1m_per_cpu": 0.01,
+            "load_5m": 0.1,
+            "load_15m": 0.1,
+            "power_source": "AC",
+            "system": "Darwin",
+            "thermal_pressure": "normal",
+            "unavailable_reason": None,
+        }
+        events: list[str] = []
+
+        def fake_snapshot(regime, *, measure_cpu=True, query_power_thermal=True):
+            events.append(f"snap:{measure_cpu}")
+            return dict(quiet)
+
+        def fake_spawn(argv, *, timeout_seconds):
+            events.append(f"spawn:{Path(argv[0]).name}")
+            return {
+                "exit_code": 0,
+                "resources": {
+                    "major_faults": 0,
+                    "minor_faults": 1,
+                    "peak_rss_bytes": 1024,
+                    "system_cpu_ns": 10,
+                    "user_cpu_ns": 20,
+                    "voluntary_context_switches": 0,
+                    "involuntary_context_switches": 0,
+                },
+                "stderr": b"",
+                "stdout": json.dumps(
+                    {
+                        "schema": "fdu-perf-probe-v1",
+                        "mode": "scan-index",
+                        "component_ns": 100,
+                        "summary": {"complete": True, "engine_digest": "deadbeef"},
+                    }
+                ).encode("utf-8"),
+                "timed_out": False,
+                "wall_ns": 150,
+            }
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw) / "tree"
+            scratch = Path(raw) / "scratch"
+            _write(root / "a.txt", b"x")
+            fp = tree.fingerprint(root, label="fixture")
+            fp["engine_digest"] = "deadbeef"
+            control_bin = Path(raw) / "control"
+            candidate_bin = Path(raw) / "candidate"
+            control_bin.write_bytes(b"control")
+            candidate_bin.write_bytes(b"candidate")
+            variants = [
+                measure.Variant(name="control", path=control_bin),
+                measure.Variant(name="candidate", path=candidate_bin),
+            ]
+            import dataclasses
+
+            job = dataclasses.replace(
+                measure.PROBE_JOBS["cold-scan-index"],
+                verify_oracle=False,
+            )
+            with (
+                mock.patch.object(measure, "_host_pressure_snapshot", side_effect=fake_snapshot),
+                mock.patch.object(measure, "_spawn", side_effect=fake_spawn),
+                mock.patch.object(tree, "fingerprint", return_value=fp),
+            ):
+                measure.run(
+                    root=root,
+                    label="fixture",
+                    variants=variants,
+                    jobs=[job],
+                    trials=2,
+                    warmups=1,
+                    scratch=scratch,
+                    host_regime="quiet",
+                )
+
+        # Startup snap:True, then warmup (snap:False around each), then 2 timed pairs:
+        # each timed pair runs snap:True -> spawn -> spawn -> snap:True with NO snap between variants.
+        gated_spawns = [i for i, e in enumerate(events) if e.startswith("spawn:")][2:]
+        self.assertEqual(len(gated_spawns), 4)
+        # Pair 0: variants back-to-back with no snapshot between them
+        self.assertEqual(gated_spawns[1] - gated_spawns[0], 1)
+        # Pair 1: variants back-to-back with no snapshot between them
+        self.assertEqual(gated_spawns[3] - gated_spawns[2], 1)
 
 
 if __name__ == "__main__":

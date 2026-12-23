@@ -1,5 +1,10 @@
 # fdu Performance Loop: Method, History, and What Remains
 
+> **Historical snapshot (frozen at exp-202 / 0.3.0).** For the current CI-gated standing
+> across all experiments and releases, see
+> [fdu Performance Progress](performance-progress.md) and
+> [Current Pickup](../guides/performance-loop-runbook.md#current-pickup).
+
 **Date:** 2026-08-14 (revised 2026-10-04, covering exp-000 through exp-202)
 
 **Author:** fdu project, with Claude Code assistance

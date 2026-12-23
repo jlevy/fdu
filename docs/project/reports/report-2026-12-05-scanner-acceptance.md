@@ -70,11 +70,12 @@ Apply the `+3%` noninferiority guard to ordinary metadata, code and word request
 use the registered budgets for graph work.
 [Language performance benchmarks](../guides/scanner-performance-benchmarks.md)
 
-The standard recorder can now replay the provisional Oxc and SWC component workload.
-Hosted pilots establish workload and harness behavior.
-The controlled per-language comparisons, production graph costs, ordinary-request guard,
-and published evidence remain open.
-[Ledger replay review](https://github.com/jlevy/fdu/pull/414) ·
+In `0.8.0`, code-structure extraction ships in-process behind the `structure` build
+feature across Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4 (retiring the
+earlier provisional Oxc/SWC external probe prototype).
+Controlled per-language comparisons, production graph costs, ordinary-request guards,
+and published evidence are tracked in the main performance loop and
+[performance progress report](performance-progress.md).
 [Performance loop](../guides/performance-loop.md)
 
 <!-- This document follows common-doc-guidelines.md.

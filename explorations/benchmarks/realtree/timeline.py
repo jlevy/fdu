@@ -36,6 +36,7 @@ reader to assume away.
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import re
 import sys
@@ -62,6 +63,8 @@ from benchmarks.realtree.summary import (
 #: Where history cells live: one summary per cell, each timing a series of fdu releases
 #: interleaved in one session on one fixed tree. The raw harness run sits beside it.
 HISTORY_DIR = EXPERIMENTS_DIR.parent / "reports" / "performance-evidence" / "history"
+STANDING_EVIDENCE_PATH = Path("explorations/benchmarks/standing-evidence.json")
+CORE_CARGO_TOML = Path("crates/fdu-core/Cargo.toml")
 
 #: Emitted alongside the data so a consumer can tell which projection it holds.
 DATASET_VERSION = "fdu.performance.timeline/1"
@@ -236,11 +239,7 @@ def _metric(entry: Mapping[str, Any], name: str) -> Optional[Dict[str, Any]]:
     }
 
 
-def project(
-    experiments: Sequence[Mapping[str, Any]],
-    *,
-    native_components: Sequence[Mapping[str, Any]] = (),
-) -> Dict[str, Any]:
+def project(experiments: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     """Build the whole dataset from validated artifacts."""
     records: List[Dict[str, Any]] = []
     subjects: Dict[str, Dict[str, Any]] = {}
@@ -353,12 +352,6 @@ def project(
     dataset["anchors"] = _anchors(records)
     dataset["calibration"] = _calibration(records)
     dataset["totals"] = _totals(records)
-    if native_components:
-        dataset["native_components"] = []
-        for component in sorted(native_components, key=lambda record: record["id"]):
-            row = dict(component)
-            row["path"] = Path(row.pop("_path")).name
-            dataset["native_components"].append(row)
     return dataset
 
 
@@ -585,14 +578,14 @@ def main(argv: Sequence[str]) -> int:
     arguments = parser.parse_args(list(argv))
 
     try:
-        experiments, native_components = summary.load_experiment_corpus(arguments.experiments)
+        experiments = summary.load_experiments(arguments.experiments)
     except SummaryError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    if not experiments and not native_components:
+    if not experiments:
         print("no experiment artifacts found", file=sys.stderr)
         return 1
-    dataset = project(experiments, native_components=native_components)
+    dataset = project(experiments)
     # A committed cell must still say what its own stored run says: its figures are
     # derived again from the run artifact, and the projection refuses a cell that drifted
     # (a hand edit, or a summarizer change that was not re-run).
@@ -615,9 +608,13 @@ def main(argv: Sequence[str]) -> int:
         return 1
     dataset["index"] = project_index(dataset["history"], suite)
     dataset["index_jobs"] = dict(sorted(suite["job_components"].items()))
+    dataset["shipped_version"] = _shipped_version(CORE_CARGO_TOML)
+    dataset["standing_evidence"] = load_standing_evidence(STANDING_EVIDENCE_PATH)
     # Carried in the dataset rather than stamped at render time, so the drift check
     # compares evidence against evidence and does not fail every midnight.
-    dataset["prepared"] = arguments.prepared or _preserved_prepared(arguments.out)
+    preserved = _preserved_prepared(arguments.out)
+    last_date = str((dataset.get("totals") or {}).get("last_date") or "")
+    dataset["prepared"] = arguments.prepared or max(preserved, last_date)
     rendered = json.dumps(dataset, indent=1, sort_keys=True)
     # A committed generated file is a claim about the artifacts, and nothing stops a
     # person editing an experiment and forgetting to regenerate. Then the page keeps
@@ -627,15 +624,124 @@ def main(argv: Sequence[str]) -> int:
         return _check(arguments.out, rendered)
     arguments.out.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(arguments.out, rendered, encoding="utf-8")
-    native_count = (
-        f", plus {len(native_components)} native component experiments" if native_components else ""
-    )
     print(
         f"wrote {arguments.out} from {len(experiments)} experiments "
-        f"across {len(dataset['subjects'])} subjects{native_count}",
+        f"across {len(dataset['subjects'])} subjects",
         file=sys.stderr,
     )
     return 0
+
+
+def _shipped_version(cargo_toml: Path) -> str:
+    """Read the shipped `fdu-core` crate version from Cargo.toml."""
+    if not cargo_toml.is_file():
+        return "unknown"
+    text = cargo_toml.read_text(encoding="utf-8")
+    match = re.search(r'^version\s*=\s*"([^"]+)"', text, flags=re.MULTILINE)
+    return match.group(1) if match else "unknown"
+
+
+def _load_json_maybe_gz(path: Path) -> Dict[str, Any]:
+    if path.suffix == ".gz":
+        with gzip.open(path, "rt", encoding="utf-8") as handle:
+            return json.load(handle)
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_standing_evidence(manifest_path: Path) -> Dict[str, Any]:
+    """Project registered floor scoreboards and peer tool comparisons into the dataset."""
+    if not manifest_path.is_file():
+        return {"floor_scoreboards": [], "peer_comparisons": []}
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    floors: List[Dict[str, Any]] = []
+    for entry in manifest.get("floor_scoreboards") or []:
+        artifact_path = Path(entry["path"])
+        if not artifact_path.is_file():
+            continue
+        raw = _load_json_maybe_gz(artifact_path)
+        subjects_out: List[Dict[str, Any]] = []
+        for subj in raw.get("subjects") or []:
+            scored = subj.get("scored") or {}
+            rows_by_name = {
+                row["instrument"]: row for row in (scored.get("rows") or []) if "instrument" in row
+            }
+            floor_row = rows_by_name.get("parfloor-stat") or {}
+            tiers: Dict[str, Any] = {}
+            for tier_name in ("aggregate", "tree", "index"):
+                row = rows_by_name.get(tier_name)
+                if not row:
+                    continue
+                rss_bytes = row.get("max_rss_bytes")
+                tiers[tier_name] = {
+                    "wall_ms": row.get("median_ms"),
+                    "x_floor": row.get("x_floor"),
+                    "peak_rss_mib": round(rss_bytes / (1024 * 1024), 1)
+                    if isinstance(rss_bytes, (int, float))
+                    else None,
+                }
+            subjects_out.append(
+                {
+                    "label": subj.get("label") or scored.get("label") or "unknown",
+                    "entries": subj.get("entries") or scored.get("entries") or 0,
+                    "parfloor_stat_ms": floor_row.get("median_ms"),
+                    "tiers": tiers,
+                }
+            )
+        floors.append(
+            {
+                "id": entry.get("id"),
+                "platform": entry.get("platform"),
+                "version": entry.get("version"),
+                "commit": raw.get("commit"),
+                "host_regime": raw.get("host_regime"),
+                "trials": raw.get("trials"),
+                "report": entry.get("report"),
+                "subjects": subjects_out,
+            }
+        )
+
+    peers: List[Dict[str, Any]] = []
+    for entry in manifest.get("peer_comparisons") or []:
+        artifact_path = Path(entry["path"])
+        if not artifact_path.is_file():
+            continue
+        raw = _load_json_maybe_gz(artifact_path)
+        anchor = str(raw.get("anchor") or "fdu")
+        rows_out: List[Dict[str, Any]] = []
+        for tool_name, stats in sorted((raw.get("statistics") or {}).items()):
+            if tool_name.startswith("fdu-"):
+                continue
+            comp_vs = (stats.get("competitor_vs_fdu") or {}).get("wall_ns") or {}
+            tools_map = stats.get("tools") or {}
+            fdu_wall = ((tools_map.get(anchor) or {}).get("metrics") or {}).get("wall_ns") or {}
+            tool_wall = ((tools_map.get(tool_name) or {}).get("metrics") or {}).get("wall_ns") or {}
+            fdu_med = fdu_wall.get("median")
+            tool_med = tool_wall.get("median")
+            rows_out.append(
+                {
+                    "tool": tool_name,
+                    "fdu_ms": (fdu_med / 1e6) if isinstance(fdu_med, (int, float)) else None,
+                    "tool_ms": (tool_med / 1e6) if isinstance(tool_med, (int, float)) else None,
+                    "change_pct": comp_vs.get("median_change_pct"),
+                    "ci95_change_pct": comp_vs.get("ci95_change_pct"),
+                    "pairs": comp_vs.get("pairs"),
+                }
+            )
+        conditions = raw.get("conditions") or {}
+        peers.append(
+            {
+                "id": entry.get("id"),
+                "platform": entry.get("platform"),
+                "workload": entry.get("workload"),
+                "version": entry.get("version"),
+                "tree_label": (raw.get("tree") or {}).get("label"),
+                "host_regime": conditions.get("host_regime"),
+                "trials": conditions.get("trials"),
+                "report": entry.get("report"),
+                "rows": rows_out,
+            }
+        )
+    return {"floor_scoreboards": floors, "peer_comparisons": peers}
 
 
 def _preserved_prepared(out: Path) -> str:

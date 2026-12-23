@@ -62105,7 +62105,302 @@
   "warm-revalidate": "warm-metadata",
   "warm-snapshot-load": "warm-metadata"
  },
- "prepared": "2026-11-22",
+ "prepared": "2026-12-23",
+ "shipped_version": "0.8.0",
+ "standing_evidence": {
+  "floor_scoreboards": [
+   {
+    "commit": "843bf2ab",
+    "host_regime": "uncontrolled",
+    "id": "linux-tree-floor-2026-10-10",
+    "platform": "Linux x86_64",
+    "report": "docs/project/reports/scoreboard-2026-10-10-linux-tree-floor.md",
+    "subjects": [
+     {
+      "entries": 79957,
+      "label": "node-modules-dense",
+      "parfloor_stat_ms": 97.26,
+      "tiers": {
+       "aggregate": {
+        "peak_rss_mib": 25.9,
+        "wall_ms": 110.75,
+        "x_floor": 1.139
+       },
+       "index": {
+        "peak_rss_mib": 31.3,
+        "wall_ms": 130.97,
+        "x_floor": 1.347
+       },
+       "tree": {
+        "peak_rss_mib": 25.9,
+        "wall_ms": 119.31,
+        "x_floor": 1.227
+       }
+      }
+     },
+     {
+      "entries": 92474,
+      "label": "linux-v6.12",
+      "parfloor_stat_ms": 91.58,
+      "tiers": {
+       "aggregate": {
+        "peak_rss_mib": 25.9,
+        "wall_ms": 103.53,
+        "x_floor": 1.131
+       },
+       "index": {
+        "peak_rss_mib": 31.3,
+        "wall_ms": 128.21,
+        "x_floor": 1.4
+       },
+       "tree": {
+        "peak_rss_mib": 25.9,
+        "wall_ms": 115.8,
+        "x_floor": 1.264
+       }
+      }
+     },
+     {
+      "entries": 1000001,
+      "label": "linux-balanced-1m",
+      "parfloor_stat_ms": 1133.08,
+      "tiers": {
+       "aggregate": {
+        "peak_rss_mib": 25.9,
+        "wall_ms": 1104.35,
+        "x_floor": 0.975
+       },
+       "index": {
+        "peak_rss_mib": 305.7,
+        "wall_ms": 1416.42,
+        "x_floor": 1.25
+       },
+       "tree": {
+        "peak_rss_mib": 68.3,
+        "wall_ms": 1371.19,
+        "x_floor": 1.21
+       }
+      }
+     }
+    ],
+    "trials": 30,
+    "version": "0.5.0-dev"
+   }
+  ],
+  "peer_comparisons": [
+   {
+    "host_regime": "uncontrolled",
+    "id": "macos-default-tree-2026-09-28",
+    "platform": "macOS arm64",
+    "report": "docs/project/reports/report-2026-09-26-fdu-live-tool-comparison.md",
+    "rows": [
+     {
+      "change_pct": 801.346,
+      "ci95_change_pct": [
+       777.581,
+       839.39
+      ],
+      "fdu_ms": 6101.570729,
+      "pairs": 12,
+      "tool": "bsd-du",
+      "tool_ms": 55617.3849375
+     },
+     {
+      "change_pct": 41.879,
+      "ci95_change_pct": [
+       33.891,
+       48.136
+      ],
+      "fdu_ms": 6712.120583,
+      "pairs": 12,
+      "tool": "diskus",
+      "tool_ms": 9271.924354
+     },
+     {
+      "change_pct": 60.794,
+      "ci95_change_pct": [
+       49.135,
+       65.031
+      ],
+      "fdu_ms": 6899.362437,
+      "pairs": 12,
+      "tool": "dua",
+      "tool_ms": 10369.079146
+     },
+     {
+      "change_pct": 8.511,
+      "ci95_change_pct": [
+       3.696,
+       13.57
+      ],
+      "fdu_ms": 6206.0554585,
+      "pairs": 12,
+      "tool": "dumac",
+      "tool_ms": 6912.8456875
+     },
+     {
+      "change_pct": 57.237,
+      "ci95_change_pct": [
+       51.822,
+       86.174
+      ],
+      "fdu_ms": 6582.0401875,
+      "pairs": 12,
+      "tool": "dust",
+      "tool_ms": 11031.6945835
+     },
+     {
+      "change_pct": 66.972,
+      "ci95_change_pct": [
+       55.266,
+       74.137
+      ],
+      "fdu_ms": 6173.411312,
+      "pairs": 12,
+      "tool": "gdu",
+      "tool_ms": 10519.1421665
+     },
+     {
+      "change_pct": 959.865,
+      "ci95_change_pct": [
+       907.621,
+       1000.744
+      ],
+      "fdu_ms": 6387.3057085,
+      "pairs": 12,
+      "tool": "gnu-du",
+      "tool_ms": 68028.2254165
+     },
+     {
+      "change_pct": 967.502,
+      "ci95_change_pct": [
+       918.748,
+       994.739
+      ],
+      "fdu_ms": 6320.8966875,
+      "pairs": 12,
+      "tool": "ncdu",
+      "tool_ms": 67265.2362085
+     },
+     {
+      "change_pct": 49.346,
+      "ci95_change_pct": [
+       41.252,
+       51.662
+      ],
+      "fdu_ms": 6352.439771,
+      "pairs": 12,
+      "tool": "pdu",
+      "tool_ms": 9151.091729
+     }
+    ],
+    "tree_label": "balanced-1m",
+    "trials": 12,
+    "version": "pre-0.2.0 (a5c0ab46)",
+    "workload": "default tree & summary"
+   },
+   {
+    "host_regime": "quiet",
+    "id": "linux-default-tree-2026-09-29",
+    "platform": "Linux x86_64",
+    "report": "docs/project/reports/report-2026-09-27-fdu-linux-tool-comparison.md",
+    "rows": [
+     {
+      "change_pct": 7.242,
+      "ci95_change_pct": [
+       5.391,
+       9.929
+      ],
+      "fdu_ms": 1085.840177,
+      "pairs": 12,
+      "tool": "diskus",
+      "tool_ms": 1162.05729
+     },
+     {
+      "change_pct": 233.959,
+      "ci95_change_pct": [
+       221.842,
+       240.604
+      ],
+      "fdu_ms": 1085.0620375,
+      "pairs": 12,
+      "tool": "dua",
+      "tool_ms": 3652.9179715
+     },
+     {
+      "change_pct": 61.781,
+      "ci95_change_pct": [
+       55.569,
+       65.921
+      ],
+      "fdu_ms": 1089.2392065,
+      "pairs": 12,
+      "tool": "dust",
+      "tool_ms": 1754.2893225
+     },
+     {
+      "change_pct": 157.713,
+      "ci95_change_pct": [
+       151.34,
+       163.841
+      ],
+      "fdu_ms": 1091.3939115,
+      "pairs": 12,
+      "tool": "gdu",
+      "tool_ms": 2805.897838
+     },
+     {
+      "change_pct": 160.151,
+      "ci95_change_pct": [
+       157.184,
+       164.575
+      ],
+      "fdu_ms": 1084.560753,
+      "pairs": 12,
+      "tool": "gnu-du",
+      "tool_ms": 2845.3980285
+     },
+     {
+      "change_pct": 174.445,
+      "ci95_change_pct": [
+       167.762,
+       179.32
+      ],
+      "fdu_ms": 1109.629463,
+      "pairs": 12,
+      "tool": "ncdu",
+      "tool_ms": 3004.17533
+     },
+     {
+      "change_pct": -2.528,
+      "ci95_change_pct": [
+       -4.027,
+       -1.409
+      ],
+      "fdu_ms": 1087.091079,
+      "pairs": 12,
+      "tool": "pdu",
+      "tool_ms": 1060.645335
+     },
+     {
+      "change_pct": 3.616,
+      "ci95_change_pct": [
+       2.498,
+       5.207
+      ],
+      "fdu_ms": 1105.302404,
+      "pairs": 12,
+      "tool": "pdu-default",
+      "tool_ms": 1134.895639
+     }
+    ],
+    "tree_label": "linux-balanced-1m",
+    "trials": 12,
+    "version": "pre-0.3.0 (ebc06c78)",
+    "workload": "default tree"
+   }
+  ]
+ },
  "subjects": [
   {
    "apparent_bytes": 1726062376,

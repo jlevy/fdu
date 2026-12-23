@@ -8,12 +8,12 @@ measured numbers, and the Markdown body carries the reasoning a schema cannot ho
 This page rolls them up.
 For an experiment’s full per-job, per-metric detail, follow its link.
 
+For the live performance standing and release progression, see
+[the performance progress report](performance-progress.md) and
+[the charted evidence view](performance-evidence/index.html).
+
 How the numbers were produced, what each metric means, and the rule that decides whether
 a change is kept: [the performance loop guide](../guides/performance-loop.md).
-
-Absolute timings, every experiment’s paired effect with its interval, and why the two
-must not be divided into each other:
-[the performance evidence report](report-2026-08-20-fdu-performance-evidence.md).
 
 ## Latest Comparison Against the Original Baseline
 

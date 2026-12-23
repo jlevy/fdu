@@ -306,6 +306,20 @@ def render(document: Mapping[str, Any], *, profiles: Sequence[Mapping[str, Any]]
             lines.append(
                 f"**Verdict on wall time: {verdict_label(decision)}** — {decision['reason']}"
             )
+            secondary_warnings = []
+            for sec_key, sec_label in (("peak_rss_bytes", "peak RSS"), ("cpu_ns", "CPU total")):
+                sec = (comparison.get("metrics") or {}).get(sec_key) or {}
+                interval = sec.get("ci95_change_pct") or [None, None]
+                if interval[0] is not None and interval[0] > 0:
+                    secondary_warnings.append(
+                        f"{sec_label} regressed {sec['median_change_pct']:+.2f}% "
+                        f"[{interval[0]:+.2f}%, {interval[1]:+.2f}%]"
+                    )
+            if secondary_warnings:
+                lines.append("")
+                lines.append(
+                    "**Secondary metric warning:** " + "; ".join(secondary_warnings) + "."
+                )
             qualification = comparison.get("qualification")
             if isinstance(qualification, Mapping):
                 confirmable = (
