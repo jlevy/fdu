@@ -107,6 +107,14 @@ visuals can migrate into `fdu` or `metabrowser` without untangling a monolith:
 Generated artifacts (`fixtures/` and `dist/`) are ignored by Git and regenerated on
 demand.
 
+## Active Roadmap
+
+For the systematic five-tier Retina multi-resolution document renderer (Document Display
+List IR, mip-cached Tier 1 contact-sheet atlases, Tier 2 fit ribbons, virtualized
+`512 px` Tier 3 scrollable zoomable mini-ribbons, physical-pixel per-element LOD, and
+Tier 4 DOM scaling), see
+[plan-2026-12-23-zoomable-retina-document-pyramid.md](../../docs/project/specs/active/plan-2026-12-23-zoomable-retina-document-pyramid.md).
+
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.
 -->
