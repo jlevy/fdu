@@ -952,7 +952,20 @@
       ctx.stroke();
     }
 
-    // 2. Pack EVERY file as a micro-stratified mineral masonry brick inside its (subsystem, stratum) pocket!
+    // 2. Pack EVERY file as a micro-stratified mineral masonry brick — and promote any brick with
+    // enough screen room (>= 34×28 effective px) into a live VizDoc L1 CardAtlas page/code/data thumbnail!
+    const { inE, outE } = buildAdjacency(ds);
+    const focusIdx = state.hoverIdx;
+    const connectedSet = new Set();
+    if (focusIdx != null) {
+      connectedSet.add(focusIdx);
+      for (const e of inE[focusIdx] || []) connectedSet.add(e.f);
+      for (const e of outE[focusIdx] || []) connectedSet.add(e.t);
+    }
+    const vizAtlas = A._vizRegistry && A._vizRegistry.getAtlas ? A._vizRegistry.getAtlas() : null;
+    if (vizAtlas) vizAtlas.beginFrame();
+    const viewZoom = (state && state.viewZoom) || 1;
+
     const pockets = new Map();
     for (const f of ds.files) {
       const k = `${f.g}:${stratumOf(f)}`;
@@ -980,13 +993,17 @@
       const bh = Math.max(2, (availH - (rows - 1) * 1.5) / rows);
 
       const customColor = state?.colorMode && state.colorMode !== "group";
+      const promoteToCard = !!(A._drawVizDocCard && bw * viewZoom >= 34 && bh * viewZoom >= 28);
+
       flist.forEach((f, idx) => {
         const c = idx % cols;
         const r = Math.floor(idx / cols);
         const bx = cm.x + 4 + c * (bw + 1.5);
         const by = y0 + r * (bh + 1.5);
         const active = isFileActive(f, state);
-        const isHov = state.hoverIdx === f.i;
+        const isHov = focusIdx === f.i;
+        const isConn = connectedSet.has(f.i);
+        const dim = focusIdx != null && connectedSet.size > 0 && !isConn;
         brickPos[f.i] = { x: bx, y: by, w: bw, h: bh, cx: bx + bw / 2, cy: by + bh / 2, f, active, pockId: k, pockX: cm.x, pockY: y0 - 5, pockW: cm.w, pockH: stratH };
 
         if (!active) {
@@ -997,7 +1014,13 @@
         }
         hits.push(brickPos[f.i]);
 
-        // Draw stacked internal symbol-kind mineral striations OR Color Axis tint!
+        if (promoteToCard) {
+          A._drawVizDocCard(ctx, f, bx, by, bw, bh, ds, state, pal, { born: true, isHov, isConn, dim });
+          return;
+        }
+
+        // Compact masonry brick (L0 Mark): stacked internal symbol-kind mineral striations OR Color Axis tint
+        const dimMul = dim ? 0.34 : 1;
         if (!customColor && f.sc > 0 && bh >= 4) {
           let sy = by + bh;
           for (let ki = 0; ki < f.kc.length; ki++) {
@@ -1005,20 +1028,20 @@
             const sh = (f.kc[ki] / f.sc) * bh;
             sy -= sh;
             ctx.fillStyle = ds.kindColors[ki];
-            ctx.globalAlpha = isHov ? 1 : f.st === "blocked" ? 0.55 : 0.85;
+            ctx.globalAlpha = (isHov ? 1 : f.st === "blocked" ? 0.55 : 0.85) * dimMul;
             ctx.fillRect(bx, sy, bw, Math.max(0.8, sh));
           }
           ctx.globalAlpha = 1;
         } else {
           const fCol = customColor ? resolveFileColor(f, ds, state, pal) : cm.gm.color;
-          ctx.fillStyle = hexA(fCol, customColor ? (isHov ? 1 : 0.82) : 0.55);
+          ctx.fillStyle = hexA(fCol, (customColor ? (isHov ? 1 : 0.82) : 0.55) * dimMul);
           ctx.fillRect(bx, by, bw, bh);
         }
 
         // Crisp border: high-contrast pal.text on hover (never swap hue!), crimson on sorry/cyclic bricks!
-        if (isHov || f.st === "sorry" || (f.cyc && bw >= 6)) {
-          ctx.strokeStyle = isHov ? pal.text : f.st === "sorry" ? "#dc2626" : hexA("#dc2626", 0.55);
-          ctx.lineWidth = isHov ? 2.2 : f.st === "sorry" ? 1.8 : 0.8;
+        if (isHov || isConn || f.st === "sorry" || (f.cyc && bw >= 6)) {
+          ctx.strokeStyle = isHov ? pal.text : f.st === "sorry" ? "#dc2626" : isConn ? cm.gm.color : hexA("#dc2626", 0.55);
+          ctx.lineWidth = isHov ? 2.2 : f.st === "sorry" ? 1.8 : isConn ? 1.2 : 0.8;
           ctx.strokeRect(bx, by, bw, bh);
         }
 
@@ -1113,30 +1136,81 @@
       }
     }
 
-    // On hover, cast glowing tectonic feeder lines to direct edges
-    if (state.hoverIdx != null && brickPos[state.hoverIdx]) {
-      const { inE, outE } = buildAdjacency(ds);
-      const a = brickPos[state.hoverIdx];
-      for (const e of inE[state.hoverIdx] || []) {
-        const b = brickPos[e.f];
-        if (!b) continue;
-        ctx.beginPath();
-        ctx.moveTo(b.cx, b.cy);
-        ctx.lineTo(a.cx, a.cy);
-        ctx.strokeStyle = "#2563eb";
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-      }
-      for (const e of outE[state.hoverIdx] || []) {
-        const b = brickPos[e.t];
-        if (!b) continue;
-        ctx.beginPath();
-        ctx.moveTo(a.cx, a.cy);
-        ctx.lineTo(b.cx, b.cy);
-        ctx.strokeStyle = "#ea580c";
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-      }
+    // On hover, cast graceful translucent curved Bézier sightline arcs (matching Plate 02 aesthetics)
+    if (focusIdx != null && brickPos[focusIdx]) {
+      const a = brickPos[focusIdx];
+      const focusFile = ds.files[focusIdx];
+      const drawArcs = (edges, isIn) => {
+        const sorted =
+          edges.length > 48
+            ? edges.slice().sort((x, y) => (y.cyc ? 1000 : 0) + (y.w || 1) - ((x.cyc ? 1000 : 0) + (x.w || 1)))
+            : edges;
+        let idx = 0;
+        for (const e of sorted) {
+          const otherIdx = isIn ? e.f : e.t;
+          const b = brickPos[otherIdx];
+          if (!b || !b.active) continue;
+          const otherFile = ds.files[otherIdx];
+          const isTail = idx >= 48;
+          idx++;
+
+          const x0 = isIn ? b.cx : a.cx;
+          const y0 = isIn ? b.cy : a.cy;
+          const x1 = isIn ? a.cx : b.cx;
+          const y1 = isIn ? a.cy : b.cy;
+          const dx = x1 - x0;
+          const dy = y1 - y0;
+          const dist = Math.hypot(dx, dy) || 1;
+          // Graceful upward/perpendicular curve lift proportional to span
+          const lift = Math.min(82, 18 + dist * 0.16);
+          const mx = (x0 + x1) * 0.5;
+          const my = Math.min(y0, y1) - lift * (isIn ? 0.85 : 1.05);
+          const cx = mx - (dy / dist) * Math.min(26, dist * 0.08) * (isIn ? -1 : 1);
+          const cy = Math.max(padT + 4, my);
+
+          const isAlert = e.cyc || otherFile?.st === "sorry" || focusFile?.st === "sorry";
+          const col = isAlert ? "#dc2626" : isIn ? (pal.isDark ? "#60a5fa" : "#2563eb") : pal.isDark ? "#fb923c" : "#ea580c";
+
+          ctx.save();
+          ctx.lineCap = "round";
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.quadraticCurveTo(cx, cy, x1, y1);
+          ctx.strokeStyle = col;
+          if (!isTail) {
+            // Soft luminous translucent outer glow
+            ctx.globalAlpha = pal.isDark ? 0.22 : 0.14;
+            ctx.lineWidth = Math.min(6, 3.2 + Math.log2((e.w || 1) + 1) * 0.7);
+            ctx.stroke();
+            // Crisp translucent inner arc
+            ctx.globalAlpha = pal.isDark ? 0.76 : 0.66;
+            ctx.lineWidth = Math.min(2.1, 1.15 + Math.log2((e.w || 1) + 1) * 0.28);
+            if (isAlert) ctx.setLineDash([4, 3]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            // Subtle directional tip near target end
+            const ang = Math.atan2(y1 - cy, x1 - cx);
+            const tipX = x1 - Math.cos(ang) * 4;
+            const tipY = y1 - Math.sin(ang) * 4;
+            ctx.beginPath();
+            ctx.moveTo(tipX, tipY);
+            ctx.lineTo(tipX - Math.cos(ang - 0.45) * 5.2, tipY - Math.sin(ang - 0.45) * 5.2);
+            ctx.lineTo(tipX - Math.cos(ang + 0.45) * 5.2, tipY - Math.sin(ang + 0.45) * 5.2);
+            ctx.closePath();
+            ctx.fillStyle = col;
+            ctx.globalAlpha = pal.isDark ? 0.72 : 0.64;
+            ctx.fill();
+          } else {
+            ctx.globalAlpha = pal.isDark ? 0.16 : 0.12;
+            ctx.lineWidth = 0.85;
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      };
+      drawArcs(inE[focusIdx] || [], true);
+      drawArcs(outE[focusIdx] || [], false);
     }
 
     // Bottom legend
