@@ -567,9 +567,11 @@ On `rustup-toolchains` (78,337 entries, APFS, 12 paired trials, uncontrolled hos
   `48.65 → 5.04 MB` (`-89.6%`).
 - `aggregate-summary` and `default-tree`: user CPU dropped `-16.91%` and `-13.21%`
   respectively, while wall time remained kernel-sys-bound (~570 ms sys vs ~26–39 ms
-  user) with flat peak RSS (`-0.43%` and `+3.40%`, zero warnings) after tightening
-  `macos_bulk` scratch caps from `256 KiB / 4096` entries (which had regressed RSS by
-  `+1.8–2.0 MiB` in the initial run) to `8 KiB / 256` entries plus `trim_scratch()`.
+  user) with zero statistically significant RSS regression warnings (`-0.43%` and
+  `+3.40%`, RSS qualification inconclusive under uncontrolled host load) after
+  tightening `macos_bulk` scratch caps from `256 KiB / 4096` entries (which had
+  regressed RSS by `+1.8–2.0 MiB` in the initial run) to `8 KiB / 256` entries plus
+  `trim_scratch()`.
 - `cold-scan-index`: total CPU `-5.79%`, user CPU `-2.84%`, sys CPU `-6.86%`, wall
   `-1.88%` (noninferior), peak RSS `+1.85%` (noninferior).
 - All 96 timed samples produced bit-identical digests and exact tallies with zero

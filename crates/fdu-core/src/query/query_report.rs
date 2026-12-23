@@ -12089,13 +12089,35 @@ mod tests {
         std::fs::write(dir.path().join(".gitignore"), b"ignored_dir/\n*.log\n").expect("gi");
         std::fs::write(dir.path().join("Makefile"), b"all:\n\techo hi\n").expect("mk");
         std::fs::write(dir.path().join("src/lib.rs"), b"pub fn a() {}\n").expect("rs");
+        std::fs::write(dir.path().join("src/header.h"), b"namespace demo { class Widget {}; }\n")
+            .expect("cpp header");
         std::fs::write(dir.path().join("src/nested/data.xyz123"), b"12345").expect("unk");
         std::fs::write(dir.path().join("src/nested/debug.log"), b"ignored").expect("log");
         std::fs::write(dir.path().join("ignored_dir/inside.rs"), b"fn b() {}\n").expect("ign");
-        std::fs::write(dir.path().join("pruned_branch/other.md"), b"# Title\n").expect("md");
+        std::fs::write(dir.path().join("pruned_branch/other.md"), b"# Title\n\nSome prose.\n")
+            .expect("md");
 
-        let (normal_index, _) =
+        let (mut normal_index, _) =
             crate::scan::scan_into_index(dir.path(), &crate::ScanConfig::default()).expect("scan");
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let non_utf8 = PathBuf::from(std::ffi::OsStr::from_bytes(b"src/nested/bad_\xff.rs"));
+            normal_index
+                .apply(&crate::Observation::new(vec![crate::Op::Upsert {
+                    path: non_utf8,
+                    kind: EntryKind::File,
+                    attrs: crate::Attrs { size: 10, allocated: 4096, ..crate::Attrs::default() },
+                }]))
+                .expect("apply non-utf8");
+        }
+        let basis = crate::query::Basis::new(
+            dir.path().canonicalize().expect("canon"),
+            crate::query::Scope::default(),
+            AnalysisSet::ALL,
+        );
+        let delivery = crate::query::Delivery::new(crate::CachePolicy::Off, None);
+        let (analyzed_index, _) = crate::open(&basis, &delivery).expect("open analyzed");
         let tight_limits =
             crate::ControlLimits { budget: Some(4), ..crate::ControlLimits::default() };
         let (refused_index, _) = crate::scan::scan_into_index(
@@ -12106,10 +12128,16 @@ mod tests {
         assert!(normal_index.all_controls_known());
         assert!(!refused_index.all_controls_known());
 
-        for index in [&normal_index, &refused_index] {
+        for (index, analysis) in [
+            (&normal_index, AnalysisSet::NONE),
+            (&refused_index, AnalysisSet::NONE),
+            (&analyzed_index, AnalysisSet::ALL),
+        ] {
             let members = every_entry(index);
-            let measuring = RowMeasuring::for_request(AnalysisSet::NONE, Some(Bound::Limit(3)))
-                .expect("type mix");
+            let held =
+                index.content().and_then(|tier| tier.admit(&index.content_identity(analysis)));
+            let measuring =
+                RowMeasuring::for_request(analysis, Some(Bound::Limit(3))).expect("type mix");
             // (a) Full displayed tree including ROOT and files.
             let full_rows: Vec<(&Path, EntryKind)> = vec![
                 (Path::new(""), EntryKind::Dir),
@@ -12117,11 +12145,12 @@ mod tests {
                 (Path::new("src/nested"), EntryKind::Dir),
                 (Path::new("ignored_dir"), EntryKind::Dir),
                 (Path::new("Makefile"), EntryKind::File),
+                (Path::new("src/header.h"), EntryKind::File),
             ];
             let mut expected =
-                count_members(index, None, measuring, &members, full_rows.iter().copied());
+                count_members(index, held, measuring, &members, full_rows.iter().copied());
             let mut actual =
-                count_unfiltered_index(index, None, measuring, full_rows.iter().copied());
+                count_unfiltered_index(index, held, measuring, full_rows.iter().copied());
             for &(path, kind) in &full_rows {
                 let known = if kind == EntryKind::Dir {
                     index.ignored_classification_complete_below(path)
@@ -12137,9 +12166,9 @@ mod tests {
                 (Path::new("Makefile"), EntryKind::File),
             ];
             let mut expected =
-                count_members(index, None, measuring, &members, subset_rows.iter().copied());
+                count_members(index, held, measuring, &members, subset_rows.iter().copied());
             let mut actual =
-                count_unfiltered_index(index, None, measuring, subset_rows.iter().copied());
+                count_unfiltered_index(index, held, measuring, subset_rows.iter().copied());
             for &(path, kind) in &subset_rows {
                 let known = if kind == EntryKind::Dir {
                     index.ignored_classification_complete_below(path)

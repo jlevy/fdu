@@ -1282,19 +1282,16 @@ fn run_roots(
     let aliases = roots.aliases();
     let aliases = (!aliases.is_empty()).then_some(&aliases);
     let mut pool_workers = crate::scan::multi_root_worker_budget(delivery.workers.scan);
-    if request.request().basis.content.is_enabled() && delivery.workers.analysis != 0 {
-        pool_workers = pool_workers.min(delivery.workers.analysis);
+    if request.request().basis.content.is_enabled() {
+        let analysis_budget = if delivery.workers.analysis == 0 {
+            std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
+        } else {
+            delivery.workers.analysis
+        };
+        pool_workers = pool_workers.min(analysis_budget);
     }
-    if pool_workers > 1 && count >= pool_workers {
-        return run_roots_parallel(
-            request,
-            delivery,
-            inventory,
-            collect_scan_diagnostics,
-            progress,
-            aliases,
-            pool_workers,
-        );
+    if !collect_scan_diagnostics && pool_workers > 1 && count >= pool_workers {
+        return run_roots_parallel(request, delivery, inventory, progress, aliases, pool_workers);
     }
     let mut states = Vec::with_capacity(count);
     let mut saves = Vec::with_capacity(count);
@@ -1347,7 +1344,6 @@ fn run_roots_parallel(
     request: &RootsRequest,
     delivery: &Delivery,
     inventory: InventoryRequirement,
-    collect_scan_diagnostics: bool,
     progress: Option<&Progress>,
     aliases: Option<&RootAliases>,
     pool_workers: usize,
@@ -1388,14 +1384,14 @@ fn run_roots_parallel(
                     }
                     let (root, root_request) = &items[position];
                     if let Some(progress) = progress {
-                        progress.enter_root(position, count);
+                        progress.enter_root_monotonic(position, count);
                     }
                     let ran = worker_delivery.for_canonical_root(&root.path).and_then(|delivery| {
                         run_root(
                             root_request,
                             &delivery,
                             inventory,
-                            collect_scan_diagnostics,
+                            false,
                             progress,
                             aliases.map(|aliases| (aliases, position)),
                         )
@@ -1430,7 +1426,7 @@ fn run_roots_parallel(
     let mut states = Vec::with_capacity(count);
     let mut saves = Vec::with_capacity(count);
     let mut performance = Vec::with_capacity(count);
-    let mut diagnostics = Vec::with_capacity(if collect_scan_diagnostics { count } else { 0 });
+    let diagnostics = Vec::new();
     let slots = outcomes.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
     for (position, slot) in slots.into_iter().enumerate() {
         match slot.expect("every root up to the first failure ran") {
@@ -1439,9 +1435,6 @@ fn run_roots_parallel(
                 saves.extend(run.save);
                 states.push(run.state);
                 performance.push(run.performance);
-                if collect_scan_diagnostics {
-                    diagnostics.push(run.diagnostics);
-                }
             }
             RootOutcome::Err(error) => return Err(failed(error, saves, progress)),
             RootOutcome::Reached { save, other, at } => {

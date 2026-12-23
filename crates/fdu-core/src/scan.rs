@@ -378,7 +378,7 @@ impl ScanConfig {
     }
 
     /// Resolve [`Self::threads`] to the workers active when a scan begins.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(test)]
     fn worker_threads(&self) -> usize {
         self.worker_pool().initial
     }
@@ -394,7 +394,7 @@ impl ScanConfig {
     }
 
     /// Resolve the initial and maximum worker counts for one scan.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(test)]
     fn worker_pool(&self) -> WorkerPool {
         self.worker_pool_for(std::thread::available_parallelism().map_or(1, std::num::NonZero::get))
     }
@@ -2074,7 +2074,13 @@ fn scan_internal(
     // reads each directory's control before listing it.
     let groups = sink_mode.groups_directories(config)
         && config.population == crate::query::IgnoredEntries::Include;
-    if config.max_depth != Some(0) && (pool.initial > 1 || groups) {
+    #[cfg(target_os = "macos")]
+    let macos_inline_bulk = sink_mode == SinkMode::TransientFoldIdentified
+        && config.population == crate::query::IgnoredEntries::Include
+        && diagnostics.is_none();
+    #[cfg(not(target_os = "macos"))]
+    let macos_inline_bulk = false;
+    if config.max_depth != Some(0) && (pool.initial > 1 || groups || macos_inline_bulk) {
         let report = scan_concurrent(
             root,
             config,
@@ -3314,7 +3320,7 @@ trait WalkEmission {
     fn begin_directory(&mut self, path: &Path) -> Self::Directory;
 
     #[allow(clippy::too_many_arguments)]
-    fn record_entry<S: WalkSink>(
+    fn record_entry(
         &mut self,
         root: &Path,
         rel_dir: &Path,
@@ -3330,24 +3336,24 @@ trait WalkEmission {
         directory: &mut Self::Directory,
         discovered: &mut Vec<QueuedDirectory>,
         report: &mut ScanReport,
-        sender: &mut S,
+        sender: &mut dyn WalkSink,
         chunk_send_ns: &mut u64,
         diagnostics: Option<&ScanDiagnosticsRecorder>,
     ) -> bool;
 
     fn finish_directory(&mut self, directory: Self::Directory);
 
-    fn publish_before_discovery<S: WalkSink>(
+    fn publish_before_discovery(
         &mut self,
         has_discovered: bool,
-        sender: &mut S,
+        sender: &mut dyn WalkSink,
         chunk_send_ns: &mut u64,
         diagnostics: Option<&ScanDiagnosticsRecorder>,
     ) -> bool;
 
-    fn finish<S: WalkSink>(
+    fn finish(
         &mut self,
-        sender: &mut S,
+        sender: &mut dyn WalkSink,
         report: &mut ScanReport,
         diagnostics: Option<&ScanDiagnosticsRecorder>,
     );
@@ -3433,13 +3439,13 @@ impl StreamingEmission {
     /// yet probes for it once per listing: one metadata lookup, and a read on a hit
     /// (`read_directory_control`). Returns whether the consumer is still there.
     #[allow(clippy::too_many_arguments)]
-    fn send_if_full<S: WalkSink>(
+    fn send_if_full(
         &mut self,
         root: &Path,
         rel_dir: &Path,
         config: &ScanConfig,
         report: &mut ScanReport,
-        sender: &mut S,
+        sender: &mut dyn WalkSink,
         chunk_send_ns: &mut u64,
         diagnostics: Option<&ScanDiagnosticsRecorder>,
     ) -> bool {
@@ -3517,9 +3523,9 @@ impl StreamingEmission {
         kept.unwrap_or_else(|| Vec::with_capacity(self.batch_size))
     }
 
-    fn send_full<S: WalkSink>(
+    fn send_full(
         &mut self,
-        sender: &mut S,
+        sender: &mut dyn WalkSink,
         diagnostics: Option<&ScanDiagnosticsRecorder>,
     ) -> bool {
         let ops = std::mem::take(&mut self.batch);
@@ -3541,7 +3547,7 @@ impl WalkEmission for StreamingEmission {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn record_entry<S: WalkSink>(
+    fn record_entry(
         &mut self,
         root: &Path,
         rel_dir: &Path,
@@ -3557,7 +3563,7 @@ impl WalkEmission for StreamingEmission {
         _directory: &mut Self::Directory,
         discovered: &mut Vec<QueuedDirectory>,
         report: &mut ScanReport,
-        sender: &mut S,
+        sender: &mut dyn WalkSink,
         chunk_send_ns: &mut u64,
         diagnostics: Option<&ScanDiagnosticsRecorder>,
     ) -> bool {
@@ -3588,10 +3594,10 @@ impl WalkEmission for StreamingEmission {
         }
     }
 
-    fn publish_before_discovery<S: WalkSink>(
+    fn publish_before_discovery(
         &mut self,
         has_discovered: bool,
-        sender: &mut S,
+        sender: &mut dyn WalkSink,
         chunk_send_ns: &mut u64,
         diagnostics: Option<&ScanDiagnosticsRecorder>,
     ) -> bool {
@@ -3604,9 +3610,9 @@ impl WalkEmission for StreamingEmission {
         sent
     }
 
-    fn finish<S: WalkSink>(
+    fn finish(
         &mut self,
-        sender: &mut S,
+        sender: &mut dyn WalkSink,
         report: &mut ScanReport,
         diagnostics: Option<&ScanDiagnosticsRecorder>,
     ) {
@@ -3729,7 +3735,7 @@ impl WalkEmission for DetachedEmission {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn record_entry<S: WalkSink>(
+    fn record_entry(
         &mut self,
         root: &Path,
         rel_dir: &Path,
@@ -3745,7 +3751,7 @@ impl WalkEmission for DetachedEmission {
         directory: &mut Self::Directory,
         discovered: &mut Vec<QueuedDirectory>,
         report: &mut ScanReport,
-        _sender: &mut S,
+        _sender: &mut dyn WalkSink,
         _chunk_send_ns: &mut u64,
         _diagnostics: Option<&ScanDiagnosticsRecorder>,
     ) -> bool {
@@ -3773,10 +3779,10 @@ impl WalkEmission for DetachedEmission {
         self.directories.push(directory);
     }
 
-    fn publish_before_discovery<S: WalkSink>(
+    fn publish_before_discovery(
         &mut self,
         _has_discovered: bool,
-        sender: &mut S,
+        sender: &mut dyn WalkSink,
         chunk_send_ns: &mut u64,
         diagnostics: Option<&ScanDiagnosticsRecorder>,
     ) -> bool {
@@ -3795,9 +3801,9 @@ impl WalkEmission for DetachedEmission {
         sent
     }
 
-    fn finish<S: WalkSink>(
+    fn finish(
         &mut self,
-        _sender: &mut S,
+        _sender: &mut dyn WalkSink,
         _report: &mut ScanReport,
         _diagnostics: Option<&ScanDiagnosticsRecorder>,
     ) {
@@ -3912,7 +3918,7 @@ impl WalkDirReaders {
 /// Read one directory through the fastest available platform backend and emit every entry.
 /// Returns `false` if the downstream consumer hung up mid-directory.
 #[allow(clippy::too_many_arguments)]
-fn read_walk_directory<E: WalkEmission, S: WalkSink>(
+fn read_walk_directory<E: WalkEmission>(
     root: &Path,
     rel_dir: &Path,
     depth: usize,
@@ -3924,7 +3930,7 @@ fn read_walk_directory<E: WalkEmission, S: WalkSink>(
     emission: &mut E,
     discovered: &mut Vec<QueuedDirectory>,
     report: &mut ScanReport,
-    sender: &mut S,
+    sender: &mut dyn WalkSink,
     chunk_send_ns: &mut u64,
     diagnostics: Option<&ScanDiagnosticsRecorder>,
 ) -> bool {
@@ -4445,7 +4451,7 @@ fn join_listed_name(rel_dir: &Path, name: &OsStr) -> PathBuf {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn record_walk_entry<S: WalkSink>(
+fn record_walk_entry(
     root: &Path,
     rel_dir: &Path,
     depth: usize,
@@ -4460,7 +4466,7 @@ fn record_walk_entry<S: WalkSink>(
     emission: &mut StreamingEmission,
     discovered: &mut Vec<QueuedDirectory>,
     report: &mut ScanReport,
-    sender: &mut S,
+    sender: &mut dyn WalkSink,
     chunk_send_ns: &mut u64,
     diagnostics: Option<&ScanDiagnosticsRecorder>,
 ) -> bool {
@@ -4907,8 +4913,8 @@ fn open_control_file(path: &Path) -> std::io::Result<fs::File> {
     fs::File::open(path)
 }
 
-fn send_scanner_batch<S: WalkSink>(
-    sender: &mut S,
+fn send_scanner_batch(
+    sender: &mut dyn WalkSink,
     batch: ScannerBatch,
     diagnostics: Option<&ScanDiagnosticsRecorder>,
 ) -> bool {
@@ -4925,8 +4931,8 @@ fn send_scanner_batch<S: WalkSink>(
     sent
 }
 
-fn send_detached_directories<S: WalkSink>(
-    sender: &mut S,
+fn send_detached_directories(
+    sender: &mut dyn WalkSink,
     directories: Vec<DetachedDirectory>,
     recycle: std::sync::mpsc::Sender<Vec<DetachedDirectory>>,
     diagnostics: Option<&ScanDiagnosticsRecorder>,
@@ -6580,7 +6586,7 @@ fn reconcile_target_inner(
     };
     let mut unreadable_controls = std::collections::BTreeSet::new();
     #[cfg(target_os = "macos")]
-    let mut bulk_reader = (config.worker_threads() > 1).then(macos_bulk::Reader::new);
+    let mut bulk_reader = macos_bulk::Reader::new();
     let mut readers = Readers::new();
     let policy = ListingPolicy::every_child_stated(config.one_filesystem);
     while let Some((rel_dir, depth, dir_dev)) = take_next(&mut queue, config.order) {
@@ -6700,8 +6706,7 @@ fn reconcile_target_inner(
         #[cfg(target_os = "macos")]
         let used_bulk = if walk_hook_covers(&abs_dir) {
             false
-        } else if let Some(entries) = bulk_reader.as_mut().and_then(|reader| reader.read(&abs_dir))
-        {
+        } else if let Some(entries) = bulk_reader.read(&abs_dir) {
             report.scan.dirs_read += 1;
             for entry in entries {
                 let baseline = match known.remove(entry.name) {
@@ -6726,6 +6731,10 @@ fn reconcile_target_inner(
         } else {
             false
         };
+        #[cfg(target_os = "macos")]
+        if used_bulk {
+            bulk_reader.trim_scratch();
+        }
         #[cfg(not(target_os = "macos"))]
         let used_bulk = false;
 
@@ -7253,6 +7262,10 @@ fn reconcile_wave_worker(
                 } else {
                     false
                 };
+                #[cfg(target_os = "macos")]
+                if used_bulk {
+                    bulk_reader.trim_scratch();
+                }
                 #[cfg(not(target_os = "macos"))]
                 let used_bulk = false;
 
