@@ -1,0 +1,17 @@
+---
+type: is
+id: is-01maj7empz7p25msm7nk4gbswx
+title: "Multi-root pool pins a large root to one thread: 2.4x slower than v0.8.0 on uneven roots"
+kind: bug
+status: open
+priority: 0
+version: 1
+labels:
+  - performance
+  - campaign-3
+dependencies: []
+parent_id: is-01mah6pkjhjrpks61d78xfdtrg
+created_at: 2026-12-23T19:53:33.151Z
+updated_at: 2026-12-23T19:53:33.151Z
+---
+H222 (#503) run_roots_parallel gives every root workers.scan=1 and analysis=1 whenever count >= pool_workers. Linux 4 vCPU, ext4, busy host, interleaved x5: linux-v6.12 plus 5 small roots, cold default tree: v0.8.0 105.9 ms, stack 257.8 ms (2.43x). exp-248 measured only 520 similar small crates. Fix: the pool attempts each root under a small entry cap; a root over the cap runs on the v0.8.0 sequential full-parallel route.
