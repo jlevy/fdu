@@ -85,6 +85,15 @@ Borrowed from `metabrowser`’s “A Tooltip Holds Still” invariant:
   enclosing box (a System Bay, Subsystem X-Ray Card, IC Package, or Enclave), dock the
   tooltip stably outside that container so sweeping across sibling items updates the
   preview in place without jiggling or obscuring the region under inspection.
+  For centered radial diagrams (such as the iTOL radial tree), dock stably in the
+  opposite outer margin outside the rings so inner chords and hovered wedges remain
+  unobstructed.
+- **Pointer-Exclusion Invariant:** A tooltip must never appear under the mouse pointer.
+  Pass pointer coordinates solely as a forbidden-overlap check (never as an anchor
+  position): if an enclosing box or horizontal strip cannot place the tooltip cleanly
+  outside both the region and the pointer within the viewport, fall back to direct item
+  anchoring or a fixed opposite viewport-edge dock rather than clamping inward onto the
+  cursor.
 - **Interactive Hover Bridge:** Keep anchored tooltips reachable (`pointer-events: auto`
   with a short departure grace window) so the reader can glide onto the docked tooltip
   to zoom its thumbnail or follow dependency links.

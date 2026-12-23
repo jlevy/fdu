@@ -1391,13 +1391,31 @@
         if (a < -Math.PI / 2) a += Math.PI * 2;
         for (const lp of leafHits) {
           if (a >= lp.a0 && a <= lp.a1) {
-            const mr = (r2In + r5Out) / 2;
-            const wx = cx + Math.cos(lp.a) * mr;
-            const wy = cy + Math.sin(lp.a) * mr;
+            const rInHit = rGrp;
+            const rOutHit = r5Out + 12;
+            const x0 = cx + Math.cos(lp.a0) * rInHit;
+            const y0 = cy + Math.sin(lp.a0) * rInHit;
+            const x1 = cx + Math.cos(lp.a1) * rInHit;
+            const y1 = cy + Math.sin(lp.a1) * rInHit;
+            const x2 = cx + Math.cos(lp.a0) * rOutHit;
+            const y2 = cy + Math.sin(lp.a0) * rOutHit;
+            const x3 = cx + Math.cos(lp.a1) * rOutHit;
+            const y3 = cy + Math.sin(lp.a1) * rOutHit;
+            const minX = Math.min(x0, x1, x2, x3) - 4;
+            const maxX = Math.max(x0, x1, x2, x3) + 4;
+            const minY = Math.min(y0, y1, y2, y3) - 4;
+            const maxY = Math.max(y0, y1, y2, y3) + 4;
+            const onRightHalf = Math.cos(lp.a) >= 0;
             return {
               id: `itol:${lp.f.i}`,
               idx: lp.f.i,
-              anchor: { x: wx - 12, y: wy - 12, w: 24, h: 24 },
+              anchor: { x: minX, y: minY, w: maxX - minX, h: maxY - minY },
+              preferSide: onRightHalf ? "left" : "right",
+              dock: {
+                id: onRightHalf ? "itol-margin-L" : "itol-margin-R",
+                side: onRightHalf ? "left" : "right",
+                y: w >= 920 ? 218 : 20,
+              },
               tip: fileTip(lp.f, ds),
             };
           }

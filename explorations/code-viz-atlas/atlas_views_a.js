@@ -516,7 +516,7 @@
               id: `sym:${mf.i}:${sh.name}:${sh.l0}`,
               idx: mf.i,
               anchor: { x: sh.x, y: sh.y, w: sh.w, h: sh.h },
-              enclosing: { id: "genome-mag", x: 8, y: magY, w: w - 16, h: Math.min(68, magH - 6) },
+              enclosing: { id: "genome-mag", x: 8, y: magY, w: w - 16, h: Math.max(24, magH - 4) },
               tip: {
                 title: sh.name,
                 path: `${mf.p}:${sh.l0}–${sh.l1}`,

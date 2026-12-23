@@ -1041,7 +1041,7 @@
           const tScrub = clamp01((mx - sgX) / sgW);
           const bucket = Math.round(tScrub * 80);
           const bx = sgX + (bucket / 80) * sgW;
-          const sgEnc = { id: "stream-strip", x: sgX, y: sgTop, w: sgW, h: Math.min(68, sgBot - sgTop) };
+          const sgEnc = { id: "stream-strip", x: sgX, y: sgTop - 6, w: sgW, h: (sgBot - sgTop) + 20 };
           if (dragRec.dragging) {
             state.timeT = tScrub;
             return {
