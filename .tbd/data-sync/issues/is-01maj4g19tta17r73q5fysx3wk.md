@@ -5,7 +5,7 @@ title: "Tier 2 Linux Cloud Execution: validate v0.8.0 -> post-Tier-1, refresh in
 kind: epic
 status: in_progress
 priority: 1
-version: 19
+version: 20
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
 delegate: claude-code@vm
 labels:
@@ -23,7 +23,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-23T19:01:53.079Z
-updated_at: 2026-12-23T21:59:59.011Z
+updated_at: 2026-12-23T22:12:37.983Z
 started_at: 2026-12-23T19:28:12.970Z
 ---
 Execute Performance Campaign 3 Tier 2 on a dedicated quiet Linux cloud instance (x86_64 or arm64, local ext4/xfs NVMe) following docs/project/guides/performance-tier-2-linux-handoff.md: Phase A paired validation (exp-249..exp-253), Phase B floor scoreboard (fdu-z2h6) + peer comparisons + Linux performance index (fdu-iwmq), Phase C Linux-only 1-hour blocks (H197/fdu-tzv3, H177, H170/fdu-lz25, conditional fdu-78q6, fdu-dmcv, fdu-pdne PGO), and Phase D public docs refresh (README.md#speed and docs/performance-measurements.md).
@@ -64,3 +64,6 @@ PREP 21:3x UTC: subject uneven-roots (kernel + 5 small crates) made; run-phase-a
 STATE 22:0x UTC. Review A of #506 (issuecomment-8010248105): not ready. The give-back cap repeats partial walks, so some shapes are up to 2x slower than v0.8.0 (A2, A3), and pooled analysis on one worker is slower for large files (A4, from #503). Redesign in progress (fdu-4aot): agent in /var/tmp/wt-promote, branch wip/roots-promote, promotes large roots in place. Fallback if it cannot meet the bar: remove the multi-root pool and keep v0.8.0's sequential route. The gate at a5a4a448 was stopped, since the code is changing. Local commit 1ec9bfc7 (parity recording) is unpushed; push it with the redesign. A8: #506 must be linked into Stack #505 (repos/jlevy/fdu/stacks?pull_request=506 returns []).
 SHAPE SWEEP of eabdadd9 vs v0.8.0 (scratchpad shapes.py, 44 cases): syscalls and JSON answers the same, peak RSS never higher. One slowdown survived repetition: --analyze code on 400-deep nesting +5% [2.8, 6.6], 800-deep +19%, none at 25-100. Callgrind shows 5% fewer instructions than v0.8.0 and equal counts in the two hot functions, so probably code layout. RECHECK with recheck.py and deep.py on the final build; if it persists, treat it as a regression and fix it.
 After the redesign: second review round (kind=follow-up) by an agent that did not write it, full gate, semver, shape sweep, then quiet Phase A, all at the same code head.
+GOAL AND ORDER (maintainer, 2026-12-23 ~22:10 UTC), overrides "no new optimizations before the stack lands": find the best Linux performance, keep the macOS gains, in the simplest shared code; a per-platform switch only if measurements require one. Use the experiment loop, the ledger's rejected experiments, and parallel subagents. Order: fix and verify all on Linux; then write a handoff for the macOS agent to rerun its experiments (jobs of exp-239..248, v0.8.0 vs final build); the maintainer starts that run. HOLD THE MERGE until the macOS results are back clean, in addition to (a)-(d).
+GRAPH MEMORY: graph-extract peak RSS rose with the parallel extractor (#499): fdu-source 43.7 to 109.9 MiB on Linux, 48.7 to 131.8 on macOS (exp-241); crates 334 to 364 MiB Linux, 325 to 509 macOS (exp-242). A real peak-memory regression against v0.8.0 bought for about 3x speed. Reduce it, then ask the maintainer about what remains; do not merge it as "no regressions" unasked.
+Linux quick readings (indicative, eabdadd9 vs v0.8.0): graph -65%/-63% wall; default tree kernel -5.7%; JSON kernel -13.4%; ages -2.5% wall, -24.5% RSS; --analyze code crates -16.9%.
