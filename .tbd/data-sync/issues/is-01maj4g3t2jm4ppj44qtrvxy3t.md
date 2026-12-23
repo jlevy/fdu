@@ -3,10 +3,11 @@ type: is
 id: is-01maj4g3t2jm4ppj44qtrvxy3t
 title: "Tier 2 Phase A (exp-249..exp-253): Paired quiet Linux validation of v0.8.0 -> post-Tier-1 (H203-H223)"
 kind: task
-status: open
+status: in_progress
 priority: 1
-version: 9
+version: 11
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
+delegate: claude-code@vm
 labels:
   - performance
   - linux
@@ -28,8 +29,13 @@ dependencies:
     target: is-01m3n1xw8pn6ns13f6sv7chv36
   - type: blocks
     target: is-01kzysa79temyc45zjn2v98kpw
+  - type: blocks
+    target: is-01maj4fz26s5fnxt9k64qvjw8a
 parent_id: is-01maj4g19tta17r73q5fysx3wk
+hold: null
+hold_until: null
 created_at: 2026-12-23T19:01:55.613Z
-updated_at: 2026-12-23T19:02:18.127Z
+updated_at: 2026-12-23T19:30:33.180Z
+started_at: 2026-12-23T19:28:13.226Z
 ---
 Execute Section 3 (Phase A) of docs/project/guides/performance-tier-2-linux-handoff.md on a dedicated quiet Linux host (local ext4/xfs NVMe, TRIALS=20, PERF_HOST_REGIME=quiet, PERF_STAGE=discovery). Build immutable control probes from 0ea0f9518 with post-Tier-1 perf_probe.rs overlay (d0ae84431 + 120d2c7ab). Run 5 paired cells: (A.2.1) linux-v6.12 metadata/snapshots/opened/row-measures confirming x86_64 SSE4.2 CRC-32C (H212) and glibc 96 B Slot RSS (H216-H219); (A.2.2) rendering (H203-H204); (A.2.3) cold & warm content including per-unit sidecars (H206-H208, H213-H215); (A.2.4) graph-extract with --features structure (H209-H211); (A.2.5) multi-root --child-roots with linux_dents (H222). Run Step A.3 FDU_COUNTERS=1 --no-oracle warm sidecar breakdown to gate fdu-j5jh and fdu-78q6. Archive via make perf-store into docs/project/experiments/evidence/exp-NNN/run.json.gz, record via make perf-record, and republish ledger + progress report.
