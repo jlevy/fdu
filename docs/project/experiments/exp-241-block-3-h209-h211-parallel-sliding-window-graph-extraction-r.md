@@ -358,9 +358,11 @@ load (`cpu_busy_pct` 28.57% initial, `load_1m` 11.93 → 10.55, `AC`,
   4.27× faster, ACCEPT / SUPERIOR)**; component **`846.4 ms → 185.7 ms` (`−78.00%`
   `[−78.67%, −77.36%]`, 4.56× faster)**.
 - **Secondary metrics (`graph-extract`):** peak RSS rose `48.7 MiB → 131.8 MiB`
-  (`+168.80%` `[+165.88%, +175.21%]`) and total CPU rose `875.3 ms → 1,046.5 ms`
-  (`+19.40%` `[+18.94%, +20.74%]`; user `+17.54%`, system `+42.80%`) due to running 8
-  concurrent AST parser workers simultaneously vs 1 thread.
+  (`+168.80%` `[+165.88%, +175.21%]`), total CPU rose `875.3 ms → 1,046.5 ms` (`+19.40%`
+  `[+18.94%, +20.74%]`; user `+17.54%`, system `+42.80%`), minor page faults rose
+  `4,440 → 10,510` (`+135.72%`), and involuntary context switches rose `868 → 2,030`
+  (`+138.27%`) due to running 8 concurrent AST parser workers simultaneously over this
+  small 379-file corpus vs 1 thread.
 - **`graph-metadata` (guardrail):** wall `15.5 ms → 15.4 ms` (`−1.30%`
   `[−2.97%, +2.76%]`, **NONINFERIOR**), component `1.8 ms → 1.8 ms`, peak RSS
   `5.3 MiB → 5.3 MiB`.

@@ -49,8 +49,11 @@ impl RustParserWorker {
         self.parsed_bytes = 0;
     }
 
-    fn ensure_thread(&mut self) -> Result<(), FileOutcome> {
-        if self.tx.is_some() && self.parsed_bytes < RUST_SOURCE_MAP_RECYCLE_BYTES {
+    fn ensure_thread(&mut self, incoming_bytes: usize) -> Result<(), FileOutcome> {
+        let projected = self.parsed_bytes.saturating_add(incoming_bytes);
+        let fits_budget = self.parsed_bytes == 0
+            || (projected <= RUST_SOURCE_MAP_RECYCLE_BYTES && u32::try_from(projected).is_ok());
+        if self.tx.is_some() && fits_budget {
             return Ok(());
         }
         self.teardown();
@@ -114,7 +117,7 @@ impl RustParserWorker {
             return capped;
         }
         let byte_len = source_buf.len();
-        if let Err(outcome) = self.ensure_thread() {
+        if let Err(outcome) = self.ensure_thread(byte_len) {
             return outcome;
         }
         let owned = std::mem::take(source_buf);
@@ -129,6 +132,11 @@ impl RustParserWorker {
         if let Some(Ok((outcome, returned))) = self.rx.as_ref().map(mpsc::Receiver::recv) {
             *source_buf = returned;
             self.parsed_bytes = self.parsed_bytes.saturating_add(byte_len);
+            if self.parsed_bytes >= RUST_SOURCE_MAP_RECYCLE_BYTES {
+                // Free oversized `proc-macro2` `SOURCE_MAP` immediately rather than idling
+                // across subsequent non-Rust files.
+                self.teardown();
+            }
             outcome
         } else {
             self.teardown();

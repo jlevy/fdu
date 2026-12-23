@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::SystemTime;
 
@@ -309,6 +310,33 @@ struct ExtractionTask<'a> {
     language: StructureLanguage,
 }
 
+enum WorkerResult {
+    Done(usize, FileOutcome),
+    Panicked,
+}
+
+/// Unwind guard owned by a parallel worker while processing one task.
+///
+/// If a built-in or caller-supplied `StructureExtractor` panics, `Drop` signals `abort`
+/// and pushes `WorkerResult::Panicked` onto the bounded result channel (which cannot block
+/// because this in-flight task owns one reserved slot of `window_files`) so the coordinator
+/// stops waiting immediately, drops `work_tx`, wakes idle sibling workers, and allows
+/// `std::thread::scope` to propagate the panic without deadlocking.
+struct WorkerPanicGuard<'a> {
+    abort: &'a AtomicBool,
+    tx: &'a mpsc::SyncSender<WorkerResult>,
+    armed: bool,
+}
+
+impl Drop for WorkerPanicGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.abort.store(true, Ordering::Release);
+            let _ = self.tx.send(WorkerResult::Panicked);
+        }
+    }
+}
+
 enum WindowAction {
     MetadataOnly,
     Inapplicable,
@@ -517,9 +545,12 @@ fn write_structure_capture(
     let workers = if languages.is_empty() || options.limits.max_total_files == 0 {
         0
     } else {
-        // Cap concurrent AST parsers at 8 to bound peak resident memory across
-        // high-core-count machines and avoid spilling onto slower efficiency cores.
-        std::thread::available_parallelism().map_or(1, NonZeroUsize::get).clamp(1, 8)
+        // Cap concurrent AST parsers at 8 (and never more than `max_total_files`) to bound
+        // peak resident memory across high-core-count machines and avoid efficiency-core spill.
+        std::thread::available_parallelism()
+            .map_or(1, NonZeroUsize::get)
+            .clamp(1, 8)
+            .min(options.limits.max_total_files)
     };
     let window_files = workers.saturating_mul(4).clamp(16, 48);
 
@@ -577,13 +608,15 @@ fn write_structure_capture(
     } else {
         let (work_tx, work_rx) = mpsc::sync_channel::<ExtractionTask<'_>>(window_files);
         let work_rx = Mutex::new(work_rx);
-        let (result_tx, result_rx) = mpsc::sync_channel::<(usize, FileOutcome)>(window_files);
+        let (result_tx, result_rx) = mpsc::sync_channel::<WorkerResult>(window_files);
+        let abort = AtomicBool::new(false);
 
         let limits = &options.limits;
         let visit_result: io::Result<()> = std::thread::scope(|scope| {
             for _ in 0..workers {
                 let work_rx = &work_rx;
                 let tx = result_tx.clone();
+                let abort = &abort;
                 scope.spawn(move || {
                     let _counter_guard = crate::counters::thread_flush_guard();
                     let mut source_buf = Vec::new();
@@ -593,11 +626,18 @@ fn write_structure_capture(
                     let mut js_ts_worker = JsTsWorker::default();
 
                     loop {
+                        if abort.load(Ordering::Acquire) {
+                            break;
+                        }
                         let next = work_rx
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .recv();
                         let Ok(task) = next else { break };
+                        if abort.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let mut guard = WorkerPanicGuard { abort, tx: &tx, armed: true };
                         let outcome = run_extraction_task(
                             &task,
                             registry,
@@ -608,7 +648,8 @@ fn write_structure_capture(
                             #[cfg(feature = "structure")]
                             &mut js_ts_worker,
                         );
-                        if tx.send((task.slot, outcome)).is_err() {
+                        guard.armed = false;
+                        if tx.send(WorkerResult::Done(task.slot, outcome)).is_err() {
                             break;
                         }
                     }
@@ -618,22 +659,29 @@ fn write_structure_capture(
 
             let roots = inventory.roots();
             // Continuous bounded sliding window: `outcomes` is a ring of length `window_files`
-            // indexed by `seq % window_files`. Because `next_seq - next_emit_seq <= window_files`
-            // always holds, ring slots never collide, both bounded channels never block, and
-            // slow outlier files never stall idle workers at a batch barrier.
+            // with wrap-free slot stepping (`next_slot` advances modulo `window_files`) and
+            // `in_flight <= window_files` un-emitted extractions. Ring slots never collide,
+            // both bounded channels never block, and slow outlier files never stall idle
+            // workers at a batch barrier.
             let mut pending: VecDeque<WindowItem> = VecDeque::with_capacity(window_files * 2);
             let mut outcomes: Vec<Option<FileOutcome>> = vec![None; window_files];
-            let mut next_seq: usize = 0;
-            let mut next_emit_seq: usize = 0;
+            let mut next_slot: usize = 0;
+            let mut in_flight: usize = 0;
 
             let drain_ready = |writer: &mut GraphWriter<'_>,
                                state: &mut ExportEmitState,
                                pending: &mut VecDeque<WindowItem>,
                                outcomes: &mut [Option<FileOutcome>],
-                               next_emit_seq: &mut usize|
+                               in_flight: &mut usize|
              -> io::Result<()> {
-                while let Ok((slot, outcome)) = result_rx.try_recv() {
-                    outcomes[slot] = Some(outcome);
+                loop {
+                    match result_rx.try_recv() {
+                        Ok(WorkerResult::Done(slot, outcome)) => outcomes[slot] = Some(outcome),
+                        Ok(WorkerResult::Panicked) => {
+                            return Err(io::Error::other("structure extraction worker panicked"));
+                        }
+                        Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => break,
+                    }
                 }
                 while let Some(front) = pending.front() {
                     if let WindowAction::Extracted { slot, .. } = front.action
@@ -660,7 +708,7 @@ fn write_structure_capture(
                         WindowAction::IoError => state.coverage.io_error_files += 1,
                         WindowAction::Extracted { slot, language } => {
                             let outcome = outcomes[slot].take().expect("checked present");
-                            *next_emit_seq = next_emit_seq.wrapping_add(1);
+                            *in_flight -= 1;
                             state.apply_outcome(writer, language, outcome, limits)?;
                         }
                     }
@@ -672,18 +720,22 @@ fn write_structure_capture(
                              state: &mut ExportEmitState,
                              pending: &mut VecDeque<WindowItem>,
                              outcomes: &mut [Option<FileOutcome>],
-                             next_seq: usize,
-                             next_emit_seq: &mut usize|
+                             in_flight: &mut usize|
              -> io::Result<()> {
-                drain_ready(writer, state, pending, outcomes, next_emit_seq)?;
-                while next_seq.wrapping_sub(*next_emit_seq) >= window_files
-                    || pending.len() >= MAX_WINDOW_METADATA_ITEMS
-                {
-                    let (slot, outcome) = result_rx.recv().map_err(|_| {
-                        io::Error::other("structure extraction worker terminated unexpectedly")
-                    })?;
-                    outcomes[slot] = Some(outcome);
-                    drain_ready(writer, state, pending, outcomes, next_emit_seq)?;
+                drain_ready(writer, state, pending, outcomes, in_flight)?;
+                while *in_flight >= window_files || pending.len() >= MAX_WINDOW_METADATA_ITEMS {
+                    match result_rx.recv() {
+                        Ok(WorkerResult::Done(slot, outcome)) => outcomes[slot] = Some(outcome),
+                        Ok(WorkerResult::Panicked) => {
+                            return Err(io::Error::other("structure extraction worker panicked"));
+                        }
+                        Err(_) => {
+                            return Err(io::Error::other(
+                                "structure extraction worker terminated unexpectedly",
+                            ));
+                        }
+                    }
+                    drain_ready(writer, state, pending, outcomes, in_flight)?;
                 }
                 Ok(())
             };
@@ -695,7 +747,7 @@ fn write_structure_capture(
                         &mut state,
                         &mut pending,
                         &mut outcomes,
-                        &mut next_emit_seq,
+                        &mut in_flight,
                     )?;
                 }
                 if entry.kind != EntryKind::File {
@@ -707,7 +759,7 @@ fn write_structure_capture(
                     } else {
                         let root_idx = roots
                             .iter()
-                            .position(|r| r.key == entry.root.key)
+                            .position(|r| std::ptr::eq(r, entry.root))
                             .expect("inventory root present");
                         pending.push_back(WindowItem {
                             root_idx,
@@ -723,8 +775,7 @@ fn write_structure_capture(
                                 &mut state,
                                 &mut pending,
                                 &mut outcomes,
-                                next_seq,
-                                &mut next_emit_seq,
+                                &mut in_flight,
                             )?;
                         }
                     }
@@ -733,7 +784,7 @@ fn write_structure_capture(
 
                 let root_idx = roots
                     .iter()
-                    .position(|r| r.key == entry.root.key)
+                    .position(|r| std::ptr::eq(r, entry.root))
                     .expect("inventory root present");
                 let index = roots[root_idx].index();
                 let language = StructureLanguage::from_path_extension(entry.path).or_else(|| {
@@ -753,19 +804,20 @@ fn write_structure_capture(
                         } else if let Some(candidate) =
                             index.graph_source_candidate(entry.id, entry.path)
                         {
-                            if next_seq.wrapping_sub(next_emit_seq) >= window_files {
+                            if in_flight >= window_files {
                                 make_room(
                                     &mut writer,
                                     &mut state,
                                     &mut pending,
                                     &mut outcomes,
-                                    next_seq,
-                                    &mut next_emit_seq,
+                                    &mut in_flight,
                                 )?;
                             }
                             attempted_files += 1;
-                            let slot = next_seq % window_files;
-                            next_seq = next_seq.wrapping_add(1);
+                            let slot = next_slot;
+                            next_slot =
+                                if next_slot + 1 == window_files { 0 } else { next_slot + 1 };
+                            in_flight += 1;
                             work_tx
                                 .send(ExtractionTask {
                                     slot,
@@ -813,12 +865,15 @@ fn write_structure_capture(
                         &mut state,
                         &mut pending,
                         &mut outcomes,
-                        next_seq,
-                        &mut next_emit_seq,
+                        &mut in_flight,
                     )?;
                 }
                 Ok(())
             });
+
+            // Close work queue immediately once every file has been dispatched so idle workers
+            // exit cleanly rather than blocking while the final window drains.
+            drop(work_tx);
 
             let mut final_status = status;
             if final_status.is_ok() {
@@ -828,7 +883,7 @@ fn write_structure_capture(
                         &mut state,
                         &mut pending,
                         &mut outcomes,
-                        &mut next_emit_seq,
+                        &mut in_flight,
                     ) {
                         final_status = Err(err);
                         break;
@@ -836,20 +891,28 @@ fn write_structure_capture(
                     if pending.is_empty() {
                         break;
                     }
-                    if let Ok((slot, outcome)) = result_rx.recv() {
-                        outcomes[slot] = Some(outcome);
-                    } else {
-                        final_status = Err(io::Error::other(
-                            "structure extraction worker terminated unexpectedly",
-                        ));
-                        break;
+                    match result_rx.recv() {
+                        Ok(WorkerResult::Done(slot, outcome)) => outcomes[slot] = Some(outcome),
+                        Ok(WorkerResult::Panicked) => {
+                            final_status =
+                                Err(io::Error::other("structure extraction worker panicked"));
+                            break;
+                        }
+                        Err(_) => {
+                            final_status = Err(io::Error::other(
+                                "structure extraction worker terminated unexpectedly",
+                            ));
+                            break;
+                        }
                     }
                 }
             }
-            // Drop receiver and sender so every worker exits and joins its recycled parser
-            // threads before the scope returns, even after an early write error.
+            if final_status.is_err() {
+                abort.store(true, Ordering::Release);
+            }
+            // Drop receiver so any worker attempting to send on early error or panic exits
+            // immediately and joins cleanly before the scope returns (or re-raises panics).
             drop(result_rx);
-            drop(work_tx);
             final_status
         });
         visit_result?;
@@ -1304,7 +1367,7 @@ mod tests {
     #[test]
     fn parallel_windowed_export_is_deterministic_across_windows_and_respects_caps_and_overrides() {
         let dir = tempfile::tempdir().expect("tempdir");
-        // Write 96 files (> max window size of 64) spanning multiple languages,
+        // Write 96 files (> max window size of 32) spanning multiple languages,
         // inapplicable files, and an invalid UTF-8 file to exercise multi-window batching.
         for i in 0..80 {
             let name = format!("mod_{i:03}.rs");
@@ -1468,5 +1531,107 @@ mod tests {
         assert_eq!(rep1.coverage.admitted_files, 80);
         assert_eq!(rep1.coverage.entities, 100);
         assert_eq!(rep1.coverage.relations, 80);
+    }
+
+    struct PanickingExtractor;
+
+    impl StructureExtractor for PanickingExtractor {
+        fn id(&self) -> &'static str {
+            "panicking-extractor"
+        }
+        fn version(&self) -> u16 {
+            1
+        }
+        fn languages(&self) -> &'static [StructureLanguage] {
+            &[StructureLanguage::Python]
+        }
+        fn extract(
+            &self,
+            _language: StructureLanguage,
+            source: &[u8],
+            _limits: &ExtractionLimits,
+        ) -> FileOutcome {
+            assert!(!source.starts_with(b"# BOOM"), "simulated custom extractor panic");
+            FileOutcome::Admitted(FileStructure::new(
+                StructureLanguage::Python,
+                Vec::new(),
+                Vec::new(),
+            ))
+        }
+    }
+
+    struct FailAfterBytes {
+        remaining: usize,
+    }
+
+    impl Write for FailAfterBytes {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.remaining == 0 {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "simulated write failure"));
+            }
+            let take = buf.len().min(self.remaining);
+            self.remaining -= take;
+            Ok(take)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn parallel_pipeline_propagates_worker_panic_and_early_write_errors_without_deadlock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for i in 0..40 {
+            let content = if i == 5 { "# BOOM\n" } else { "def ok(): pass\n" };
+            fs::write(dir.path().join(format!("p_{i:02}.py")), content).expect("write py");
+        }
+
+        let spec = crate::query::RequestSpec::new(dir.path());
+        let request =
+            crate::query::Request::build(&spec, SystemTime::now(), &crate::query::AxisNames::FLAGS)
+                .expect("build request");
+        let delivery = crate::query::Delivery::new(CachePolicy::Off, None);
+        let roots =
+            crate::query::RootsRequest::resolve(&[PathBuf::from(dir.path())], request, &delivery)
+                .expect("resolve roots");
+        let capture = prepare_capture(&roots, &delivery).expect("capture");
+
+        // 1. Worker panic must terminate promptly and propagate via thread::scope (never hang).
+        let mut panic_reg = StructureRegistry::new();
+        panic_reg.register(Box::new(PanickingExtractor));
+        let panic_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut buf = Vec::new();
+            let _ = capture.write_graph_with_registry(
+                &GraphExportOptions::structure(),
+                &panic_reg,
+                GraphEncoding::Document,
+                &mut buf,
+            );
+        }));
+        assert!(panic_result.is_err(), "worker panic must propagate cleanly without deadlocking");
+
+        // 2. Early write failure mid-window must return BrokenPipe promptly without hanging.
+        let mut ok_reg = StructureRegistry::new();
+        ok_reg.register(Box::new(MockExtractor));
+        let mut failing = FailAfterBytes { remaining: 512 };
+        let err = capture
+            .write_graph_with_registry(
+                &GraphExportOptions::structure(),
+                &ok_reg,
+                GraphEncoding::JsonLines,
+                &mut failing,
+            )
+            .expect_err("truncated writer must return error");
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+
+        // 3. `max_total_files == 0` exercises zero-worker path and marks every matching file capped.
+        let zero_opts = GraphExportOptions::structure()
+            .with_limits(ExtractionLimits::default().with_total_limits(0, 100, 100));
+        let mut out = Vec::new();
+        let zero_rep = capture
+            .write_graph_with_registry(&zero_opts, &ok_reg, GraphEncoding::Document, &mut out)
+            .expect("zero limit export");
+        assert_eq!(zero_rep.coverage.admitted_files, 0);
+        assert_eq!(zero_rep.coverage.capped_files, 40);
     }
 }

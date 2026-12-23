@@ -347,6 +347,7 @@ load (`cpu_busy_pct` 41.93% initial, `load_1m` 10.55 → 13.85, `AC`,
 ## Judgment
 
 Confirms `exp-241` at 44× larger source-file scale with flat total CPU (`+1.03%`),
-`−39.33%` fewer minor page faults, bounded peak RSS (`508.7 MiB`), and exact bit-for-bit
-coverage and graph output parity across 16,724 source files.
+`−39.33%` fewer minor page faults, bounded peak RSS (`508.7 MiB`), and exact
+coverage-counter and digest parity across 16,724 source files (with byte-for-byte
+canonical graph output determinism verified by unit tests).
 Accepted.

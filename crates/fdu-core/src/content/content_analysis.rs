@@ -748,6 +748,10 @@ pub(crate) fn read_verified_source_into(
         buf.clear();
         return (Err(VerifiedSourceRefusal::Unavailable(CoverageReason::Binary)), bytes_read);
     }
+    if candidate.classification.family == ContentFamily::Binary {
+        buf.clear();
+        return (Err(VerifiedSourceRefusal::Unavailable(CoverageReason::Binary)), bytes_read);
+    }
     if candidate.classification.family == ContentFamily::Unknown {
         let prefix = &buf[..buf.len().min(CLASSIFICATION_PREFIX_BYTES)];
         if classify_with(types, &candidate.relative_path, Some(prefix)).family
@@ -2302,5 +2306,65 @@ mod tests {
         assert_eq!(unknown_record.detection.file_type.as_str(), "python");
         assert_eq!(unknown_record.lines, AnalyzerOutcome::unavailable(CoverageReason::Binary));
         assert_eq!(unknown_record.code, Some(AnalyzerOutcome::unavailable(CoverageReason::Binary)));
+    }
+
+    #[test]
+    fn read_verified_source_into_enforces_binary_bom_nul_utf8_empty_and_limit_checks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("ok.rs"), b"pub fn hi() {}\n").expect("write ok");
+        std::fs::write(dir.path().join("empty.rs"), b"").expect("write empty");
+        std::fs::write(dir.path().join("big.rs"), vec![b'a'; 64]).expect("write big");
+        std::fs::write(dir.path().join("bom.rs"), [0xff, 0xfe, b'a', 0]).expect("write bom");
+        std::fs::write(dir.path().join("nul.rs"), b"fn a() {\x00}\n").expect("write nul");
+        std::fs::write(dir.path().join("bad.rs"), [0xff, 0xfe]).expect("write bad");
+        std::fs::write(dir.path().join("invalid_utf8.rs"), [0x80, 0x81, b'\n'])
+            .expect("write invalid utf8");
+        std::fs::write(dir.path().join("bin.png"), b"plain utf8 bytes in binary type\n")
+            .expect("write bin");
+
+        let (index, _) =
+            crate::scan::scan_into_index(dir.path(), &crate::ScanConfig::default()).expect("scan");
+        let types = index.types();
+        let mut buf = Vec::new();
+
+        let candidate_for = |name: &str| {
+            let id = index.lookup(Path::new(name)).expect("entry exists");
+            index.graph_source_candidate(id, Path::new(name)).expect("candidate")
+        };
+
+        let (res, _) = read_verified_source_into(types, &candidate_for("ok.rs"), 32, &mut buf);
+        assert_eq!(res, Ok(()));
+        assert_eq!(buf, b"pub fn hi() {}\n");
+
+        let (res, _) = read_verified_source_into(types, &candidate_for("empty.rs"), 32, &mut buf);
+        assert_eq!(res, Ok(()));
+        assert_eq!(buf, b"");
+
+        let (res, _) = read_verified_source_into(types, &candidate_for("big.rs"), 32, &mut buf);
+        assert_eq!(res, Err(VerifiedSourceRefusal::ByteLimit));
+
+        let (res, _) = read_verified_source_into(types, &candidate_for("bom.rs"), 32, &mut buf);
+        assert_eq!(
+            res,
+            Err(VerifiedSourceRefusal::Unavailable(CoverageReason::UnsupportedEncoding))
+        );
+
+        let (res, _) = read_verified_source_into(types, &candidate_for("nul.rs"), 32, &mut buf);
+        assert_eq!(res, Err(VerifiedSourceRefusal::Unavailable(CoverageReason::Binary)));
+
+        let (res, _) =
+            read_verified_source_into(types, &candidate_for("invalid_utf8.rs"), 32, &mut buf);
+        assert_eq!(res, Err(VerifiedSourceRefusal::Unavailable(CoverageReason::InvalidUtf8)));
+
+        let (res, _) = read_verified_source_into(types, &candidate_for("bin.png"), 64, &mut buf);
+        assert_eq!(res, Err(VerifiedSourceRefusal::Unavailable(CoverageReason::Binary)));
+        assert_eq!(buf, b"", "refused reads must leave caller buffer empty");
+
+        // Mutating file after capture triggers TOCTOU ChangedDuringRead.
+        let stale_candidate = candidate_for("ok.rs");
+        std::fs::write(dir.path().join("ok.rs"), b"pub fn changed_longer() {}\n")
+            .expect("mutate ok.rs");
+        let (res, _) = read_verified_source_into(types, &stale_candidate, 64, &mut buf);
+        assert_eq!(res, Err(VerifiedSourceRefusal::Unavailable(CoverageReason::ChangedDuringRead)));
     }
 }

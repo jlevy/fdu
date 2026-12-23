@@ -777,7 +777,9 @@ fn graph_export(arguments: &Arguments, include_structure: bool) -> ProbeResult<P
         );
         black_box(&outcome);
         (
-            outcome.status.inventory_complete && outcome.status.controls_complete,
+            outcome.status.inventory_complete
+                && outcome.status.controls_complete
+                && cov.io_error_files == 0,
             cov.io_error_files,
             cov.admitted_files,
             cov.entities.saturating_add(cov.relations),
