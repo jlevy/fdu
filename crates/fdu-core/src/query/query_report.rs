@@ -12097,11 +12097,12 @@ mod tests {
         std::fs::write(dir.path().join("pruned_branch/other.md"), b"# Title\n\nSome prose.\n")
             .expect("md");
 
-        let (mut normal_index, _) =
+        let (normal_index, _) =
             crate::scan::scan_into_index(dir.path(), &crate::ScanConfig::default()).expect("scan");
         #[cfg(unix)]
-        {
+        let normal_index = {
             use std::os::unix::ffi::OsStrExt;
+            let mut normal_index = normal_index;
             let non_utf8 = PathBuf::from(std::ffi::OsStr::from_bytes(b"src/nested/bad_\xff.rs"));
             normal_index
                 .apply(&crate::Observation::new(vec![crate::Op::Upsert {
@@ -12110,7 +12111,8 @@ mod tests {
                     attrs: crate::Attrs { size: 10, allocated: 4096, ..crate::Attrs::default() },
                 }]))
                 .expect("apply non-utf8");
-        }
+            normal_index
+        };
         let basis = crate::query::Basis::new(
             dir.path().canonicalize().expect("canon"),
             crate::query::Scope::default(),
