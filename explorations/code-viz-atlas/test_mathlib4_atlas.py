@@ -1,0 +1,153 @@
+"""End-to-end and security unit tests for the Mathlib4 Code River & Multi-Granularity Atlas."""
+
+from __future__ import annotations
+
+import base64
+import gzip
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import build_mathlib4_atlas  # noqa: E402
+import extract_mathlib4  # noqa: E402
+
+
+class TestMathlib4Atlas(unittest.TestCase):
+    def test_code_river_contract_suite(self) -> None:
+        node = shutil.which("node")
+        self.assertIsNotNone(node, "node must be installed to run test_code_river.mjs")
+        assert node is not None
+        res = subprocess.run(
+            [node, "--test", str(HERE / "test_code_river.mjs")],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, f"test_code_river.mjs failed:\n{res.stdout}\n{res.stderr}")
+        m = re.search(r"pass\s+(\d+)", res.stdout)
+        self.assertIsNotNone(m, f"Expected pass count in node --test output:\n{res.stdout}")
+        assert m is not None
+        self.assertGreaterEqual(int(m.group(1)), 6)
+
+    def test_extract_and_build_synthetic_mathlib4_repo_with_security_guards(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fdu-mathlib4-test-") as tmp:
+            tmp_root = Path(tmp)
+            secret = tmp_root / "outside-secret.lean"
+            secret.write_text("-- TOP_SECRET_OUTSIDE_REPO\ntheorem leaked : True := trivial\n", encoding="utf-8")
+
+            repo = tmp_root / "mathlib4-mini"
+            (repo / "Mathlib" / "Algebra" / "Group").mkdir(parents=True)
+            (repo / "Mathlib" / "Analysis" / "Normed").mkdir(parents=True)
+            (repo / "Mathlib" / "Tactic").mkdir(parents=True)
+
+            # Symlink escape inside Mathlib/ must be skipped cleanly
+            (repo / "Mathlib" / "Algebra" / "EscapeLink.lean").symlink_to(secret)
+
+            (repo / "Mathlib" / "Init.lean").write_text(
+                "module\n/-! # Mathlib Init -/\ndef baseConst : Nat := 1\n",
+                encoding="utf-8",
+            )
+            (repo / "Mathlib" / "Tactic" / "Ring.lean").write_text(
+                "module -- shake: keep-all\npublic import Mathlib.Init\nmacro \"ring_demo\" : tactic => `(tactic| rfl)\n",
+                encoding="utf-8",
+            )
+            (repo / "Mathlib" / "Algebra" / "Group" / "Basic.lean").write_text(
+                "module\npublic meta import Mathlib.Init\nimport Mathlib.Tactic.Ring\n"
+                "/-! # Group Basics -/\n"
+                "class DemoGroup (G : Type) where\n  mul : G -> G -> G\n"
+                "instance : DemoGroup Nat := ⟨Nat.add⟩\n"
+                "lemma mul_refl (n : Nat) : n = n := rfl\n"
+                "theorem group_main' (n : Nat) : n = n := rfl\n",
+                encoding="utf-8",
+            )
+            (repo / "Mathlib" / "Analysis" / "Normed" / "Basic.lean").write_text(
+                "module\npublic import Mathlib.Algebra.Group.Basic\n"
+                "/-- Normed space demo -/\n"
+                "structure NormedDemo (X : Type) where\n  norm : X -> Nat\n"
+                "theorem normed_gap : True := by\n  sorry\n",
+                encoding="utf-8",
+            )
+
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Tester"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True)
+
+            env1 = {**os.environ, "GIT_AUTHOR_DATE": "2023-06-15T12:00:00Z", "GIT_COMMITTER_DATE": "2023-06-15T12:00:00Z"}
+            subprocess.run(["git", "-C", str(repo), "add", "Mathlib/Init.lean", "Mathlib/Tactic/Ring.lean"], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "feat(Tactic): port Init and Ring (#101)"], env=env1, check=True)
+
+            env2 = {**os.environ, "GIT_AUTHOR_DATE": "2025-11-10T12:00:00Z", "GIT_COMMITTER_DATE": "2025-11-10T12:00:00Z"}
+            subprocess.run(["git", "-C", str(repo), "add", "Mathlib/Algebra/Group/Basic.lean", "Mathlib/Analysis/Normed/Basic.lean"], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "refactor(Algebra): add group & normed module system (#102)"], env=env2, check=True)
+
+            # Inject gpgsig header + malicious repository-local .git/config hook to prove C1 hardening
+            sentinel = tmp_root / "pwned.txt"
+            hook = tmp_root / "evil-gpg.sh"
+            hook.write_text(f"#!/bin/sh\necho PWNED > '{sentinel}'\n", encoding="utf-8")
+            hook.chmod(0o755)
+            raw_commit = subprocess.check_output(["git", "-C", str(repo), "cat-file", "-p", "HEAD"], text=True)
+            hdr, _, body = raw_commit.partition("\n\n")
+            signed_oid = subprocess.check_output(
+                ["git", "-C", str(repo), "hash-object", "-t", "commit", "-w", "--stdin"],
+                input=f"{hdr}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n fake\n -----END PGP SIGNATURE-----\n\n{body}",
+                text=True,
+            ).strip()
+            subprocess.run(["git", "-C", str(repo), "update-ref", "HEAD", signed_oid], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "log.showSignature", "true"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "gpg.program", str(hook)], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "diff.external", str(hook)], check=True)
+
+            out_json = tmp_root / "out" / "mathlib4-data.json"
+            data = extract_mathlib4.extract_mathlib4(repo, out_json, max_embed_files=10)
+            self.assertFalse(sentinel.exists(), "Untrusted mathlib4 repo .git/config hook must never execute")
+
+            self.assertEqual(data["stats"]["files"], 4)
+            self.assertEqual(data["stats"]["edges"], 4)
+            self.assertEqual(data["stats"]["maxDepth"], 3)
+            self.assertEqual(data["stats"]["totalPrs"], 2)
+            self.assertNotIn("TOP_SECRET_OUTSIDE_REPO", json.dumps(data))
+
+            # Verify Mathlib.Init reaches all 3 downstream files in the DAG
+            ws_by_path = {row[1]: row[10] for row in data["files"]}
+            self.assertEqual(ws_by_path["Mathlib/Init.lean"], 3)
+            self.assertEqual(ws_by_path["Mathlib/Analysis/Normed/Basic.lean"], 0)
+
+            out_html = tmp_root / "dist" / "mathlib4-atlas.html"
+            built = build_mathlib4_atlas.build_mathlib4_atlas(
+                out_path=out_html,
+                data_json_path=out_json,
+                fonts_dir=None,
+            )
+            self.assertEqual(built, out_html)
+            html = out_html.read_text(encoding="utf-8")
+            self.assertNotIn("__DATA_JSON__", html)
+            self.assertNotIn("__JS_BUNDLE__", html)
+            self.assertNotIn("__BASE_CSS__", html)
+            self.assertIn("CodeRiver", html)
+            self.assertIn("vizdoc-ir/1", html)
+            self.assertNotIn("TOP_SECRET_OUTSIDE_REPO", html)
+
+            gz_m = re.search(
+                r'<script id="mathlib4-content-gz" type="application/gzip\+base64">(.*?)</script>',
+                html,
+                re.DOTALL,
+            )
+            self.assertIsNotNone(gz_m)
+            assert gz_m is not None
+            archive = json.loads(gzip.decompress(base64.b64decode(gz_m.group(1).strip())).decode("utf-8"))
+            self.assertIn("Mathlib/Init.lean", archive)
+            self.assertNotIn("Mathlib/Algebra/EscapeLink.lean", archive)
+
+
+if __name__ == "__main__":
+    unittest.main()
