@@ -12141,13 +12141,17 @@ mod tests {
             let measuring =
                 RowMeasuring::for_request(analysis, Some(Bound::Limit(3))).expect("type mix");
             // (a) Full displayed tree including ROOT and files.
+            // Use `Path::join` so relative row paths carry the platform separator,
+            // matching `every_entry` and `RowTallies`'s raw encoded-byte keys on Windows.
+            let src_nested = Path::new("src").join("nested");
+            let src_header = Path::new("src").join("header.h");
             let full_rows: Vec<(&Path, EntryKind)> = vec![
                 (Path::new(""), EntryKind::Dir),
                 (Path::new("src"), EntryKind::Dir),
-                (Path::new("src/nested"), EntryKind::Dir),
+                (src_nested.as_path(), EntryKind::Dir),
                 (Path::new("ignored_dir"), EntryKind::Dir),
                 (Path::new("Makefile"), EntryKind::File),
-                (Path::new("src/header.h"), EntryKind::File),
+                (src_header.as_path(), EntryKind::File),
             ];
             let mut expected =
                 count_members(index, held, measuring, &members, full_rows.iter().copied());
@@ -12164,7 +12168,7 @@ mod tests {
 
             // (b) Subset list without ROOT, exercising `needed_dirs` subtree pruning.
             let subset_rows: Vec<(&Path, EntryKind)> = vec![
-                (Path::new("src/nested"), EntryKind::Dir),
+                (src_nested.as_path(), EntryKind::Dir),
                 (Path::new("Makefile"), EntryKind::File),
             ];
             let mut expected =
