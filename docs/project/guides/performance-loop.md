@@ -846,7 +846,7 @@ guide stays readable and fast to scan.
 
 | # | Hypothesis | Predicted effect | Status |
 | --- | --- | --- | --- |
-| H203+ | Next free id — pre-register here before timing (`exp-237`+). See [Current Pickup](performance-loop-runbook.md#current-pickup) for the Campaign 3 block plan (`fdu-mqii`). | Declared per block before running `make perf-compare` | **Open** |
+| H203+ | Next free id — pre-register here before timing (`exp-239`+). See [Current Pickup](performance-loop-runbook.md#current-pickup) for the Campaign 3 block plan (`fdu-mqii`). | Declared per block before running `make perf-compare` | **Open** |
 
 ### Current engine (0.1.0)
 
