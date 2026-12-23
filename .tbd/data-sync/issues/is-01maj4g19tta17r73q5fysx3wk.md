@@ -5,7 +5,7 @@ title: "Tier 2 Linux Cloud Execution: validate v0.8.0 -> post-Tier-1, refresh in
 kind: epic
 status: in_progress
 priority: 1
-version: 8
+version: 9
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
 delegate: claude-code@vm
 labels:
@@ -23,7 +23,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-23T19:01:53.079Z
-updated_at: 2026-12-23T20:29:14.384Z
+updated_at: 2026-12-23T20:31:33.444Z
 started_at: 2026-12-23T19:28:12.970Z
 ---
 Execute Performance Campaign 3 Tier 2 on a dedicated quiet Linux cloud instance (x86_64 or arm64, local ext4/xfs NVMe) following docs/project/guides/performance-tier-2-linux-handoff.md: Phase A paired validation (exp-249..exp-253), Phase B floor scoreboard (fdu-z2h6) + peer comparisons + Linux performance index (fdu-iwmq), Phase C Linux-only 1-hour blocks (H197/fdu-tzv3, H177, H170/fdu-lz25, conditional fdu-78q6, fdu-dmcv, fdu-pdne PGO), and Phase D public docs refresh (README.md#speed and docs/performance-measurements.md).
@@ -41,3 +41,4 @@ Order:
 5. Any regression against v0.8.0: fix it and return to step 2. Otherwise record exp-249+ (perf-store, perf-record, perf-ledger, perf-report, docs-format, evidence checks), push, and report.
 6. Leave stack PRs in draft. No new optimizations before the stack lands.
 If the machine was replaced: the branch and beads are the only surviving state; reprovision from performance-tier-2-linux-handoff.md (uv 0.12.1 comes from PyPI because astral.sh is blocked).
+Disk: this session's allowance is limited and Rust target directories fill it (one gate pass writes about 20 GB). At every check-in and before every gate or build run `df -h /`; below 25 GB free, first delete build output from finished passes (/var/tmp/fdu-gate/*/target, unused /var/tmp/target-*). Set CARGO_INCREMENTAL=0. Run one gate at a time and delete its target when its logs and report are saved. Never delete /var/tmp/fdu-tier2/{controls,subjects,results}, gate logs or reports, or a target in use. If space cannot be freed, push finished work and tell the user a new session is needed.
