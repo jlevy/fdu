@@ -93,10 +93,11 @@ architecture:
 - Reimplementing a browser HTML, LaTeX, or Mermaid layout engine inside Canvas2D;
   diagrams and figures render as structured architectural boxes (or cached snapshots
   when available) at `L1`–`L3` and native DOM at `L4`.
-- Putting machine-dependent wall-clock timing assertions into CI. CI enforces
-  deterministic structural contract tests (bounded VRAM, bounded tile counts, bounded
-  DOM nodes, monotonic line coverage, zero blank bands); timing benchmarks run locally
-  on real hardware and are recorded alongside measurements.
+- Putting machine-dependent wall-clock timing assertions into CI. Deterministic
+  structural contract tests (bounded VRAM, bounded tile counts, bounded DOM nodes,
+  monotonic line coverage, zero blank bands) run locally via `test_vizdoc.mjs` and
+  `test_atlas.py` during exploration and promote into CI with the module; timing
+  benchmarks run locally on real hardware and are recorded alongside measurements.
 
 ## Background
 
@@ -195,7 +196,7 @@ VizDocRegistry (shared across many documents)
          ├─ L2: FitStrip     — (130–200 px) whole-doc cached bitmap of merged Bands
          ├─ L3: TileRibbon   — (180–460 px) virtualized scrollable 512 px RetinaTiles
          │                     cached in TileCache keyed by ZoomBucket
-         └─ L4: DomReader    — (>= 520 px) native HTML DomSections + TextChunks
+         └─ L4: DomReader    — (>= 520 px) native HTML DomSections and TextChunks
 ```
 
 ### The Five VizDoc Scales
@@ -204,7 +205,7 @@ VizDocRegistry (shared across many documents)
 | --- | --- | --- | --- | --- | --- |
 | **`L0: Mark`** | `< 28 px` | Main Plate Canvas2D | Stateless draw; zero texture allocation | `< 0.5 ms` total | Whole-repo glyphs, strata bricks, scatter marks |
 | **`L1: Card`** | `36–130 px` | Shared `CardAtlas` (`OffscreenCanvas` / `<canvas>`) | Discrete `MipStep`s (`1×`, `1.5×`, `2.25×`, `3.5×`); idle-budgeted raster (`<= 6 ms`/frame); `SurfaceBudget` cap `<= 64 MiB` | `~0.5–1.5 ms` blit for 200+ visible cards | Plate 02 contact sheet and zoomable architectural cards |
-| **`L2: FitStrip`** | `130–200 px` | Cached Offscreen Bitmap + `LineWindow` Overlay | Monotonic whole-doc fit of priority-merged `Band`s keyed by `(docId, w, h, lodHash, theme)`; LRU cap `<= 8 MiB` | `3–6 ms` cold raster; `< 0.4 ms` scroll overlay | Anchored hover preview and Reader overview rail |
+| **`L2: FitStrip`** | `130–200 px` | Cached Offscreen Bitmap and `LineWindow` Overlay | Monotonic whole-doc fit of priority-merged `Band`s keyed by `(docId, w, h, lodHash, theme)`; LRU cap `<= 8 MiB` | `3–6 ms` cold raster; `< 0.4 ms` scroll overlay | Anchored hover preview and Reader overview rail |
 | **`L3: TileRibbon`** | `180–460 px` | Virtualized `512 px` `RetinaTile` Strip | Fixed `512 CSS px` tiles (`<= 1,536` device px at `3×` DPR); `TileCache` LRU `<= 16` tiles (`<= 24 MiB` VRAM); `1` overscan tile each side; geometric `ZoomBucket`s (`1.2×` step) | `2–5 ms` cold tile; `< 0.5 ms` cached scroll and zoom preview | Lossless scrollable, zoomable document ribbon (`0.15× -> 0.75×`) showing every heading, table, figure, and line |
 | **`L4: DomReader`** | `>= 520 px` | Native HTML DOM | Markdown grouped in `~128`-line `DomSection`s (`content-visibility: auto` + `contain-intrinsic-size`); code uses single gutter + `TextChunk`s (`<= 65,536` UTF-16 units) + uniform syntax-highlight ceiling | `< 50 ms` first paint; native 60 fps scroll | Full reading, `⌘F` find-in-page, selection, copy, and print |
 
@@ -216,7 +217,7 @@ text has not yet loaded, the builder synthesizes a compatible coarse `DisplayLis
 optional summary fields (`doc`, `syms`, `dat`) and upgrades it cleanly once full text
 arrives.
 
-- **`meta` (`MetaField[]` + counts):**
+- **`meta` (`MetaField[]` and counts):**
   `{ docId, path, kind ("doc" | "code" | "data"), ft, totalLines, byteLen, fields: [{ key, value, tone }], stats: { headings, tables, codeBlocks, images, symbols, alerts } }`.
 - **`blocks[]` (`DocBlock[]`):** Monotonic, non-overlapping entries sorted by `l0`:
   - Common fields: `{ kind, l0, l1, weight, baseH }`.
@@ -356,28 +357,28 @@ Build the complete interactive `VizDoc` prototype inside `explorations/code-viz-
 verify it empirically and visually, commit every working checkpoint cleanly, and pause
 for user visual review.
 
-- [ ] **1.1 Core `DisplayList`, `LodPolicy`, and `SurfaceBudget` (`vizdoc.js`):**
+- [x] **1.1 Core `DisplayList`, `LodPolicy`, and `SurfaceBudget` (`vizdoc.js`):**
   Implement `buildDisplayList` (`vizdoc-ir/1` for Markdown, code, and structured data
   with monotonic `DocBlock[]` and `Float32Array` `LineIndex`), `LodPolicy` (`physPx`
-  `ElementRule`s + `1.5 physPx` blend ramp + presets), calibrated O(1) `clipMicro`,
+  `ElementRule`s, `1.5 physPx` blend ramp, and presets), calibrated O(1) `clipMicro`,
   font-batched Canvas2D helpers, `SurfaceBudget` LRU accounting with zero-sized canvas
-  eviction, and `splitTextChunks`. Add Node + Python structural contract tests; commit
+  eviction, and `splitTextChunks`. Add Node and Python structural contract tests; commit
   passing checkpoint.
-- [ ] **1.2 `L1: CardAtlas` and `L2: FitStrip` Integration:** Implement `CardAtlas`
+- [x] **1.2 `L1: CardAtlas` and `L2: FitStrip` Integration:** Implement `CardAtlas`
   (shared GPU `AtlasPage`s, geometric `MipStep`s, `<= 6 ms` idle raster slices,
   `<= 64 MiB` VRAM cap) wired into Plate 02 (`blueprint_wall`), and `FitStrip` backing
   `drawLongThumbnail` in anchored tooltips and Reader overview mode.
   Verify visually in headless Chrome; commit passing checkpoint.
-- [ ] **1.3 `L3: TileRibbon`, LOD & Perf Inspector, and `L4: DomReader` Bounds:**
+- [x] **1.3 `L3: TileRibbon`, LOD and Perf Inspector, and `L4: DomReader` Bounds:**
   Implement `TileRibbon` inside the Reader’s left rail (`0.15× -> 0.75×` zoom, seamless
   `FitStrip` ↔ `TileRibbon` toggle, geometric `ZoomBucket`s with instant transform
   preview, `<= 16`-tile `TileCache`, bidirectional `O(log B)` `LineWindow` sync with
   `DomReader`). Upgrade `DomReader` Markdown sections with `~128`-line
-  `content-visibility: auto` + `contain-intrinsic-size` and code surfaces with
+  `content-visibility: auto` and `contain-intrinsic-size`, and code surfaces with
   `TEXT_NODE_MAX_LENGTH = 65,536` and uniform syntax-highlight ceiling (`256 KiB`). Add
   the collapsible **VizDoc LOD and Perf Inspector** drawer.
   Commit passing checkpoint.
-- [ ] **1.4 Retina Benchmark Pass, Visual Inspection, and User Visual Review Gate:** Run
+- [x] **1.4 Retina Benchmark Pass, Visual Inspection, and User Visual Review Gate:** Run
   headless Chrome benchmarks at `1×`, `2×`, and `3×` DPR across small (`~40 L`), medium
   (`~300 L` with tables and frontmatter), huge Markdown (`5,623 L`), huge Rust
   (`10,571 L` `index.rs`), and structured JSON/TOML files; inspect all Retina PNG
@@ -417,13 +418,17 @@ locked in Phase 2, then harden for standalone or plugin adoption.
 - [ ] **3.3 Comprehensive Contract Test Suite and Extraction / Plugin Boundary:** Lock
   deterministic structural tests (`DisplayList` coverage, `LodPolicy` monotonicity,
   `SurfaceBudget` enforcement, `LineWindow` sync accuracy, zero blank bands, WebKit
-  bounded `TextChunk`s) and verify `vizdoc.js` + CSS custom-property contract can be
-  lifted out cleanly into a standalone package or a `metabrowser` plugin with zero
+  bounded `TextChunk`s) and verify `vizdoc.js` and its CSS custom-property contract can
+  be lifted out cleanly into a standalone package or a `metabrowser` plugin with zero
   atlas-specific coupling.
 
 ## Testing Strategy
 
-### Deterministic Structural Contract Tests (CI)
+### Deterministic Structural Contract Tests
+
+Executed locally via `node --test explorations/code-viz-atlas/test_vizdoc.mjs` and
+`python3 -m unittest discover -s explorations/code-viz-atlas -p 'test_*.py'` while
+VizDoc lives under `explorations/`, ready to wire directly into CI upon promotion:
 
 - **`DisplayList` integrity:** Every line `1..N` in small, medium, and 10k-line
   Markdown, Rust, Lean 4, and JSON/TOML fixtures is accounted for monotonically by

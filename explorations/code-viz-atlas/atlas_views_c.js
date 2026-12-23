@@ -64,6 +64,17 @@
       return String(n);
     };
 
+  const escHtml =
+    U.escHtml ||
+    function (s) {
+      return String(s == null ? "" : s)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    };
+
   const fileTip =
     U.fileTip ||
     function (f, ds) {
@@ -222,156 +233,12 @@
     return "other";
   }
 
-  // =========================================================================
-  // 0. CUSTOMIZABLE DOCUMENT & CODE LEVEL-OF-DETAIL (LOD) RESOLUTION ENGINE
-  // Controls independently when Titles, Section Headings, Body Prose, Tables,
-  // Images/Diagrams, and Code lines resolve as real Retina micro-text vs
-  // crisp architectural sketch lines. Defaults favor crisp Retina micro-text
-  // with O(1) char clipping so rendering stays well under ~8ms.
-  // =========================================================================
-  A.DOC_LOD_PRESETS = {
-    retina: {
-      label: "Retina Text",
-      minTitlePx: 2.6,
-      minHeadingPx: 2.4,
-      minBodyPx: 2.2,
-      minTableTextPx: 2.4,
-      minCodeTextPx: 2.2,
-      minImageBoxPx: 5.0,
-      minLinePitchPx: 2.8,
-    },
-    ultra: {
-      label: "Ultra Micro",
-      minTitlePx: 2.0,
-      minHeadingPx: 1.9,
-      minBodyPx: 1.8,
-      minTableTextPx: 2.0,
-      minCodeTextPx: 1.8,
-      minImageBoxPx: 4.0,
-      minLinePitchPx: 2.2,
-    },
-    sketch: {
-      label: "Editorial Sketch",
-      minTitlePx: 3.4,
-      minHeadingPx: 3.2,
-      minBodyPx: 5.8,
-      minTableTextPx: 4.8,
-      minCodeTextPx: 4.8,
-      minImageBoxPx: 6.0,
-      minLinePitchPx: 3.0,
-    },
-  };
-
-  function resolveDocLod(lodOpt) {
-    if (!lodOpt) return A.DOC_LOD_PRESETS.retina;
-    if (typeof lodOpt === "string") return A.DOC_LOD_PRESETS[lodOpt] || A.DOC_LOD_PRESETS.retina;
-    return { ...A.DOC_LOD_PRESETS.retina, ...lodOpt };
-  }
-
-  // O(1) micro-text clipper (zero measureText binary search overhead for 200+ micro-lines!)
+  // O(1) micro-text clipper shared by L1 CardAtlas miniature cards.
   function clipMicro(str, maxW, pxSize, mono) {
     if (!str || maxW <= 4) return "";
     const chW = pxSize * (mono ? 0.6 : 0.49);
     const maxCh = Math.max(2, Math.floor(maxW / Math.max(0.8, chW)));
     return str.length > maxCh ? str.slice(0, maxCh) : str;
-  }
-
-  function cleanMicroMd(raw) {
-    return String(raw || "")
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-      .replace(/[`*_~]/g, "")
-      .trim();
-  }
-
-  function codeLineTint(raw, ft, P) {
-    const t = raw.trimStart();
-    if (!t) return null;
-    if (t.startsWith("//") || t.startsWith("--") || (t.startsWith("#") && (ft === "python" || ft === "shell" || ft === "toml" || ft === "yaml" || ft === "make"))) {
-      return P.isDark ? "#7c8899" : "#6b7685";
-    }
-    if (/\bsorry\b/.test(t) && ft === "lean") return P.statusError || "#dc2828";
-    if (/^(pub\s+)?(struct|enum|trait|class|interface|type|structure|inductive)\b/.test(t)) {
-      return P.isDark ? "#b99ff5" : "#6b35b6";
-    }
-    if (/^(pub\s+)?(async\s+)?(fn|def|function|theorem|lemma|axiom)\b/.test(t)) {
-      return P.isDark ? "#81bbf2" : "#245d8f";
-    }
-    if (/^(impl|mod|use|import|from|export|namespace)\b/.test(t)) {
-      return P.isDark ? "#f1807d" : "#b92733";
-    }
-    if (ft === "toml" && /^\[+[^\]]+\]+/.test(t)) {
-      return P.isDark ? "#b99ff5" : "#6b35b6";
-    }
-    if ((ft === "json" || ft === "jsonl" || ft === "yaml" || ft === "toml") && /^("[^"]+"|[A-Za-z0-9_.-]+)\s*[:=]/.test(t)) {
-      return P.isDark ? "#81bbf2" : "#1e5686";
-    }
-    return P.isDark ? "#c8d0dc" : "#2d3748";
-  }
-
-  function parseRawDocLines(rawText) {
-    const rawLines = rawText.replace(/\r\n/g, "\n").split("\n");
-    const n = rawLines.length;
-    const out = new Array(n);
-    let inFm = false;
-    let inCode = false;
-    let codeLang = "";
-
-    for (let i = 0; i < n; i++) {
-      const raw = rawLines[i];
-      const t = raw.trim();
-      if (i === 0 && t === "---") {
-        inFm = true;
-        out[i] = { k: "fm", t: "frontmatter" };
-        continue;
-      }
-      if (inFm) {
-        if (t === "---") {
-          inFm = false;
-          out[i] = { k: "blank", t: "" };
-        } else {
-          out[i] = { k: "fm", t };
-        }
-        continue;
-      }
-      if (t.startsWith("```") || t.startsWith("~~~")) {
-        if (!inCode) {
-          inCode = true;
-          codeLang = t.slice(3).trim().toLowerCase();
-          out[i] = { k: codeLang === "mermaid" ? "img" : "code", t: codeLang || "code" };
-        } else {
-          inCode = false;
-          codeLang = "";
-          out[i] = { k: "blank", t: "" };
-        }
-        continue;
-      }
-      if (inCode) {
-        out[i] = { k: codeLang === "mermaid" ? "img" : "code", t: raw };
-        continue;
-      }
-      if (!t || (t.startsWith("<!--") && t.endsWith("-->"))) {
-        out[i] = { k: "blank", t: "" };
-      } else if (t.startsWith("# ")) {
-        out[i] = { k: "h1", t: cleanMicroMd(t.slice(2)) };
-      } else if (t.startsWith("## ")) {
-        out[i] = { k: "h2", t: cleanMicroMd(t.slice(3)) };
-      } else if (t.startsWith("### ") || t.startsWith("#### ")) {
-        out[i] = { k: "h3", t: cleanMicroMd(t.replace(/^#{3,4}\s+/, "")) };
-      } else if (t.startsWith("![")) {
-        const m = t.match(/^!\[([^\]]*)\]/);
-        out[i] = { k: "img", t: (m && m[1]) || "image" };
-      } else if (t.startsWith("|") && t.includes("|", 1)) {
-        const isSep = /^\|?[\s:|-]+\|?$/.test(t) && t.includes("-");
-        out[i] = { k: isSep ? "tsep" : "table", t };
-      } else if (/^([-*+]|\d+\.)\s+/.test(t)) {
-        out[i] = { k: "list", t: cleanMicroMd(t.replace(/^([-*+]|\d+\.)\s+/, "")) };
-      } else if (t.startsWith(">")) {
-        out[i] = { k: "quote", t: cleanMicroMd(t.replace(/^>\s?/, "")) };
-      } else {
-        out[i] = { k: "para", t: cleanMicroMd(t) };
-      }
-    }
-    return out;
   }
 
   // =========================================================================
@@ -395,7 +262,6 @@
       accent: "#1d4ed8",
     };
 
-    const lod = resolveDocLod(opts && opts.lod);
     const rawText = opts && typeof opts.rawText === "string" && opts.rawText.length > 0 ? opts.rawText : null;
     const isMinimap = !!(opts && opts.isMinimap);
     const cssW = Math.round((opts && opts.width) || 148);
@@ -407,15 +273,15 @@
         ? Math.max(140, Math.round(opts.height))
         : Math.round(Math.max(minH, Math.min(maxH, minH + ((logVal - 1.1) / 3.65) * (maxH - minH))));
     const dpr = Math.min(3, (typeof global.devicePixelRatio === "number" && global.devicePixelRatio) || 1);
-    const serifFont = P.fontSerif || '"PT Serif", Georgia, serif';
     const kind = kindOfFile(f);
 
     // Delegate Document, Code, and full-line Data minimap rendering to VizDoc L2 FitStrip
     // (shared DisplayList IR + physical-pixel LodPolicy + DrawBatch + SurfaceBudget bitmap cache).
     if (VZ && vizRegistry && !(kind === "data" && !(isMinimap && rawText))) {
+      const dsId = (ds && (ds.id || ds.name)) || "ds";
       const dl = vizRegistry.getDisplayList(
         {
-          id: `${ds && ds.name ? ds.name : "ds"}:${f.i}:${f.p || f.n}`,
+          id: `${dsId}:${f.i}:${f.p || f.n}`,
           name: f.n,
           path: f.p,
           kind,
@@ -474,454 +340,6 @@
     const py = 4;
     const pw = cssW - 8;
     const ph = cssH - 8;
-
-    // -----------------------------------------------------------------------
-    // A. TYPESET DOCUMENT PAGE THUMBNAIL & FULL-DOCUMENT MINIMAP
-    // Uses full rawText when available -> ZERO blank voids, 100% monotonic line
-    // alignment, and customizable Retina micro-text vs Editorial Sketch LOD!
-    // -----------------------------------------------------------------------
-    if (kind === "doc") {
-      const fold = isMinimap ? 10 : 13;
-      const docAccent = mbFamilyColor(f, ds, P);
-      const paperBg = P.ftMdBg || (P.isDark ? "#202e3c" : "#edf2f8");
-      const foldBg = P.ftMdBorder || (P.isDark ? "#3f5263" : "#c3d1df");
-      const inkStrong = P.isDark ? "#e7ebef" : "#121212";
-      const inkMid = P.isDark ? "#bcc4d0" : "#384252";
-      const inkBody = P.isDark ? "rgba(226,232,240,0.68)" : "rgba(28,36,48,0.66)";
-      const inkSketch = P.isDark ? "rgba(231,235,239,0.22)" : "rgba(18,18,18,0.18)";
-
-      ctx.save();
-      ctx.shadowColor = P.isDark ? "rgba(0,0,0,0.45)" : "rgba(0,0,0,0.12)";
-      ctx.shadowBlur = 5;
-      ctx.shadowOffsetY = 2;
-      drawFoldedPagePath(ctx, px, py, pw, ph, fold, 0);
-      ctx.fillStyle = P.isDark ? "#1f232d" : "#ffffff";
-      ctx.fill();
-      ctx.restore();
-
-      drawFoldedPagePath(ctx, px, py, pw, ph, fold, 0);
-      ctx.fillStyle = hexA(paperBg, 0.42);
-      ctx.fill();
-      ctx.strokeStyle = foldBg;
-      ctx.lineWidth = 1;
-      ctx.stroke();
-
-      ctx.fillStyle = docAccent;
-      ctx.fillRect(px + 1, py + 1, 22, 3);
-
-      ctx.beginPath();
-      ctx.moveTo(px + pw - fold, py);
-      ctx.lineTo(px + pw - fold, py + fold);
-      ctx.lineTo(px + pw, py + fold);
-      ctx.closePath();
-      ctx.fillStyle = foldBg;
-      ctx.fill();
-      ctx.strokeStyle = P.borderStrong;
-      ctx.lineWidth = 0.75;
-      ctx.stroke();
-
-      const ix = px + 6;
-      const iw = pw - 12;
-      ctx.fillStyle = P.textMuted;
-      ctx.font = `700 6.2px ${P.fontMono}`;
-      ctx.textAlign = "left";
-      ctx.textBaseline = "top";
-      ctx.fillText(fitText(ctx, shortName(f.n).toUpperCase(), iw - fold), ix, py + 5.5);
-      ctx.strokeStyle = P.isDark ? "rgba(148,163,184,0.18)" : "rgba(15,23,42,0.10)";
-      ctx.lineWidth = 0.6;
-      ctx.beginPath();
-      ctx.moveTo(ix, py + 15);
-      ctx.lineTo(px + pw - 6, py + 15);
-      ctx.stroke();
-
-      const bodyY0 = py + 18;
-      const bodyY1 = py + ph - 15;
-      const bodyH = Math.max(24, bodyY1 - bodyY0);
-
-      let totalDocLines = Math.max(1, f.loc || 1);
-
-      if (rawText) {
-        const parsed = parseRawDocLines(rawText);
-        totalDocLines = Math.max(1, parsed.length);
-        const pitch = Math.max(lod.minLinePitchPx, bodyH / Math.max(1, Math.min(totalDocLines, Math.floor(bodyH / lod.minLinePitchPx))));
-        const nBands = Math.max(1, Math.min(totalDocLines, Math.floor(bodyH / pitch)));
-        const bandH = bodyH / nBands;
-        const bodyPx = Math.max(2.1, Math.min(4.8, bandH * 0.86));
-        const h1Px = Math.max(bodyPx + 2.2, Math.min(8.6, bodyPx * 2.0));
-        const h2Px = Math.max(bodyPx + 1.2, Math.min(6.8, bodyPx * 1.55));
-        const h3Px = Math.max(bodyPx + 0.6, Math.min(5.6, bodyPx * 1.25));
-
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(ix - 1, bodyY0, iw + 2, bodyH);
-        ctx.clip();
-
-        let skipUntilY = bodyY0;
-        let lastNonBlank = null;
-
-        for (let b = 0; b < nBands; b++) {
-          const y = bodyY0 + b * bandH;
-          if (y < skipUntilY - 0.5) continue;
-
-          const l0 = Math.floor((b / nBands) * totalDocLines);
-          const l1 = Math.max(l0 + 1, Math.floor(((b + 1) / nBands) * totalDocLines));
-
-          // Classify band strictly from its real lines [l0 .. l1) (Prominence priority: H1 > H2 > H3 > img > table > fm > code > prose/list)
-          let pick = null;
-          let pri = -1;
-          let tableCnt = 0;
-          let codeCnt = 0;
-          let fmCnt = 0;
-          let firstTableTxt = "";
-          let firstCodeTxt = "";
-          let firstFmTxt = "";
-
-          for (let li = l0; li < l1; li++) {
-            const it = parsed[li];
-            if (!it || it.k === "blank" || it.k === "tsep") continue;
-            lastNonBlank = it;
-            if (it.k === "h1" && pri < 10) { pick = it; pri = 10; }
-            else if (it.k === "h2" && pri < 9) { pick = it; pri = 9; }
-            else if (it.k === "h3" && pri < 8) { pick = it; pri = 8; }
-            else if (it.k === "img" && pri < 7) { pick = it; pri = 7; }
-            else if (it.k === "table") {
-              tableCnt++;
-              if (!firstTableTxt) firstTableTxt = it.t;
-              if (pri < 6) { pick = it; pri = 6; }
-            } else if (it.k === "fm") {
-              fmCnt++;
-              if (!firstFmTxt && it.t !== "frontmatter") firstFmTxt = it.t;
-              if (pri < 5) { pick = it; pri = 5; }
-            } else if (it.k === "code") {
-              codeCnt++;
-              if (!firstCodeTxt && it.t.trim()) firstCodeTxt = it.t;
-              if (pri < 4) { pick = it; pri = 4; }
-            } else if (pri < 3) {
-              pick = it;
-              pri = 3;
-            }
-          }
-
-          // Never leave an empty band inside a continuous prose section on dense docs unless genuinely blank separator
-          if (!pick) continue;
-
-          if (pick.k === "h1") {
-            const bh = Math.min(bodyY1 - y, Math.max(bandH, h1Px + 3.5));
-            ctx.fillStyle = hexA(docAccent, P.isDark ? 0.22 : 0.11);
-            ctx.fillRect(ix, y, iw, bh);
-            ctx.fillStyle = docAccent;
-            ctx.fillRect(ix, y, 2.2, bh);
-            if (h1Px >= lod.minTitlePx && pick.t) {
-              ctx.fillStyle = inkStrong;
-              ctx.font = `700 ${h1Px.toFixed(1)}px ${serifFont}`;
-              ctx.textAlign = "left";
-              ctx.textBaseline = "middle";
-              ctx.fillText(clipMicro(pick.t, iw - 5, h1Px, false), ix + 4, y + bh / 2);
-            } else {
-              ctx.fillStyle = inkStrong;
-              ctx.fillRect(ix + 4, y + bh * 0.3, iw * 0.72, Math.max(2, bh * 0.4));
-            }
-            skipUntilY = y + bh + 1.2;
-          } else if (pick.k === "h2") {
-            const bh = Math.min(bodyY1 - y, Math.max(bandH, h2Px + 2.4));
-            if (h2Px >= lod.minHeadingPx && pick.t) {
-              ctx.fillStyle = inkStrong;
-              ctx.font = `700 ${h2Px.toFixed(1)}px ${serifFont}`;
-              ctx.textAlign = "left";
-              ctx.textBaseline = "top";
-              ctx.fillText(clipMicro(pick.t, iw, h2Px, false), ix, y + 0.4);
-            } else {
-              ctx.fillStyle = inkStrong;
-              ctx.fillRect(ix, y + 0.8, iw * 0.62, Math.max(1.6, bh * 0.45));
-            }
-            ctx.fillStyle = P.isDark ? "rgba(148,163,184,0.20)" : "rgba(15,23,42,0.12)";
-            ctx.fillRect(ix, y + bh - 0.8, iw, 0.6);
-            skipUntilY = y + bh + 0.8;
-          } else if (pick.k === "h3") {
-            const bh = Math.min(bodyY1 - y, Math.max(bandH, h3Px + 1.6));
-            if (h3Px >= lod.minHeadingPx && pick.t) {
-              ctx.fillStyle = inkMid;
-              ctx.font = `700 ${h3Px.toFixed(1)}px ${P.fontSans}`;
-              ctx.textAlign = "left";
-              ctx.textBaseline = "top";
-              ctx.fillText(clipMicro(pick.t, iw - 2, h3Px, false), ix + 1.5, y + 0.3);
-            } else {
-              ctx.fillStyle = inkMid;
-              ctx.fillRect(ix + 1.5, y + 0.8, iw * 0.48, Math.max(1.3, bh * 0.4));
-            }
-            skipUntilY = y + bh + 0.5;
-          } else if (pick.k === "img") {
-            const bh = Math.min(bodyY1 - y, Math.max(lod.minImageBoxPx, Math.min(18, bandH * 3)));
-            ctx.fillStyle = P.isDark ? "rgba(104,181,248,0.10)" : "rgba(20,116,184,0.07)";
-            ctx.fillRect(ix, y, iw, bh);
-            ctx.strokeStyle = hexA(docAccent, 0.45);
-            ctx.lineWidth = 0.6;
-            ctx.strokeRect(ix + 0.3, y + 0.3, iw - 0.6, bh - 0.6);
-            if (bh >= 8 && pick.t && bodyPx >= lod.minBodyPx) {
-              ctx.fillStyle = inkMid;
-              ctx.font = `600 ${Math.min(4.8, bodyPx + 0.6).toFixed(1)}px ${P.fontSans}`;
-              ctx.textAlign = "left";
-              ctx.textBaseline = "middle";
-              ctx.fillText(clipMicro(`▣ ${pick.t}`, iw - 4, bodyPx + 0.6, false), ix + 2.5, y + bh / 2);
-            }
-            skipUntilY = y + bh + 1;
-          } else if (pick.k === "table" || tableCnt > 0) {
-            // Miniature structured table strip — crisp cells + real micro-text when >= minTableTextPx!
-            const rh = Math.max(bandH, 2.4);
-            ctx.fillStyle = b % 2 === 0
-              ? (P.isDark ? "rgba(148,163,184,0.09)" : "rgba(15,23,42,0.045)")
-              : (P.isDark ? "rgba(148,163,184,0.03)" : "rgba(15,23,42,0.015)");
-            ctx.fillRect(ix, y, iw, rh);
-            ctx.strokeStyle = P.isDark ? "rgba(148,163,184,0.28)" : "rgba(15,23,42,0.18)";
-            ctx.lineWidth = 0.45;
-            ctx.strokeRect(ix, y, iw, rh);
-            const cells = firstTableTxt.replace(/^\||\|$/g, "").split("|").map((c) => cleanMicroMd(c)).filter(Boolean);
-            const nCols = Math.max(2, Math.min(4, cells.length || 3));
-            for (let c = 1; c < nCols; c++) {
-              const cx = ix + (iw * c) / nCols;
-              ctx.beginPath();
-              ctx.moveTo(cx, y);
-              ctx.lineTo(cx, y + rh);
-              ctx.stroke();
-            }
-            if (bodyPx >= lod.minTableTextPx && cells.length > 0) {
-              const tPx = Math.max(2.1, Math.min(4.0, bodyPx * 0.92));
-              ctx.fillStyle = inkMid;
-              ctx.font = `500 ${tPx.toFixed(1)}px ${P.fontSans}`;
-              ctx.textAlign = "left";
-              ctx.textBaseline = "middle";
-              const colW = iw / nCols;
-              for (let c = 0; c < Math.min(nCols, cells.length); c++) {
-                ctx.fillText(clipMicro(cells[c], colW - 2.5, tPx, false), ix + c * colW + 1.5, y + rh / 2);
-              }
-            }
-          } else if (pick.k === "fm" || fmCnt > 0) {
-            ctx.fillStyle = P.isDark ? "rgba(148,163,184,0.10)" : "rgba(15,23,42,0.05)";
-            ctx.fillRect(ix, y, iw, Math.max(bandH, 2.2));
-            if (bodyPx >= lod.minBodyPx && firstFmTxt) {
-              const mPx = Math.max(2.1, Math.min(3.8, bodyPx * 0.9));
-              ctx.fillStyle = P.textMuted;
-              ctx.font = `600 ${mPx.toFixed(1)}px ${P.fontMono}`;
-              ctx.textAlign = "left";
-              ctx.textBaseline = "middle";
-              ctx.fillText(clipMicro(firstFmTxt, iw - 3, mPx, true), ix + 2, y + bandH / 2);
-            }
-          } else if (pick.k === "code" || codeCnt > 0) {
-            ctx.fillStyle = P.isDark ? "#262b36" : "#f1f4f8";
-            ctx.fillRect(ix, y, iw, Math.max(bandH, 2.2));
-            ctx.fillStyle = hexA(docAccent, 0.35);
-            ctx.fillRect(ix, y, 1.2, Math.max(bandH, 2.2));
-            if (bodyPx >= lod.minCodeTextPx && firstCodeTxt) {
-              const cPx = Math.max(2.0, Math.min(3.9, bodyPx * 0.92));
-              const leadSpaces = firstCodeTxt.length - firstCodeTxt.trimStart().length;
-              const ind = Math.min(18, leadSpaces * 1.4);
-              ctx.fillStyle = codeLineTint(firstCodeTxt, "rust", P) || inkMid;
-              ctx.font = `500 ${cPx.toFixed(1)}px ${P.fontMono}`;
-              ctx.textAlign = "left";
-              ctx.textBaseline = "middle";
-              ctx.fillText(clipMicro(firstCodeTxt.trim(), iw - ind - 3, cPx, true), ix + 2.5 + ind, y + bandH / 2);
-            } else {
-              ctx.fillStyle = P.textMuted;
-              ctx.globalAlpha = 0.38;
-              ctx.fillRect(ix + 3, y + bandH * 0.3, iw * 0.55, Math.max(1, bandH * 0.4));
-              ctx.globalAlpha = 1;
-            }
-          } else {
-            // Body prose, bullet list, or blockquote -> REAL crisp micro-text when >= lod.minBodyPx!
-            const isList = pick.k === "list";
-            const isQuote = pick.k === "quote";
-            const xOff = isList ? 4.5 : isQuote ? 4.0 : 0;
-            if (isList) {
-              ctx.fillStyle = docAccent;
-              ctx.fillRect(ix + 1.2, y + bandH * 0.35, 1.5, 1.5);
-            } else if (isQuote) {
-              ctx.fillStyle = P.borderStrong;
-              ctx.fillRect(ix, y, 1.5, Math.max(bandH, 2.2));
-            }
-            if (bodyPx >= lod.minBodyPx && pick.t) {
-              ctx.fillStyle = inkBody;
-              ctx.font = `400 ${bodyPx.toFixed(1)}px ${serifFont}`;
-              ctx.textAlign = "left";
-              ctx.textBaseline = "middle";
-              ctx.fillText(clipMicro(pick.t, iw - xOff, bodyPx, false), ix + xOff, y + bandH / 2);
-            } else {
-              const frac = Math.min(0.96, Math.max(0.28, (pick.t ? pick.t.length : 40) / 72));
-              ctx.fillStyle = inkSketch;
-              ctx.fillRect(ix + xOff, y + bandH * 0.3, (iw - xOff) * frac, Math.max(1.1, bandH * 0.42));
-            }
-          }
-        }
-        ctx.restore();
-      } else {
-        // Fallback when rawText is not yet warmed: render upgraded f.doc blocks WITHOUT blank holes!
-        const blocks = f.doc && f.doc.length > 0 ? f.doc : null;
-        if (blocks) {
-          const lastLn = blocks[blocks.length - 1][2] || 1;
-          const maxL = Math.max(f.loc || 1, lastLn, 12);
-          let curY = bodyY0;
-          let leadDrawn = false;
-
-          const drawLeadExcerpt = () => {
-            if (leadDrawn || !f.lead || iw < 64 || curY > bodyY1 - 20) return;
-            leadDrawn = true;
-            const lPx = 4.6;
-            if (lPx < lod.minBodyPx) return;
-            ctx.fillStyle = inkBody;
-            ctx.font = `400 ${lPx}px ${serifFont}`;
-            ctx.textAlign = "left";
-            ctx.textBaseline = "top";
-            const words = String(f.lead).split(/\s+/);
-            let line = "";
-            let drawnLines = 0;
-            for (let wi = 0; wi < words.length && drawnLines < 3 && curY < bodyY1 - 8; wi++) {
-              const cand = line ? `${line} ${words[wi]}` : words[wi];
-              if (ctx.measureText(cand).width > iw - 2 && line) {
-                ctx.fillText(line, ix, curY);
-                curY += 5.8;
-                drawnLines++;
-                line = words[wi];
-              } else {
-                line = cand;
-              }
-            }
-            if (line && drawnLines < 3 && curY < bodyY1 - 8) {
-              ctx.fillText(clipMicro(line, iw - 2, lPx, false), ix, curY);
-              curY += 6.2;
-            }
-            curY += 2;
-          };
-
-          for (let bi = 0; bi < blocks.length; bi++) {
-            const [bType, l0, l1, txt] = blocks[bi];
-            const targetY = bodyY0 + ((l0 - 1) / maxL) * bodyH;
-            // Fill any gap before next sampled block with subtle proportional prose texture instead of empty voids!
-            if (targetY > curY + 8 && bi > 0) {
-              ctx.fillStyle = inkSketch;
-              for (let gy = curY + 1; gy < Math.min(bodyY1 - 6, targetY - 2); gy += 3.2) {
-                ctx.fillRect(ix, gy, iw * (0.62 + hash01(f.i * 19 + Math.round(gy)) * 0.34), 1.2);
-              }
-            }
-            const y = Math.max(curY, Math.min(bodyY1 - 6, targetY));
-            if (y >= bodyY1 - 4) break;
-            const spanPx = Math.max(4, ((Math.max(1, l1 - l0 + 1)) / maxL) * bodyH);
-            const availH = Math.max(4, bodyY1 - y);
-
-            if (bType === 8) {
-              const bh = Math.min(10, availH);
-              ctx.fillStyle = P.isDark ? "rgba(148,163,184,0.12)" : "rgba(15,23,42,0.06)";
-              ctx.fillRect(ix, y, iw, bh);
-              if (txt && 4.2 >= lod.minBodyPx) {
-                ctx.fillStyle = P.textMuted;
-                ctx.font = `600 4.2px ${P.fontMono}`;
-                ctx.textAlign = "left";
-                ctx.textBaseline = "middle";
-                ctx.fillText(clipMicro(txt, iw - 4, 4.2, true), ix + 2.5, y + bh / 2);
-              }
-              curY = y + bh + 2.5;
-            } else if (bType === 0) {
-              const bh = Math.min(13.5, availH);
-              ctx.fillStyle = hexA(docAccent, P.isDark ? 0.22 : 0.11);
-              ctx.fillRect(ix, y, iw, bh);
-              ctx.fillStyle = docAccent;
-              ctx.fillRect(ix, y, 2.5, bh);
-              ctx.fillStyle = inkStrong;
-              ctx.font = `700 8px ${serifFont}`;
-              ctx.textAlign = "left";
-              ctx.textBaseline = "middle";
-              ctx.fillText(clipMicro(txt || shortName(f.n), iw - 6, 8, false), ix + 4.5, y + bh / 2);
-              curY = y + bh + 3;
-              drawLeadExcerpt();
-            } else if (bType === 1) {
-              const bh = Math.min(10, availH);
-              ctx.fillStyle = inkStrong;
-              ctx.font = `700 6.6px ${serifFont}`;
-              ctx.textAlign = "left";
-              ctx.textBaseline = "top";
-              ctx.fillText(clipMicro(txt || "Section", iw, 6.6, false), ix, y + 0.4);
-              ctx.fillStyle = P.isDark ? "rgba(148,163,184,0.22)" : "rgba(15,23,42,0.14)";
-              ctx.fillRect(ix, y + bh - 1, iw, 0.7);
-              curY = y + bh + 2;
-            } else if (bType === 2) {
-              const bh = Math.min(8, availH);
-              ctx.fillStyle = inkMid;
-              ctx.font = `700 5.6px ${P.fontSans}`;
-              ctx.textAlign = "left";
-              ctx.textBaseline = "top";
-              ctx.fillText(clipMicro(txt || "Detail", iw - 3, 5.6, false), ix + 2, y);
-              curY = y + bh + 1.5;
-            } else if (bType === 7) {
-              const bh = Math.min(availH, Math.max(10, Math.min(24, spanPx)));
-              ctx.fillStyle = P.isDark ? "rgba(104,181,248,0.10)" : "rgba(20,116,184,0.07)";
-              ctx.fillRect(ix, y, iw, bh);
-              ctx.strokeStyle = hexA(docAccent, 0.45);
-              ctx.lineWidth = 0.6;
-              ctx.strokeRect(ix, y, iw, bh);
-              ctx.fillStyle = inkMid;
-              ctx.font = `600 4.6px ${P.fontSans}`;
-              ctx.textAlign = "left";
-              ctx.textBaseline = "middle";
-              ctx.fillText(clipMicro(`▣ ${txt || "figure"}`, iw - 4, 4.6, false), ix + 3, y + bh / 2);
-              curY = y + bh + 2;
-            } else if (bType === 4) {
-              const bh = Math.min(availH, Math.max(9, Math.min(28, spanPx)));
-              ctx.fillStyle = P.isDark ? "#262b36" : "#f1f4f8";
-              ctx.fillRect(ix, y, iw, bh);
-              ctx.strokeStyle = P.isDark ? "#373d48" : "#d6dde6";
-              ctx.lineWidth = 0.6;
-              ctx.strokeRect(ix, y, iw, bh);
-              curY = y + bh + 2;
-            } else if (bType === 5) {
-              const bh = Math.min(availH, Math.max(11, Math.min(30, spanPx)));
-              ctx.fillStyle = P.isDark ? "rgba(148,163,184,0.08)" : "rgba(15,23,42,0.035)";
-              ctx.fillRect(ix, y, iw, bh);
-              ctx.fillStyle = P.isDark ? "rgba(56,189,248,0.15)" : "rgba(15,23,42,0.09)";
-              ctx.fillRect(ix, y, iw, 5);
-              ctx.strokeStyle = P.isDark ? "rgba(148,163,184,0.34)" : "rgba(15,23,42,0.22)";
-              ctx.lineWidth = 0.55;
-              ctx.strokeRect(ix, y, iw, bh);
-              if (txt && txt !== "table" && 3.6 >= lod.minTableTextPx) {
-                ctx.fillStyle = inkStrong;
-                ctx.font = `600 3.6px ${P.fontSans}`;
-                ctx.textAlign = "left";
-                ctx.textBaseline = "middle";
-                ctx.fillText(clipMicro(txt, iw - 3, 3.6, false), ix + 1.5, y + 2.6);
-              }
-              curY = y + bh + 2;
-            } else {
-              const bh = Math.min(availH, Math.max(5, Math.min(18, spanPx)));
-              if (txt && 3.8 >= lod.minBodyPx) {
-                ctx.fillStyle = inkBody;
-                ctx.font = `400 3.8px ${serifFont}`;
-                ctx.textAlign = "left";
-                ctx.textBaseline = "top";
-                ctx.fillText(clipMicro(txt, iw, 3.8, false), ix + (bType === 6 ? 4 : 0), y);
-                curY = y + 5.2;
-              } else {
-                ctx.fillStyle = inkSketch;
-                ctx.fillRect(ix, y, iw * 0.85, 1.4);
-                curY = y + 3.5;
-              }
-            }
-          }
-        }
-      }
-
-      ctx.strokeStyle = P.isDark ? "rgba(148,163,184,0.18)" : "rgba(15,23,42,0.10)";
-      ctx.lineWidth = 0.6;
-      ctx.beginPath();
-      ctx.moveTo(ix, py + ph - 13);
-      ctx.lineTo(px + pw - 6, py + ph - 13);
-      ctx.stroke();
-
-      ctx.fillStyle = P.textMuted;
-      ctx.font = `600 6.2px ${P.fontMono}`;
-      ctx.textAlign = "left";
-      ctx.textBaseline = "bottom";
-      ctx.fillText(f.ft.toUpperCase(), ix, py + ph - 3);
-      ctx.textAlign = "right";
-      ctx.fillText(`${fmtK(totalDocLines)}L · ${fmtK(f.b || 0)}B`, px + pw - 6, py + ph - 3);
-      return { contentTop: bodyY0, contentBottom: bodyY1, totalLines: totalDocLines };
-    }
 
     // -----------------------------------------------------------------------
     // B. STRUCTURED DATA SCHEMA LEDGER (Level 2 tooltip OR full-line Level 3 Minimap)
@@ -1088,316 +506,14 @@
       return { contentTop: py + 20, contentBottom: py + ph - 15, totalLines: Math.max(1, f.loc || 1) };
     }
 
-    // -----------------------------------------------------------------------
-    // C. ELONGATED CODE / LEAN / TEST MINIMAP SCROLL-STRIP (Metabrowser Family Hue!)
-    // -----------------------------------------------------------------------
-    const isCode = kind === "code";
-    const bgCol = P.isDark ? "#1b1e27" : "#ffffff";
-    const gutterBg = P.isDark ? "#15171e" : "#f9fafb";
-    const gCol = f.st === "sorry" ? (P.statusError || "#dc2828") : mbFamilyColor(f, ds, P);
-
-    ctx.save();
-    ctx.shadowColor = P.isDark ? "rgba(0,0,0,0.55)" : "rgba(15,23,42,0.14)";
-    ctx.shadowBlur = 6;
-    ctx.shadowOffsetY = 2;
+    // Minimal fallback when VizDoc is unavailable outside the full bundle.
     rrect(ctx, px, py, pw, ph, 0);
-    ctx.fillStyle = bgCol;
+    ctx.fillStyle = P.surface || "#ffffff";
     ctx.fill();
-    ctx.restore();
-
-    ctx.save();
-    rrect(ctx, px, py, pw, ph, 0);
-    ctx.clip();
-
-    // Header band
-    const headH = 18;
-    ctx.fillStyle = hexA(gCol, P.isDark ? 0.28 : 0.14);
-    ctx.fillRect(px, py, pw, headH);
-    ctx.fillStyle = gCol;
-    ctx.fillRect(px, py, pw, 2.5);
-
-    const ftTag = (f.cat === "test" ? "TEST" : f.ft || "FILE").toUpperCase().slice(0, 6);
-    ctx.fillStyle = P.text;
-    ctx.font = `800 7px ${P.fontMono}`;
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.fillText(ftTag, px + 5, py + 10.5);
-
-    // Status pill top-right (SORRY / CYC / sym count)
-    ctx.textAlign = "right";
-    if (f.st === "sorry") {
-      ctx.fillStyle = "#dc2626";
-      ctx.fillText("★ SORRY", px + pw - 5, py + 10.5);
-    } else if (f.cyc) {
-      ctx.fillStyle = "#dc2626";
-      ctx.fillText("↻ CYCLE", px + pw - 5, py + 10.5);
-    } else {
-      ctx.fillStyle = P.textMuted;
-      ctx.font = `600 6.5px ${P.fontMono}`;
-      ctx.fillText(`${f.sc} sym`, px + pw - 5, py + 10.5);
-    }
-
-    const footerH = 14;
-    const trackY0 = py + headH + 2;
-    const trackY1 = py + ph - footerH - 2;
-    const trackH = Math.max(20, trackY1 - trackY0);
-
-    // Left line-number & coupling-heat gutter
-    const gutterW = 13;
-    ctx.fillStyle = gutterBg;
-    ctx.fillRect(px, py + headH, gutterW, trackH + 4);
-    ctx.fillStyle = heatColor((f.in || 0) + (f.out || 0), P);
-    ctx.fillRect(px, py + headH, 2.5, trackH + 4);
-    ctx.strokeStyle = P.border;
-    ctx.lineWidth = 0.6;
-    ctx.beginPath();
-    ctx.moveTo(px + gutterW, py + headH);
-    ctx.lineTo(px + gutterW, trackY1 + 2);
+    ctx.strokeStyle = P.borderStrong || "#94a3b8";
+    ctx.lineWidth = 1;
     ctx.stroke();
-
-    // Line-1 & Line-End markers in gutter
-    ctx.fillStyle = P.textMuted;
-    ctx.font = `600 5.5px ${P.fontMono}`;
-    ctx.textAlign = "right";
-    ctx.textBaseline = "top";
-    ctx.fillText("1", px + gutterW - 1.5, trackY0 + 1);
-    ctx.textBaseline = "bottom";
-    ctx.fillText(fmtK(f.loc || 1), px + gutterW - 1.5, trackY1 - 1);
-
-    const hasSyms = isCode && f.syms && f.syms.length > 0;
-    const codeX = px + gutterW + 2.5;
-    const fullCodeW = pw - gutterW - 5.5;
-    const codeW = hasSyms ? Math.min(54, Math.max(36, Math.round(pw * 0.42))) : fullCodeW;
-    const annoX = codeX + codeW + 3.5;
-    const annoW = px + pw - annoX - 2.5;
-    let totalCodeLines = Math.max(1, f.loc || 1);
-
-    if (rawText) {
-      // REAL monotonic line-1 -> line-N syntax-colored micro-code / data text (ZERO blanks, ZERO synthetic sine waves!)
-      const rawLines = rawText.replace(/\r\n/g, "\n").split("\n");
-      totalCodeLines = Math.max(1, rawLines.length);
-      const pitch = Math.max(lod.minLinePitchPx, trackH / Math.max(1, Math.min(totalCodeLines, Math.floor(trackH / lod.minLinePitchPx))));
-      const nBands = Math.max(1, Math.min(totalCodeLines, Math.floor(trackH / pitch)));
-      const bandH = trackH / nBands;
-      const codePx = Math.max(2.0, Math.min(4.2, bandH * 0.86));
-      const drawW = hasSyms ? fullCodeW : fullCodeW;
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(codeX, trackY0, drawW, trackH);
-      ctx.clip();
-      ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-      if (codePx >= lod.minCodeTextPx) {
-        ctx.font = `500 ${codePx.toFixed(1)}px ${P.fontMono}`;
-      }
-
-      for (let b = 0; b < nBands; b++) {
-        const l0 = Math.floor((b / nBands) * totalCodeLines);
-        const l1 = Math.max(l0 + 1, Math.floor(((b + 1) / nBands) * totalCodeLines));
-        // Pick the highest-signal non-blank line in [l0 .. l1) (declaration > normal > comment)
-        let best = "";
-        let bestPri = -1;
-        for (let li = l0; li < l1; li++) {
-          const ln = rawLines[li];
-          const tr = ln.trim();
-          if (!tr) continue;
-          const p = /^(pub\s+)?(struct|enum|trait|fn|impl|def|class|theorem|lemma|structure|export|\[)/.test(tr) ? 3 : tr.startsWith("//") || tr.startsWith("#") ? 1 : 2;
-          if (p > bestPri) { best = ln; bestPri = p; if (p === 3) break; }
-        }
-        if (!best) continue;
-        const y = trackY0 + b * bandH + bandH / 2;
-        const trimmed = best.trimStart();
-        const leadSpaces = best.length - trimmed.length;
-        const ind = Math.min(20, leadSpaces * 1.35);
-        const tint = codeLineTint(best, f.ft, P) || P.textMeta;
-        ctx.fillStyle = tint;
-        if (codePx >= lod.minCodeTextPx) {
-          ctx.globalAlpha = bestPri === 3 ? 0.94 : bestPri === 1 ? 0.56 : 0.78;
-          ctx.fillText(clipMicro(trimmed, drawW - ind - 2, codePx, true), codeX + ind, y);
-        } else {
-          ctx.globalAlpha = bestPri === 3 ? 0.75 : 0.34;
-          const lw = Math.min(drawW - ind - 2, Math.max(5, trimmed.length * 1.4));
-          ctx.fillRect(codeX + ind, y - bandH * 0.3, lw, Math.max(1.1, bandH * 0.55));
-        }
-      }
-      ctx.globalAlpha = 1;
-      ctx.restore();
-    } else {
-      // Fallback subtle indented syntax rhythm lines when rawText not yet warmed
-      const nBg = Math.max(12, Math.floor(trackH / 3.4));
-      ctx.fillStyle = P.isDark ? "rgba(148,163,184,0.12)" : "rgba(15,23,42,0.085)";
-      for (let li = 0; li < nBg; li++) {
-        const ly = trackY0 + (li / nBg) * trackH;
-        const wave = Math.sin(li * 0.55 + f.i * 0.7);
-        const ind = wave > 0.25 ? 6 : wave > -0.35 ? 3 : 0;
-        const lw = Math.max(6, (codeW - ind) * (0.35 + hash01(f.i * 71 + li * 13) * 0.62));
-        ctx.fillRect(codeX + ind, ly, lw, 1.3);
-      }
-    }
-
-    if (hasSyms) {
-      const maxL = Math.max(totalCodeLines, f.syms[f.syms.length - 1][2] || 1, 1);
-
-      // Draw declaration structural markers (thin left spine ticks when rawText is showing so real code stays legible!)
-      for (let si = 0; si < f.syms.length; si++) {
-        const [code, l0, l1] = f.syms[si];
-        const sy = trackY0 + ((l0 - 1) / maxL) * trackH;
-        const sh = Math.max(2.0, ((Math.max(1, l1 - l0 + 1)) / maxL) * trackH);
-        const isPrimary = code === 0 || (ds.isDag && (code === 3 || code === 4 || code === 5));
-        ctx.fillStyle = ds.kindColors?.[code] || gCol;
-        if (rawText) {
-          ctx.globalAlpha = code === 4 && ds.isDag ? 0.95 : isPrimary ? 0.78 : 0.42;
-          ctx.fillRect(codeX - 2, sy, isPrimary ? 2.6 : 1.5, Math.min(sh, trackY1 - sy));
-        } else {
-          const ind = isPrimary ? 0 : code === 1 ? 2.5 : 5;
-          ctx.globalAlpha = code === 4 && ds.isDag ? 1 : isPrimary ? 0.92 : 0.76;
-          ctx.fillRect(codeX + ind, sy, Math.max(4, codeW - ind), Math.min(sh, trackY1 - sy));
-        }
-      }
-      ctx.globalAlpha = 1;
-
-      // Pick top 6 landmark structs / functions / theorems / sorrys for right margin!
-      const scored = f.syms.map((s, idx) => {
-        const [code, l0, l1, name] = s;
-        let pri = Math.max(1, l1 - l0 + 1) * 0.15;
-        if (ds.isDag) {
-          if (code === 4) pri += 500; // sorry!
-          else if (code === 5) pri += 240; // axiom
-          else if (code === 3) pri += 160; // theorem
-          else if (code === 0) pri += 110; // struct/def
-        } else {
-          if (code === 0) pri += 160; // struct/trait/enum
-          else if (code === 1) pri += 70; // impl
-          else if (code === 4) pri += 90; // test
-          else pri += 45; // fn
-        }
-        return { code, l0, l1, name, pri, idx, rawY: trackY0 + ((l0 - 1) / maxL) * trackH };
-      });
-      scored.sort((a, b) => b.pri - a.pri);
-
-      const maxLandmarks = Math.min(10, Math.max(4, Math.floor(trackH / 20)));
-      const picked = [];
-      for (const cand of scored) {
-        if (picked.length >= maxLandmarks) break;
-        if (!cand.name) continue;
-        // Encourage vertical spread unless it's a sorry
-        if (
-          !(ds.isDag && cand.code === 4) &&
-          picked.some((p) => Math.abs(p.rawY - cand.rawY) < trackH / (maxLandmarks * 2.1))
-        ) {
-          continue;
-        }
-        picked.push(cand);
-      }
-      if (picked.length < Math.min(3, scored.length)) {
-        for (const cand of scored) {
-          if (picked.length >= Math.min(4, scored.length)) break;
-          if (!picked.includes(cand) && cand.name) picked.push(cand);
-        }
-      }
-      picked.sort((a, b) => a.rawY - b.rawY);
-
-      // Clean iterative anti-overlap spacing for right-margin labels
-      const minGap = 11.5;
-      const ly = picked.map((p) => Math.max(trackY0 + 5, Math.min(trackY1 - 5, p.rawY)));
-      for (let pass = 0; pass < 6; pass++) {
-        for (let i = 1; i < ly.length; i++) {
-          if (ly[i] - ly[i - 1] < minGap) {
-            const mid = (ly[i] + ly[i - 1]) / 2;
-            ly[i - 1] = mid - minGap / 2;
-            ly[i] = mid + minGap / 2;
-          }
-        }
-        for (let i = 0; i < ly.length; i++) {
-          ly[i] = Math.max(trackY0 + 5, Math.min(trackY1 - 5, ly[i]));
-        }
-      }
-
-      // Draw crisp elbow leader lines + right-margin landmark names (with clean backdrop over real micro-code!)
-      for (let i = 0; i < picked.length; i++) {
-        const p = picked[i];
-        const col = ds.kindColors?.[p.code] || gCol;
-        const yLab = ly[i];
-
-        if (rawText) {
-          ctx.fillStyle = P.isDark ? "rgba(27,30,39,0.86)" : "rgba(255,255,255,0.88)";
-          ctx.fillRect(annoX - 1, yLab - 4.8, annoW + 1, 9.6);
-        } else {
-          ctx.strokeStyle = hexA(col, P.isDark ? 0.72 : 0.62);
-          ctx.lineWidth = 0.75;
-          ctx.beginPath();
-          ctx.moveTo(codeX + codeW + 0.5, p.rawY);
-          ctx.lineTo(annoX - 2, yLab);
-          ctx.lineTo(annoX, yLab);
-          ctx.stroke();
-        }
-
-        ctx.fillStyle = col;
-        ctx.beginPath();
-        ctx.arc(annoX + 1.5, yLab, 1.7, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = ds.isDag && p.code === 4 ? "#dc2626" : P.text;
-        ctx.font = `${ds.isDag && p.code === 4 ? "700" : "600"} 6.2px ${P.fontMono}`;
-        ctx.textAlign = "left";
-        ctx.textBaseline = "middle";
-        ctx.fillText(fitText(ctx, p.name, annoW - 4), annoX + 4.5, yLab);
-      }
-    } else if (f.bar && f.bar.some((b) => b >= 0)) {
-      // Fallback: real 20-bin vertical symbol-DNA barcode!
-      const bh = trackH / 20;
-      for (let bi = 0; bi < 20; bi++) {
-        const c = f.bar[bi];
-        if (c >= 0) {
-          ctx.fillStyle = ds.kindColors?.[c] || gCol;
-          ctx.globalAlpha = 0.82;
-          ctx.fillRect(codeX, trackY0 + bi * bh + 0.5, codeW * (c === 0 ? 0.95 : 0.74), Math.max(1.8, bh - 1.2));
-        }
-      }
-      ctx.globalAlpha = 1;
-    } else {
-      // Generic asset / config stripes
-      ctx.fillStyle = P.textMuted;
-      ctx.font = `600 6.5px ${P.fontMono}`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(`${fmtK(f.loc)} lines`, codeX + codeW / 2, trackY0 + trackH * 0.45);
-      ctx.fillText(`${fmtK(f.b || 0)} bytes`, codeX + codeW / 2, trackY0 + trackH * 0.58);
-    }
-
-    // Footer with stacked symbol-kind composition bar
-    const fy = py + ph - footerH;
-    ctx.fillStyle = gutterBg;
-    ctx.fillRect(px, fy, pw, footerH);
-
-    const kSum = (f.kc || []).reduce((a, b) => a + b, 0);
-    if (kSum > 0) {
-      let kx = px + 4;
-      const kw = pw - 8;
-      for (let k = 0; k < f.kc.length; k++) {
-        if (!f.kc[k]) continue;
-        const sw = (f.kc[k] / kSum) * kw;
-        ctx.fillStyle = ds.kindColors?.[k] || gCol;
-        ctx.fillRect(kx, fy + 2.5, Math.max(1, sw), 3.2);
-        kx += sw;
-      }
-    }
-    ctx.fillStyle = P.textMuted;
-    ctx.font = `600 6px ${P.fontMono}`;
-    ctx.textAlign = "left";
-    ctx.textBaseline = "bottom";
-    ctx.fillText(`↓${f.in} ↑${f.out}`, px + 4, py + ph - 1.5);
-    ctx.textAlign = "right";
-    ctx.fillText(`${f.cm || 1}c`, px + pw - 4, py + ph - 1.5);
-
-    ctx.restore();
-
-    rrect(ctx, px, py, pw, ph, 0);
-    ctx.strokeStyle = f.st === "sorry" ? "#dc2626" : P.borderStrong;
-    ctx.lineWidth = f.st === "sorry" ? 1.4 : 1;
-    ctx.stroke();
-    return { contentTop: trackY0, contentBottom: trackY1, totalLines: totalCodeLines };
+    return { contentTop: py + 18, contentBottom: py + ph - 15, totalLines: Math.max(1, f.loc || 1) };
   };
 
   // =========================================================================
@@ -1801,7 +917,8 @@
     }
 
     if (cardAtlas) {
-      const docKey = `${ds.name || "ds"}:${f.i}`;
+      const dsId = (ds && (ds.id || ds.name)) || "ds";
+      const docKey = `${dsId}:${f.i}:${f.p || f.n}`;
       const cacheKey = `${docKey}|${Math.round(cw)}x${Math.round(ch)}|m${mipStep}|${pal.isDark ? "d" : "l"}|${(state && state.colorMode) || "group"}|${cardLodPolicy ? cardLodPolicy.hash() : "def"}`;
       cardAtlas.drawCard(ctx, x, y, cw, ch, docKey, mipStep, cacheKey, plateDpr, renderCardBase, state && state.requestRepaint);
     } else {
@@ -1931,7 +1048,7 @@
     const cardLodPolicy =
       (state && state.lodPolicy) ||
       (VZ ? VZ.createLodPolicy(state && state.lodMode ? state.lodMode : "retina", plateDpr) : null);
-    if (cardAtlas) cardAtlas.beginFrame();
+    if (cardAtlas) cardAtlas.beginFrame(mipStep);
 
     // Signal score for picking representative & highest-signal cards inside each bay
     function signalScore(f) {
@@ -2863,9 +1980,9 @@
           title: `${zm.label} (Click to Zoom In)`,
           path: `System Boundary Z${zm.rank} · ${zFiles.length} files · ${fmtK(zLoc)} LOC`,
           html:
-            `${zm.desc || ""}<br/>` +
+            `${escHtml(zm.desc || "")}<br/>` +
             `<b>Cohesion: ${cohesion}%</b> (${intCnt} internal edges vs ${extCnt} cross-boundary edges)<br/>` +
-            `<i>Click enclosure to drill down into internal modules & boundary violation cables.</i>`,
+            `<i>Click enclosure to drill down into internal modules &amp; boundary violation cables.</i>`,
         },
       });
 
@@ -3050,7 +2167,7 @@
             tip: {
               title: `${gm.label} (Click to Zoom Zone)`,
               path: `Zone: ${zm.label} · ${mf.length} files · Cohesion ${mCoh}%`,
-              html: `${gm.desc || ""}<br/>Internal edges: <b>${gi}</b> · Cross-module edges: <b>${ge}</b>`,
+              html: `${escHtml(gm.desc || "")}<br/>Internal edges: <b>${gi}</b> · Cross-module edges: <b>${ge}</b>`,
             },
           });
         });
@@ -3072,14 +2189,14 @@
         const rec = violMap.get(vk) || { fz: u.z, tz: v.z, viol, count: 0, weight: 0, samples: [] };
         rec.count++;
         rec.weight += e.w;
-        if (rec.samples.length < 4) rec.samples.push(`${u.n} → ${v.n}`);
+        if (rec.samples.length < 4) rec.samples.push(`${escHtml(u.n)} → ${escHtml(v.n)}`);
         violMap.set(vk, rec);
       } else {
         const ck = `${u.z}|${v.z}`;
         const rec = cleanMap.get(ck) || { fz: u.z, tz: v.z, count: 0, weight: 0, samples: [] };
         rec.count++;
         rec.weight += e.w;
-        if (rec.samples.length < 4) rec.samples.push(`${u.n} → ${v.n}`);
+        if (rec.samples.length < 4) rec.samples.push(`${escHtml(u.n)} → ${escHtml(v.n)}`);
         cleanMap.set(ck, rec);
       }
     }

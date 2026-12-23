@@ -1222,9 +1222,10 @@ def build_lean_full_scale_dataset() -> dict:
         {"fam": fid, "count": cnt, "loc": lean_fam_locs[fid]}
         for fid, cnt in lean_fam_counts.most_common(12)
     ]
+    total_lean_decls = sum(fm["sc"] for fm in files_meta)
     return {
         "id": "lean_full",
-        "title": "Lean 4 Formalization Repo (210 files · 4,554 declarations · Blueprint Docs & Axiom Data)",
+        "title": f"Lean 4 Formalization Repo ({len(files_out):,} files · {total_lean_decls:,} declarations · Blueprint Docs & Axiom Data)",
         "isDag": True,
         "timeSpan": {"minTs": 1735689600, "maxTs": 1767139200},
         "kindLabels": ["Def / Struct / Class", "Instance", "Lemma", "Theorem", "Sorry (Open)", "Axiom"],

@@ -256,6 +256,7 @@ function createMockSurface(w, h) {
     textBaseline: "top",
     save() {},
     restore() {},
+    translate() {},
     setTransform() {},
     clearRect() {},
     beginPath() {},
@@ -417,4 +418,193 @@ test("L3 renderRetinaTile renders Markdown frontmatter, tables, mermaid diagrams
   assert.equal(res.surface.width, 280 * 2);
   assert.equal(res.surface.height, VizDoc.TILE_CSS_HEIGHT * 2);
   assert.ok(res.surface._ops.fillText > 20, `expected rich micro-text on tile 0, got ${res.surface._ops.fillText}`);
+});
+
+test("buildCoarseFallbackBlocks never emits blocks past totalLines on overlapping spans (A8)", () => {
+  const dlCode = VizDoc.buildDisplayList({
+    id: "overlap.rs",
+    name: "overlap.rs",
+    kind: "code",
+    ft: "rust",
+    loc: 10,
+    syms: [
+      [0, 1, 10, "WholeFile"],
+      [2, 10, 10, "TailA"],
+      [2, 10, 10, "TailB"],
+    ],
+  });
+  for (const b of dlCode.blocks) {
+    assert.ok(b.l0 >= 1 && b.l0 <= 10, `code l0 out of bounds: ${b.l0}`);
+    assert.ok(b.l1 >= b.l0 && b.l1 <= 10, `code l1 out of bounds: ${b.l1}`);
+  }
+
+  const dlDoc = VizDoc.buildDisplayList({
+    id: "overlap.md",
+    name: "overlap.md",
+    kind: "doc",
+    ft: "markdown",
+    loc: 8,
+    doc: [
+      [0, 1, 8, "Title"],
+      [1, 8, 8, "SubA"],
+      [2, 8, 8, "SubB"],
+    ],
+  });
+  for (const b of dlDoc.blocks) {
+    assert.ok(b.l0 >= 1 && b.l0 <= 8, `doc l0 out of bounds: ${b.l0}`);
+    assert.ok(b.l1 >= b.l0 && b.l1 <= 8, `doc l1 out of bounds: ${b.l1}`);
+  }
+});
+
+test("TileCache and renderFitStrip handle SurfaceBudget.put() rejection cleanly without phantom leaks (A5)", () => {
+  const tinyReg = VizDoc.createRegistry({
+    budgetLimits: { atlasBytes: 1024, tileBytes: 100, fitBytes: 100 },
+  });
+  const dl = tinyReg.getDisplayList(
+    { id: "tiny.md", name: "tiny.md", kind: "doc", ft: "markdown" },
+    "# Heading\n\nParagraph text.\n"
+  );
+  const lod = VizDoc.createLodPolicy("retina", 2);
+
+  // TileCache rejects oversized tile -> returns null and leaves activeKeys empty
+  const tc = VizDoc.createTileCache(tinyReg, { maxTiles: 4, surfaceFactory: createMockSurface });
+  const tileRes = tc.getTile(dl, 0, 260, VizDoc.quantizeZoomBucket(0.4), { isDark: false }, lod, { dpr: 2 });
+  assert.equal(tileRes, null);
+  assert.equal(tc.activeCount(), 0);
+  assert.equal(tinyReg.getTelemetry().budget.tileCount, 0);
+
+  // renderFitStrip blits cleanly and leaves _fitGeoms empty when budget rejects caching
+  const target = createMockSurface(148, 240);
+  const createdSurfaces = [];
+  const geom = VizDoc.renderFitStrip(target, dl, { isDark: false }, lod, {
+    width: 148,
+    height: 240,
+    dpr: 2,
+    registry: tinyReg,
+    surfaceFactory: (w, h) => {
+      const s = createMockSurface(w, h);
+      createdSurfaces.push(s);
+      return s;
+    },
+  });
+  assert.equal(geom.cacheHit, false);
+  assert.equal(tinyReg._fitGeoms.size, 0);
+  assert.equal(tinyReg.getTelemetry().budget.fitCount, 0);
+  assert.equal(createdSurfaces.length, 1);
+  assert.equal(createdSurfaces[0].width, 0);
+  assert.equal(createdSurfaces[0].height, 0);
+});
+
+test("CardAtlas isolates identical file indices across distinct ds.id datasets (A2) and prunes stale mips (A8)", () => {
+  const savedGlobal = { VizDoc: globalThis.VizDoc, AtlasViews: globalThis.AtlasViews };
+  try {
+    globalThis.VizDoc = VizDoc;
+    delete globalThis.AtlasViews;
+    const viewsA = require(path.join(__dirname, "atlas_views_a.js"));
+    const viewsC = require(path.join(__dirname, "atlas_views_c.js"));
+    void viewsA;
+    void viewsC;
+
+    const A = globalThis.AtlasViews;
+    // Patch a fresh mock-backed registry onto A._vizRegistry via _drawVizDocCard's shared registry
+    const makeDs = (id, fname) => ({
+      id,
+      isDag: id === "lean_full",
+      groups: { g0: { label: "G0", color: "#2563eb", tier: 0 } },
+      zones: { z0: { label: "Z0", color: "#2563eb", rank: 0 } },
+      ftPalette: { rust: { label: "Rust", light: "#c25d27", dark: "#f39d69" }, lean: { label: "Lean", light: "#467ced", dark: "#7da8ff" } },
+      kindLabels: ["Type", "Fn"],
+      kindColors: ["#2563eb", "#0d9488"],
+      files: [{ i: 0, n: fname, p: `src/${fname}`, g: "g0", z: "z0", cat: "code", ft: id === "lean_full" ? "lean" : "rust", fam: id === "lean_full" ? "lean" : "rust", loc: 120, sc: 4, in: 1, out: 1, wsi: 0, wsl: 0, l: 0, sh: "leaf", kc: [2, 2], bar: [] }],
+      edges: [],
+    });
+
+    const dsA = makeDs("fdu_full", "scan.rs");
+    const dsB = makeDs("lean_full", "Prelude.lean");
+    const dst = createMockSurface(400, 400);
+    const dstCtx = dst.getContext("2d");
+
+    // Verify drawLongThumbnail produces distinct DisplayLists for identical f.i across ds.id
+    const reg = A._vizRegistry;
+    reg.clear();
+    const fitA = A.drawLongThumbnail(createMockSurface(148, 220), dsA.files[0], dsA, { isDark: false }, { width: 148, height: 220, surfaceFactory: createMockSurface });
+    const fitB = A.drawLongThumbnail(createMockSurface(148, 220), dsB.files[0], dsB, { isDark: false }, { width: 148, height: 220, surfaceFactory: createMockSurface });
+    assert.ok(fitA && fitB);
+    assert.equal(reg.telemetry.displayListMisses, 2, "distinct ds.id with same f.i must compile distinct DisplayLists");
+    assert.equal(reg.telemetry.displayListHits, 0);
+
+    // Verify CardAtlas docKey isolation and stale mip pruning
+    const regIso = VizDoc.createRegistry({
+      atlasOpts: { pageSize: 256, frameBudgetMs: 100, surfaceFactory: createMockSurface },
+    });
+    const atlas = regIso.getAtlas();
+    const keyA = `${dsA.id}:${dsA.files[0].i}:${dsA.files[0].p}`;
+    const keyB = `${dsB.id}:${dsB.files[0].i}:${dsB.files[0].p}`;
+    assert.notEqual(keyA, keyB);
+
+    atlas.beginFrame(1.0);
+    atlas.drawCard(dstCtx, 0, 0, 60, 80, keyA, 1.0, `${keyA}|60x80|m1`, 2, (c) => c.fillRect(0, 0, 60, 80));
+    atlas.drawCard(dstCtx, 70, 0, 60, 80, keyB, 1.0, `${keyB}|60x80|m1`, 2, (c) => c.fillRect(0, 0, 60, 80));
+    assert.equal(regIso.telemetry.atlasMisses, 2, "distinct datasets with same file index must not collide in CardAtlas");
+    assert.equal(regIso.telemetry.atlasHits, 0);
+
+    // Verify stale mip jobs are pruned on beginFrame(nextMipStep)
+    const tightReg = VizDoc.createRegistry({
+      atlasOpts: { pageSize: 256, frameBudgetMs: 0, surfaceFactory: createMockSurface },
+    });
+    const tightAtlas = tightReg.getAtlas();
+    tightAtlas.beginFrame(1.0);
+    for (let i = 0; i < 12; i++) {
+      tightAtlas.drawCard(dstCtx, 0, 0, 60, 80, `d:${i}`, 1.0, `d:${i}|m1`, 2, (c) => c.fillRect(0, 0, 60, 80));
+    }
+    assert.ok(tightAtlas.stats().pending > 0);
+    tightAtlas.beginFrame(2.25);
+    assert.equal(tightAtlas.stats().pending, 0, "stale mipStep pending jobs should be pruned on zoom change");
+  } finally {
+    globalThis.VizDoc = savedGlobal.VizDoc;
+    if (savedGlobal.AtlasViews === undefined) delete globalThis.AtlasViews;
+    else globalThis.AtlasViews = savedGlobal.AtlasViews;
+  }
+});
+
+test("Tooltip builders escape HTML metacharacters in repository filenames and labels (A1)", () => {
+  const savedGlobal = { VizDoc: globalThis.VizDoc, AtlasViews: globalThis.AtlasViews };
+  try {
+    globalThis.VizDoc = VizDoc;
+    delete globalThis.AtlasViews;
+    // Clear module cache so views bind fresh onto AtlasViews
+    for (const fn of ["atlas_views_a.js", "atlas_views_c.js", "atlas_views_d.js"]) {
+      delete require.cache[require.resolve(path.join(__dirname, fn))];
+    }
+    require(path.join(__dirname, "atlas_views_a.js"));
+    require(path.join(__dirname, "atlas_views_c.js"));
+    require(path.join(__dirname, "atlas_views_d.js"));
+
+    const A = globalThis.AtlasViews;
+    assert.equal(typeof A._util.escHtml, "function");
+    const payload = '<img src=x onerror=alert(1)>.rs';
+    const escaped = A._util.escHtml(payload);
+    assert.ok(!escaped.includes("<img"), `expected escaped tag, got ${escaped}`);
+    assert.ok(escaped.includes("&lt;img"));
+
+    const ds = {
+      id: "xss_test",
+      isDag: false,
+      groups: { g0: { label: '<b>Grp</b>', color: "#2563eb", tier: 0, desc: "<script>x</script>" } },
+      zones: { z0: { label: '<i>Zone</i>', color: "#2563eb", rank: 0, desc: "<svg onload=1>" } },
+      ftPalette: { rust: { label: '<img src=1>', light: "#c25d27", dark: "#f39d69" } },
+      kindLabels: ['<b>Fn</b>'],
+      kindColors: ["#2563eb"],
+      files: [{ i: 0, n: payload, p: `src/${payload}`, g: "g0", z: "z0", cat: "code", ft: "rust", fam: "rust", loc: 50, sc: 2, in: 1, out: 0, wsi: 0, wsl: 0, l: 0, sh: "<bad>", kc: [2], bar: [] }],
+      edges: [],
+    };
+    const tip = A._util.fileTip(ds.files[0], ds);
+    assert.ok(!tip.html.includes("<img src=1>"), `unescaped famLabel in fileTip: ${tip.html}`);
+    assert.ok(!tip.html.includes("<bad>"), `unescaped f.sh in fileTip: ${tip.html}`);
+    assert.ok(!tip.html.includes("<b>Fn</b>"), `unescaped kindLabel in fileTip: ${tip.html}`);
+  } finally {
+    globalThis.VizDoc = savedGlobal.VizDoc;
+    if (savedGlobal.AtlasViews === undefined) delete globalThis.AtlasViews;
+    else globalThis.AtlasViews = savedGlobal.AtlasViews;
+  }
 });

@@ -10,6 +10,7 @@ import gzip
 import importlib.util
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -334,7 +335,7 @@ def build_atlas(
     content_mode: str = "full",
 ) -> Path:
     """Build the self-contained 13-plate HTML atlas atomically."""
-    scripts_dir = str(repo_root / "scripts")
+    scripts_dir = str(REPO_ROOT / "scripts")
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
     from atomic_write import write_text_atomic  # noqa: PLC0415
@@ -363,26 +364,33 @@ def build_atlas(
     sc = datasets["fdu_crates"]["stats"]
     sl = datasets["lean_full"]["stats"]
 
-    replacements = (
-        ("__CSS__", css),
-        ("__DATA_JSON__", data_json),
-        ("__CONTENT_GZ__", content_gz_b64),
-        ("__JS__", js),
-        ("__FDU_FULL_BADGE__", f"{sf['files']:,}f · {sf['symbols']:,} syms"),
-        ("__FDU_CRATES_BADGE__", f"{sc['files']:,}f · {sc['symbols']:,} syms"),
-        ("__LEAN_BADGE__", f"{sl['files']:,}f · {sl['symbols']:,} decls"),
-        ("__FDU_FULL_FILES__", f"{sf['files']:,}"),
-        ("__FDU_FULL_SYMS__", f"{sf['symbols']:,}"),
-        ("__LEAN_FILES__", f"{sl['files']:,}"),
-        ("__LEAN_DECLS__", f"{sl['symbols']:,}"),
-    )
+    if "</style" in css.lower():
+        raise ValueError("Embedded CSS contains a closing </style tag sequence")
+    if "</script" in js.lower():
+        raise ValueError("Embedded JS contains a closing </script tag sequence")
 
-    html = HTML_TEMPLATE
-    for tok, val in replacements:
-        parts = html.split(tok)
-        if len(parts) != 2:
+    repl_map = {
+        "__CSS__": css,
+        "__DATA_JSON__": data_json,
+        "__CONTENT_GZ__": content_gz_b64,
+        "__JS__": js,
+        "__FDU_FULL_BADGE__": f"{sf['files']:,}f · {sf['symbols']:,} syms",
+        "__FDU_CRATES_BADGE__": f"{sc['files']:,}f · {sc['symbols']:,} syms",
+        "__LEAN_BADGE__": f"{sl['files']:,}f · {sl['symbols']:,} decls",
+        "__FDU_FULL_FILES__": f"{sf['files']:,}",
+        "__FDU_FULL_SYMS__": f"{sf['symbols']:,}",
+        "__LEAN_FILES__": f"{sl['files']:,}",
+        "__LEAN_DECLS__": f"{sl['symbols']:,}",
+    }
+
+    for tok in repl_map:
+        if HTML_TEMPLATE.count(tok) != 1:
             raise ValueError(f"Expected template placeholder {tok} exactly once")
-        html = parts[0] + val + parts[1]
+
+    # Single-pass substitution prevents repo content (e.g. a symbol named __JS__)
+    # from being re-scanned by subsequent placeholder replacements.
+    token_re = re.compile("|".join(re.escape(tok) for tok in repl_map))
+    html = token_re.sub(lambda m: repl_map[m.group(0)], HTML_TEMPLATE)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(out_path, html, encoding="utf-8")

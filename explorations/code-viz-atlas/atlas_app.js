@@ -308,7 +308,8 @@
           const entry = ds.ftPalette?.[t.fam];
           const col = entry ? entry[modeKey] : "#6d767e";
           const pct = Math.max(0.4, (t.count / total) * 100);
-          return `<div class="dist-seg" style="width:${pct.toFixed(2)}%;background:${col}" title="${entry?.label || t.fam}: ${t.count.toLocaleString()} files (${Math.round((t.count / total) * 100)}%)"></div>`;
+          const lbl = escHtml(entry?.label || t.fam);
+          return `<div class="dist-seg" style="width:${pct.toFixed(2)}%;background:${escHtml(col)}" title="${lbl}: ${t.count.toLocaleString()} files (${Math.round((t.count / total) * 100)}%)"></div>`;
         })
         .join("");
 
@@ -320,8 +321,8 @@
           const entry = ds.ftPalette?.[t.fam];
           const col = entry ? entry[modeKey] : "#6d767e";
           const pct = Math.round((t.count / total) * 100);
-          const pctStr = pct === 0 && t.count > 0 ? "<1%" : `${pct}%`;
-          return `<span class="dist-item"><span class="dot" style="background:${col}"></span><span>${entry?.label || t.fam}</span><span class="dist-pct">${t.count.toLocaleString()} (${pctStr})</span></span>`;
+          const pctStr = pct === 0 && t.count > 0 ? "&lt;1%" : `${pct}%`;
+          return `<span class="dist-item"><span class="dot" style="background:${escHtml(col)}"></span><span>${escHtml(entry?.label || t.fam)}</span><span class="dist-pct">${t.count.toLocaleString()} (${pctStr})</span></span>`;
         })
         .join("");
       const remHtml =
@@ -347,11 +348,8 @@
           const bytes = new Uint8Array(bin.length);
           for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
           if (typeof DecompressionStream === "function") {
-            const dsStream = new DecompressionStream("gzip");
-            const writer = dsStream.writable.getWriter();
-            writer.write(bytes);
-            writer.close();
-            const txt = await new Response(dsStream.readable).text();
+            const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+            const txt = await new Response(stream).text();
             contentArchiveCache = JSON.parse(txt);
             return contentArchiveCache;
           }
@@ -421,49 +419,61 @@
     let ribbonZoom = 0.34;
 
     function escHtml(s) {
-      return String(s || "")
+      return String(s == null ? "" : s)
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
     }
 
     function highlightCodeLine(line, ft) {
       const s = String(line || "");
       const trim = s.trimStart();
+      const lang = String(ft || "").toLowerCase();
+      const hasDashComment = lang === "lean" || lang === "lean4" || lang === "sql" || lang === "haskell";
       if (
         trim.startsWith("//") ||
-        trim.startsWith("--") ||
-        (trim.startsWith("#") && (ft === "python" || ft === "shell" || ft === "toml" || ft === "yaml" || ft === "make"))
+        (hasDashComment && trim.startsWith("--")) ||
+        (trim.startsWith("#") && (lang === "python" || lang === "shell" || lang === "toml" || lang === "yaml" || lang === "make"))
       ) {
         return `<span class="tok-comment">${escHtml(s)}</span>`;
       }
-      if (ft === "json" || ft === "jsonl" || ft === "yaml" || ft === "toml") {
-        if (ft === "toml" && /^\s*\[+[^\]]+\]+/.test(s)) {
+      if (lang === "json" || lang === "jsonl" || lang === "yaml" || lang === "toml") {
+        if (lang === "toml" && /^\s*\[+[^\]]+\]+/.test(s)) {
           return `<span class="tok-title">${escHtml(s)}</span>`;
         }
-        return escHtml(s)
-          .replace(/^(\s*)("[^"]+"|[A-Za-z0-9_.-]+)(\s*[:=])/g, '$1<span class="tok-key">$2</span>$3')
-          .replace(/(&quot;[^&]*&quot;)/g, '<span class="tok-string">$1</span>')
-          .replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-number">$1</span>')
-          .replace(/\b(true|false|null)\b/g, '<span class="tok-keyword">$1</span>');
+        const tokens = [];
+        let out = escHtml(s);
+        out = out.replace(/^(\s*)(&quot;(?:\\.|(?!&quot;).)+&quot;|[A-Za-z0-9_.-]+)(\s*[:=])/, (_, ws, key, sep) => {
+          tokens.push(`<span class="tok-key">${key}</span>`);
+          return `${ws}\x00T${tokens.length - 1}\x00${sep}`;
+        });
+        out = out.replace(/(&quot;(?:\\.|(?!&quot;).)*?&quot;)/g, (m) => {
+          tokens.push(`<span class="tok-string">${m}</span>`);
+          return `\x00T${tokens.length - 1}\x00`;
+        });
+        out = out.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-number">$1</span>');
+        out = out.replace(/\b(true|false|null)\b/g, '<span class="tok-keyword">$1</span>');
+        return out.replace(/\x00T(\d+)\x00/g, (_, idx) => tokens[Number(idx)] || "");
       }
       const tokens = [];
       let out = escHtml(s);
-      out = out.replace(/(&quot;(?:\\.|[^&])*?&quot;)/g, (m) => {
+      out = out.replace(/(&quot;(?:\\.|(?!&quot;).)*?&quot;)/g, (m) => {
         tokens.push(`<span class="tok-string">${m}</span>`);
         return `\x00T${tokens.length - 1}\x00`;
       });
-      out = out.replace(/(\/\/.*|--.*)$/, (m) => {
+      const commentRe = hasDashComment ? /(\/\/.*|--.*)$/ : /(\/\/.*)$/;
+      out = out.replace(commentRe, (m) => {
         tokens.push(`<span class="tok-comment">${m}</span>`);
         return `\x00T${tokens.length - 1}\x00`;
       });
       out = out.replace(
-        /\b(pub|fn|struct|enum|trait|impl|mod|use|let|mut|const|type|where|match|if|else|for|while|return|async|await|def|class|import|from|export|function|interface|theorem|lemma|structure|inductive|namespace|open|variable|by|have|calc|exact|apply|simp|sorry)\b/g,
+        /\b(pub|fn|struct|enum|trait|impl|mod|use|let|mut|const|type|where|match|if|else|for|while|return|async|await|def|class|import|from|export|function|interface|theorem|lemma|structure|inductive|instance|abbrev|axiom|macro|syntax|elab|namespace|open|variable|by|have|calc|exact|apply|simp|sorry)\b/g,
         '<span class="tok-keyword">$1</span>'
       );
       out = out.replace(
-        /(<span class="tok-keyword">(?:fn|struct|enum|trait|def|class|function|interface|theorem|lemma|structure|inductive)<\/span>\s+)([A-Za-z_][A-Za-z0-9_]*)/g,
+        /(<span class="tok-keyword">(?:fn|struct|enum|trait|def|class|function|interface|theorem|lemma|structure|inductive|instance|abbrev|axiom)<\/span>\s+)([A-Za-z_][A-Za-z0-9_']*)/g,
         '$1<span class="tok-title">$2</span>'
       );
       out = out.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-number">$1</span>');
@@ -773,7 +783,7 @@
           hasMore: () => false,
           scrollToLine: (ln) => {
             const lh = Math.max(12, codeEl.scrollHeight / Math.max(1, lines.length));
-            const top = (codeEl.offsetTop || 0) + Math.max(0, ln - 1) * lh;
+            const top = relTopInReader(codeEl) + Math.max(0, ln - 1) * lh;
             readerMain.scrollTop = Math.max(0, top - readerMain.clientHeight * 0.25);
           },
         };
@@ -826,10 +836,15 @@
           appendUntil(Math.min(lines.length, Math.max(renderedCount, ln + 80)));
           const rowEl = document.getElementById(`L${ln}`);
           if (rowEl) {
-            readerMain.scrollTop = Math.max(0, rowEl.offsetTop - readerMain.clientHeight * 0.25);
+            readerMain.scrollTop = Math.max(0, relTopInReader(rowEl) - readerMain.clientHeight * 0.25);
           }
         },
       };
+    }
+
+    function relTopInReader(el) {
+      if (!el || !readerMain) return 0;
+      return el.getBoundingClientRect().top - readerMain.getBoundingClientRect().top + readerMain.scrollTop;
     }
 
     // ── Line-Accurate Bidirectional LineWindow Sync (L2 FitStrip & L3 TileRibbon <-> L4 DomReader) ─
@@ -843,7 +858,7 @@
       if (activeCodePager && activeCodePager.mode === "plain" && activeCodePager.codeEl) {
         const codeEl = activeCodePager.codeEl;
         const avgRowH = Math.max(12, codeEl.scrollHeight / Math.max(1, total));
-        const topOff = codeEl.offsetTop || 0;
+        const topOff = relTopInReader(codeEl);
         const topLn = Math.max(1, Math.min(total, 1 + Math.max(0, scrollTop - topOff) / avgRowH));
         const botLn = Math.max(topLn + 1, Math.min(total, 1 + Math.max(0, scrollBot - topOff) / avgRowH));
         return { topLn, botLn, total };
@@ -855,7 +870,7 @@
         const nRendered = tbody ? tbody.children.length : 0;
         if (tbody && nRendered > 0) {
           const avgRowH = Math.max(12, tbody.offsetHeight / nRendered);
-          const tableTop = tbody.offsetTop || 0;
+          const tableTop = relTopInReader(tbody);
           const topLn = Math.max(1, Math.min(total, 1 + Math.max(0, scrollTop - tableTop) / avgRowH));
           const botLn = Math.max(topLn + 1, Math.min(total, 1 + Math.max(0, scrollBot - tableTop) / avgRowH));
           return { topLn, botLn, total };
@@ -927,7 +942,7 @@
         }
         const sSpan = Math.max(1, sec.l1 - sec.l0);
         const intra = Math.max(0, Math.min(1, (ln - sec.l0) / sSpan));
-        readerMain.scrollTop = Math.max(0, sec.el.offsetTop + intra * sec.el.offsetHeight - readerMain.clientHeight * 0.18);
+        readerMain.scrollTop = Math.max(0, relTopInReader(sec.el) + intra * sec.el.offsetHeight - readerMain.clientHeight * 0.18);
       } else if (readerDocBlocks.length > 0) {
         let best = readerDocBlocks[0];
         for (let i = 0; i < readerDocBlocks.length; i++) {
@@ -936,7 +951,7 @@
         }
         const bSpan = Math.max(1, best.l1 - best.l0);
         const intra = Math.max(0, Math.min(1, (ln - best.l0) / bSpan));
-        readerMain.scrollTop = Math.max(0, best.el.offsetTop + intra * best.el.offsetHeight - readerMain.clientHeight * 0.18);
+        readerMain.scrollTop = Math.max(0, relTopInReader(best.el) + intra * best.el.offsetHeight - readerMain.clientHeight * 0.18);
       } else {
         const frac = (ln - 1) / Math.max(1, total - 1);
         const maxScroll = Math.max(0, readerMain.scrollHeight - readerMain.clientHeight);
@@ -981,9 +996,10 @@
       const reg = global.AtlasViews && global.AtlasViews._vizRegistry;
       if (!VZ || !reg || !f) return null;
       const kind = f.cat === "doc" || (f.doc && f.doc.length > 0) ? "doc" : f.cat === "data" || f.dat ? "data" : "code";
+      const dsId = (ds && (ds.id || ds.name)) || "ds";
       return reg.getDisplayList(
         {
-          id: `${ds && ds.name ? ds.name : "ds"}:${f.i}:${f.p || f.n}`,
+          id: `${dsId}:${f.i}:${f.p || f.n}`,
           name: f.n,
           path: f.p,
           kind,
@@ -1754,15 +1770,23 @@
       const nextCtx = nextBuf.getContext("2d");
       let lastCtrl = null;
       let animRaf = null;
+      let repaintRaf = null;
       let repaintQueued = false;
+      let destroyed = false;
       let hasPainted = false;
-      st.requestRepaint = () => {
-        if (repaintQueued) return;
+      const repaintFn = () => {
+        if (destroyed || repaintQueued) return;
         repaintQueued = true;
-        requestAnimationFrame(() => {
+        repaintRaf = requestAnimationFrame(() => {
+          repaintRaf = null;
           repaintQueued = false;
-          draw({ animate: false });
+          if (!destroyed) draw({ animate: false });
         });
+      };
+      if (!st._repaintFns) st._repaintFns = new Set();
+      st._repaintFns.add(repaintFn);
+      st.requestRepaint = () => {
+        for (const fn of st._repaintFns) fn();
       };
       let viewZoom = 1;
       let panX = 0;
@@ -1973,13 +1997,14 @@
         }
       });
 
-      window.addEventListener("mouseup", () => {
+      const onWindowMouseUp = () => {
         draggingScrub = false;
         if (panning) {
           panning = false;
           canvas.style.cursor = viewZoom > 1.01 ? "grab" : "default";
         }
-      });
+      };
+      window.addEventListener("mouseup", onWindowMouseUp);
 
       canvas.addEventListener("mousemove", (ev) => {
         const rect = canvas.getBoundingClientRect();
@@ -2092,6 +2117,23 @@
         zoomIn: () => zoomTo(viewZoom * 1.5),
         zoomOut: () => zoomTo(viewZoom / 1.5),
         resetZoom,
+        destroy: () => {
+          if (destroyed) return;
+          destroyed = true;
+          cancelAnim();
+          if (repaintRaf != null) {
+            cancelAnimationFrame(repaintRaf);
+            repaintRaf = null;
+          }
+          window.removeEventListener("mouseup", onWindowMouseUp);
+          if (st._repaintFns) st._repaintFns.delete(repaintFn);
+          prevBuf.width = 0;
+          prevBuf.height = 0;
+          nextBuf.width = 0;
+          nextBuf.height = 0;
+          canvas.width = 0;
+          canvas.height = 0;
+        },
       };
     }
 
@@ -2225,6 +2267,11 @@
 
     function closeModal() {
       modalBg.classList.remove("is-open");
+      if (modalCtrl && typeof modalCtrl.destroy === "function") {
+        modalCtrl.destroy();
+      }
+      modalStage.innerHTML = "";
+      modalTools.innerHTML = "";
       modalCtrl = null;
       modalPlate = null;
       hideHoverNow();

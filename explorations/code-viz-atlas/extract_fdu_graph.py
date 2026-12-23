@@ -19,6 +19,7 @@ import ast
 import hashlib
 import json
 import os
+import posixpath
 import re
 import sys
 from collections import Counter, defaultdict
@@ -105,7 +106,7 @@ CARGO_DEP_RE = re.compile(r'^\s*([a-zA-Z0-9_-]+)\s*=\s*\{[^}]*path\s*=\s*"([^"]+
 
 def classify_file(rel_path: str) -> tuple[str, str]:
     lower = rel_path.lower()
-    if lower.endswith("makefile") or os.path.basename(lower) == "makefile":
+    if lower.endswith("makefile") or posixpath.basename(lower) == "makefile":
         return ("make", "config")
     for suffix, pair in EXT_CLASSIFICATION.items():
         if lower.endswith(suffix):
@@ -549,9 +550,9 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
             parent_key = None
             name = root_label
         else:
-            parent_rel = os.path.dirname(rel_dir)
+            parent_rel = posixpath.dirname(rel_dir)
             parent_key = ensure_dir(parent_rel)
-            name = os.path.basename(rel_dir)
+            name = posixpath.basename(rel_dir)
         dir_nodes[dkey] = {
             "key": dkey,
             "kind": "dir",
@@ -571,9 +572,8 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
     for cur_root, dirs, files in os.walk(root_dir):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith(".git"))
         files = sorted(f for f in files if f != ".DS_Store" and not f.endswith(".pyc"))
-        cur_rel = os.path.relpath(cur_root, root_dir)
-        if cur_rel == ".":
-            cur_rel = ""
+        cur_rel_path = Path(cur_root).relative_to(root_dir)
+        cur_rel = "" if str(cur_rel_path) == "." else cur_rel_path.as_posix()
         ensure_dir(cur_rel)
         for fname in files:
             fpath = Path(cur_root) / fname
@@ -584,7 +584,7 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
 
     # Identify Rust crate roots from Cargo.toml
     for rel_path, fpath in discovered_files:
-        if os.path.basename(rel_path) == "Cargo.toml":
+        if posixpath.basename(rel_path) == "Cargo.toml":
             try:
                 content = fpath.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -592,7 +592,7 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
             nm = re.search(r'^\s*name\s*=\s*"([^"]+)"', content, re.MULTILINE)
             if nm:
                 crate_name = nm.group(1).replace("-", "_")
-                crate_dir = os.path.dirname(rel_path)
+                crate_dir = posixpath.dirname(rel_path)
                 src_dir = f"{crate_dir}/src" if crate_dir else "src"
                 rust_crates[crate_name] = src_dir
 
@@ -600,7 +600,7 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
     coverage_counts = Counter()
 
     for rel_path, fpath in discovered_files:
-        parent_rel = os.path.dirname(rel_path)
+        parent_rel = posixpath.dirname(rel_path)
         parent_key = ensure_dir(parent_rel)
         fkey = f"{root_key}:{rel_path}"
         path_to_file_key[rel_path] = fkey
@@ -637,7 +637,7 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
                 if rel_path.startswith(sdir + "/") or rel_path == sdir:
                     crate_root = sdir
                     break
-                parent_crate = os.path.dirname(sdir)
+                parent_crate = posixpath.dirname(sdir)
                 if parent_crate and rel_path.startswith(parent_crate + "/"):
                     crate_root = sdir
                     break
@@ -671,9 +671,9 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
             raw_edges.extend(edges)
             file_coverage.append({"producer": "spike-markdown", "outcome": "complete"})
             coverage_counts["complete"] += 1
-        elif os.path.basename(rel_path) == "Cargo.toml":
+        elif posixpath.basename(rel_path) == "Cargo.toml":
             for m in CARGO_DEP_RE.finditer(text):
-                dep_rel = os.path.normpath(os.path.join(parent_rel, m.group(2), "Cargo.toml"))
+                dep_rel = posixpath.normpath(posixpath.join(parent_rel, m.group(2), "Cargo.toml"))
                 raw_edges.append(
                     {
                         "from": fkey,
@@ -697,7 +697,7 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
             "key": fkey,
             "kind": "file",
             "root": root_key,
-            "name": os.path.basename(rel_path),
+            "name": posixpath.basename(rel_path),
             "path": rel_path,
             "parent": parent_key,
             "bytes": fsize,
@@ -729,7 +729,7 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
         if not crate_src or not segments:
             return None
         # Handle super / self
-        cur_dir = os.path.dirname(cur_file_rel)
+        cur_dir = posixpath.dirname(cur_file_rel)
         base_dir = crate_src
         segs = list(segments)
         if segs[0] == "self":
@@ -738,11 +738,11 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
         elif segs[0] == "super":
             base_dir = cur_dir
             # If cur file is foo/bar.rs, super is foo/ (cur_dir); if mod.rs or lib.rs, parent
-            if os.path.basename(cur_file_rel) in {"mod.rs", "lib.rs", "main.rs"}:
-                base_dir = os.path.dirname(cur_dir)
+            if posixpath.basename(cur_file_rel) in {"mod.rs", "lib.rs", "main.rs"}:
+                base_dir = posixpath.dirname(cur_dir)
             segs = segs[1:]
             while segs and segs[0] == "super":
-                base_dir = os.path.dirname(base_dir)
+                base_dir = posixpath.dirname(base_dir)
                 segs = segs[1:]
         elif segs[0] == "crate":
             segs = segs[1:]
@@ -751,7 +751,7 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
         for length in range(len(segs), 0, -1):
             sub = "/".join(segs[:length])
             for cand in (f"{base_dir}/{sub}.rs", f"{base_dir}/{sub}/mod.rs"):
-                cand_norm = os.path.normpath(cand)
+                cand_norm = posixpath.normpath(cand)
                 if cand_norm in path_to_file_key:
                     return path_to_file_key[cand_norm]
         # Fall back to lib.rs / main.rs of the crate
@@ -797,8 +797,8 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
 
         if "rust_mod" in re_item:
             mod_name = re_item["rust_mod"]
-            cur_dir = os.path.dirname(src_file_rel)
-            stem = os.path.splitext(os.path.basename(src_file_rel))[0]
+            cur_dir = posixpath.dirname(src_file_rel)
+            stem = posixpath.splitext(posixpath.basename(src_file_rel))[0]
             cands = [
                 f"{cur_dir}/{mod_name}.rs",
                 f"{cur_dir}/{mod_name}/mod.rs",
@@ -806,7 +806,7 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
             if stem not in {"lib", "main", "mod"}:
                 cands.extend([f"{cur_dir}/{stem}/{mod_name}.rs", f"{cur_dir}/{stem}/{mod_name}/mod.rs"])
             for c in cands:
-                cn = os.path.normpath(c)
+                cn = posixpath.normpath(c)
                 if cn in path_to_file_key:
                     target_key = path_to_file_key[cn]
                     resolution = "resolved"
@@ -847,9 +847,9 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
             mod = re_item["py_module"]
             lvl = re_item["py_level"]
             if lvl > 0:
-                cur_dir = os.path.dirname(src_file_rel)
+                cur_dir = posixpath.dirname(src_file_rel)
                 for _ in range(lvl - 1):
-                    cur_dir = os.path.dirname(cur_dir)
+                    cur_dir = posixpath.dirname(cur_dir)
                 sub = mod.replace(".", "/")
                 cands = []
                 if sub:
@@ -863,7 +863,7 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
                             break
                 if target_key is None:
                     for c in cands:
-                        cn = os.path.normpath(c)
+                        cn = posixpath.normpath(c)
                         if cn in path_to_file_key:
                             target_key = path_to_file_key[cn]
                             resolution = "resolved"
@@ -898,8 +898,8 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
         elif "js_spec" in re_item:
             spec = re_item["js_spec"]
             if spec.startswith("."):
-                cur_dir = os.path.dirname(src_file_rel)
-                base = os.path.normpath(os.path.join(cur_dir, spec))
+                cur_dir = posixpath.dirname(src_file_rel)
+                base = posixpath.normpath(posixpath.join(cur_dir, spec))
                 for cand in (base, base + ".js", base + ".mjs", base + ".ts", base + "/index.js", base + "/index.ts"):
                     if cand in path_to_file_key:
                         target_key = path_to_file_key[cand]
@@ -908,8 +908,8 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
             else:
                 resolution = "external"
         elif "md_link" in re_item:
-            cur_dir = os.path.dirname(src_file_rel)
-            cand = os.path.normpath(os.path.join(cur_dir, re_item["md_link"]))
+            cur_dir = posixpath.dirname(src_file_rel)
+            cand = posixpath.normpath(posixpath.join(cur_dir, re_item["md_link"]))
             if cand in path_to_file_key:
                 target_key = path_to_file_key[cand]
                 resolution = "resolved"
@@ -1040,14 +1040,15 @@ def extract_all(
     out_dir: Path = OUT_DIR,
 ) -> tuple[tuple[dict[str, Any], Path], tuple[dict[str, Any], Path]]:
     """Extract both Slice M (crates/) and Slice L (full repo) atomically."""
-    scripts_dir = str(repo_root / "scripts")
+    scripts_dir = str(REPO_ROOT / "scripts")
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
     from atomic_write import write_text_atomic  # noqa: PLC0415
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    slice_m = extract_slice(repo_root / "crates", "fdu-crates", include_entities=True)
+    crates_dir = repo_root / "crates"
+    slice_m = extract_slice(crates_dir if crates_dir.is_dir() else repo_root, "fdu-crates", include_entities=True)
     m_path = out_dir / "fdu-crates.graph.json"
     write_text_atomic(m_path, json.dumps(slice_m, separators=(",", ":")), encoding="utf-8")
 

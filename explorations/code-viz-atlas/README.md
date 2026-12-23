@@ -75,17 +75,17 @@ exploration follows the seven invariants recorded in
 
 | Plate | Renderer | Visual Paradigm |
 | --- | --- | --- |
-| 01 | `genome` | Genome and Chromosome Synteny Browser (symbol-DNA barcodes + coupling ridges + click-to-magnify locus) |
+| 01 | `genome` | Genome and Chromosome Synteny Browser (symbol-DNA barcodes, coupling ridges, and click-to-magnify locus) |
 | 02 | `blueprint_wall` | Whole-Repo Object-Mnemonic Contact Sheet (code outlines, Retina Markdown pages, data schema ledgers) |
-| 03 | `boundary_blueprint` | Logical System-Boundary and Abstraction-Layer Blueprint (interface port walls + click-to-drill zoom) |
+| 03 | `boundary_blueprint` | Logical System-Boundary and Abstraction-Layer Blueprint (interface port walls and click-to-drill zoom) |
 | 04 | `bowtie` | Bow-Tie / Onion Core-Periphery Gravity Well (Tarjan SCC nucleus, hop wings, detached halo) |
-| 05 | `tectonics` | Geological Tectonics and Stratigraphic Cross-Section (symbol-mineral masonry + `sorry` fault lines) |
+| 05 | `tectonics` | Geological Tectonics and Stratigraphic Cross-Section (symbol-mineral masonry, Retina cards, and curved dependency arcs) |
 | 06 | `pcb` | PCB / VLSI Architectural Backplane and Orthogonal Manhattan Signal Bus |
-| 07 | `watershed` | Hydrological Watershed and Transitive Impact River Basin (Strahler widths + chokepoint dams) |
-| 08 | `small_multiples` | Tufte Small-Multiples Architectural X-Ray Atlas (skylines + corner N×N coupling spark-matrices) |
-| 09 | `chronicle_strata` | Temporal Evolution Chronicle and Growth Streamgraph (real git birth/edit timestamps + playback) |
+| 07 | `watershed` | Hydrological Watershed and Transitive Impact River Basin (Strahler widths and chokepoint dams) |
+| 08 | `small_multiples` | Tufte Small-Multiples Architectural X-Ray Atlas (skylines and corner N×N coupling spark-matrices) |
+| 09 | `chronicle_strata` | Temporal Evolution Chronicle and Growth Streamgraph (real git birth/edit timestamps and playback) |
 | 10 | `scatter_terrain` | Size × Coupling × Churn Terrain with Category Glyphs and Iso-Density Contours |
-| 11 | `spine_ribs` | Architectural Vertebral Spine and Category Ribs (power-law hub backbone + peripheral ribs) |
+| 11 | `spine_ribs` | Architectural Vertebral Spine and Category Ribs (power-law hub backbone and peripheral ribs) |
 | 12 | `hive_loom` | Radial 4-Axis Hive Plot and Cross-Boundary Loom (zero-jitter metric coordinates) |
 | 13 | `itol_mandala` | iTOL Radial Tree-of-Code with 5 Concentric Trait Rings and On-Demand Core Chords |
 
@@ -99,10 +99,12 @@ visuals can migrate into `fdu` or `metabrowser` without untangling a monolith:
 | `extract_fdu_graph.py` | Standalone stdlib `fdu.graph/1` extractor over `crates/` and the full repo | Swap 1:1 with native `fdu-core` graph JSON emission once schema stabilizes |
 | `atlas_data.py` | Pure graph enrichment (Tarjan SCC, watershed mass, git history, doc/data/source previews, Lean 4 dataset) | Reusable pre-render projection layer over any `fdu.graph/1` input |
 | `metabrowser_palette.py` | Self-contained 57-family OKLCH Light and Dark color registry snapshot | Replace with live `metabrowser` registry import when embedded there |
+| `vizdoc.js` | Standalone, zero-dependency five-scale Retina document renderer (`DisplayList` IR `vizdoc-ir/1`, `LodPolicy`, `SurfaceBudget`, `L1 CardAtlas`, `L2 FitStrip`, `L3 TileRibbon`, `L4 DomReader` helpers) | Extract directly as a standalone package or JavaScript-only `metabrowser` plugin |
+| `test_vizdoc.mjs` | Deterministic Node structural contract test suite for `vizdoc.js` | Keep alongside `vizdoc.js` as its standalone contract gate |
 | `atlas_views_a.js`–`d.js` | Pure Canvas2D renderers with uniform signature `(ctx, w, h, ds, state, pal) -> { hitTest, onClick?, onDrag? }` plus `drawLongThumbnail` and `hoverFill` | Lift any individual plate function and shared helpers directly into production UI |
-| `atlas_app.js` and `atlas.css` | Interactive shell, file-type bar, anchored tooltips, Deep Content Reader, and `1× → 4×` vector zoom/pan | Reference implementation of the interaction primitives in `design-principles.md` |
+| `atlas_app.js` and `atlas.css` | Interactive shell, file-type bar, anchored pointer-excluded tooltips, Deep Content Reader, and `1× → 4×` vector zoom/pan | Reference implementation of the interaction primitives in `design-principles.md` |
 | `build_atlas.py` | Atomic standalone HTML assembler (zero runtime external dependencies) | Optional static bundle exporter |
-| `test_atlas.py` | Stdlib end-to-end smoke test verifying extraction, enrichment, assembly, and path hygiene | Keep alongside promoted modules as a contract test |
+| `test_atlas.py` | Stdlib end-to-end smoke test verifying extraction, enrichment, assembly, `test_vizdoc.mjs`, and path hygiene | Keep alongside promoted modules as a contract test |
 
 Generated artifacts (`fixtures/` and `dist/`) are ignored by Git and regenerated on
 demand.

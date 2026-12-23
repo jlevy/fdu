@@ -926,6 +926,7 @@
       let cursor = 1;
 
       for (let i = 0; i < sorted.length; i++) {
+        if (cursor > totalLines) break;
         const [bt, rawL0, rawL1, txt] = sorted[i];
         const l0 = Math.max(cursor, Math.min(totalLines, rawL0 || cursor));
         const l1 = Math.max(l0, Math.min(totalLines, rawL1 || l0));
@@ -972,6 +973,7 @@
       const sorted = docDesc.syms.slice().sort((a, b) => a[1] - b[1]);
       let cursor = 1;
       for (let i = 0; i < sorted.length; i++) {
+        if (cursor > totalLines) break;
         const [code, rawL0, rawL1, name] = sorted[i];
         const l0 = Math.max(cursor, Math.min(totalLines, rawL0 || cursor));
         const l1 = Math.max(l0, Math.min(totalLines, rawL1 || l0));
@@ -1341,7 +1343,7 @@
   // ---------------------------------------------------------------------------
   function createCardAtlas(budget, telemetry, opts) {
     const pageSize = Math.max(256, Math.min(2048, (opts && opts.pageSize) || 1024));
-    const frameBudgetMs = (opts && opts.frameBudgetMs) || 6.0;
+    const frameBudgetMs = opts && typeof opts.frameBudgetMs === "number" ? Math.max(0, opts.frameBudgetMs) : 6.0;
     const surfaceFactory = opts && opts.surfaceFactory;
 
     let pageSeq = 0;
@@ -1495,9 +1497,14 @@
     return {
       pageSize,
 
-      beginFrame() {
+      beginFrame(activeMipStep) {
         frameStartMs = nowMs();
         frameRastered = 0;
+        if (typeof activeMipStep === "number" && pendingQueue.size > 0) {
+          for (const [ck, job] of pendingQueue.entries()) {
+            if (job.mipStep !== activeMipStep) pendingQueue.delete(ck);
+          }
+        }
       },
 
       drawCard(ctx, destX, destY, destW, destH, docKey, mipStep, cacheKey, dpr, drawBaseFn, onDirty) {
@@ -1542,7 +1549,12 @@
           ctx.restore();
         }
 
+        const MAX_PENDING_CARDS = 256;
         if (!pendingQueue.has(cacheKey)) {
+          while (pendingQueue.size >= MAX_PENDING_CARDS) {
+            const oldestKey = pendingQueue.keys().next().value;
+            pendingQueue.delete(oldestKey);
+          }
           pendingQueue.set(cacheKey, { docKey, cssW: destW, cssH: destH, mipStep, dpr, drawBaseFn, onDirty });
           schedulePump();
         }
@@ -2307,9 +2319,13 @@
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, tw, th);
       ctx.drawImage(off, 0, 0);
+      let stored = false;
       if (budget && geomMap) {
-        budget.put("fit", cacheKey, off, tw * th * 4, () => geomMap.delete(cacheKey));
-        geomMap.set(cacheKey, geom);
+        stored = budget.put("fit", cacheKey, off, tw * th * 4, () => geomMap.delete(cacheKey));
+        if (stored) geomMap.set(cacheKey, geom);
+      }
+      if (!stored) {
+        releaseCanvasBackingStore(off);
       }
     }
 
@@ -2840,7 +2856,8 @@
         });
         if (!res) return null;
 
-        budget.put("tile", key, res.surface, res.bytes, () => removeTrackedKey(key));
+        const stored = budget.put("tile", key, res.surface, res.bytes, () => removeTrackedKey(key));
+        if (!stored) return null;
         activeKeys.push(key);
         if (telemetry) {
           telemetry.tileMisses++;
@@ -3148,13 +3165,19 @@
       },
 
       destroy() {
-        if (prefetchRaf != null) cancelAnimationFrame(prefetchRaf);
+        if (prefetchRaf != null) {
+          cancelAnimationFrame(prefetchRaf);
+          prefetchRaf = null;
+        }
         scroller.removeEventListener("scroll", onScroll);
         scroller.removeEventListener("wheel", onWheel);
         scroller.removeEventListener("mousedown", onMouseDown);
         scroller.removeEventListener("mousemove", onMouseMove);
         scroller.removeEventListener("mouseleave", onMouseLeave);
         window.removeEventListener("mouseup", onMouseUp);
+        tileCache.clear();
+        releaseCanvasBackingStore(canvas);
+        displayList = null;
         container.innerHTML = "";
       },
     };

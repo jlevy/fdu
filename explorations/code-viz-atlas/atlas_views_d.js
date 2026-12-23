@@ -110,6 +110,17 @@
     return v < 0 ? 0 : v > 1 ? 1 : v;
   }
 
+  function escHtml(s) {
+    return U.escHtml
+      ? U.escHtml(s)
+      : String(s == null ? "" : s)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+  }
+
   function isCatActive(f, state) {
     const ac = state && state.activeCats;
     if (!ac) return true;
@@ -199,52 +210,19 @@
     };
   }
 
+  function isFileActive(f, state) {
+    if (!isCatActive(f, state)) return false;
+    const t = getTimeT(state);
+    if (t < 0.999 && (f.bt ?? 0) > t + 1e-6) return false;
+    return true;
+  }
+
   function drawEmptyNotice(ctx, w, h, pal, msg) {
     ctx.fillStyle = pal.textMuted;
     ctx.font = `600 12px ${pal.fontSans}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(msg, w / 2, h / 2);
-  }
-
-  // Passive per-canvas drag-scrub coordinator for chronicle_strata streamgraph.
-  // Works seamlessly whether the host binds onDrag OR only hitTest + onClick!
-  const chronicleDragMap = typeof WeakMap !== "undefined" ? new WeakMap() : null;
-
-  function ensureChronicleDrag(ctx, scrubRect, state) {
-    if (!chronicleDragMap || !ctx || !ctx.canvas || typeof ctx.canvas.addEventListener !== "function") {
-      return { dragging: false };
-    }
-    const canvas = ctx.canvas;
-    let rec = chronicleDragMap.get(canvas);
-    if (!rec) {
-      rec = { dragging: false, rect: scrubRect, state, stamp: 0 };
-      chronicleDragMap.set(canvas, rec);
-      canvas.addEventListener("mousedown", (ev) => {
-        if (ev.button !== 0 || !rec.rect) return;
-        const cr = canvas.getBoundingClientRect();
-        const mx = ev.clientX - cr.left;
-        const my = ev.clientY - cr.top;
-        const sr = rec.rect;
-        if (mx >= sr.x - 8 && mx <= sr.x + sr.w + 8 && my >= sr.y - 14 && my <= sr.y + sr.h + 14) {
-          rec.dragging = true;
-          if (rec.state) {
-            rec.state.timeT = clamp01((mx - sr.x) / Math.max(1, sr.w));
-          }
-        }
-      });
-      const stopDrag = () => {
-        rec.dragging = false;
-      };
-      if (typeof global.addEventListener === "function") {
-        global.addEventListener("mouseup", stopDrag);
-        global.addEventListener("blur", stopDrag);
-      }
-      canvas.addEventListener("mouseup", stopDrag);
-    }
-    rec.rect = scrubRect;
-    rec.state = state;
-    return rec;
   }
 
   // ===========================================================================
@@ -1011,9 +989,8 @@
     ctx.fillStyle = pal.accent;
     ctx.fill();
 
-    // Bind passive drag helper for smooth drag-scrubbing along the streamgraph
+    // Streamgraph scrub bounds (atlas_app.js handles zoom-aware drag via scrubRect + onDrag)
     const scrubRect = { x: sgX, y: sgTop - 10, w: sgW, h: sgH + 22 };
-    const dragRec = ensureChronicleDrag(ctx, scrubRect, state);
 
     const buildStreamTip = (tAt) => {
       const k = Math.min(N, Math.max(0, Math.round(tAt * N)));
@@ -1021,7 +998,7 @@
         .map((s, si) => {
           const v = vals[si][k];
           return v > 0
-            ? `<span style="color:${s.color};font-weight:700">■</span> ${s.label}: <b>${metricLoc ? fmtK(v) + " LOC" : v}</b>`
+            ? `<span style="color:${escHtml(s.color)};font-weight:700">■</span> ${escHtml(s.label)}: <b>${metricLoc ? fmtK(v) + " LOC" : v}</b>`
             : "";
         })
         .filter(Boolean)
@@ -1042,16 +1019,6 @@
           const bucket = Math.round(tScrub * 80);
           const bx = sgX + (bucket / 80) * sgW;
           const sgEnc = { id: "stream-strip", x: sgX, y: sgTop - 6, w: sgW, h: (sgBot - sgTop) + 20 };
-          if (dragRec.dragging) {
-            state.timeT = tScrub;
-            return {
-              id: `scrub:${Math.round(tScrub * 500)}`,
-              scrubT: tScrub,
-              anchor: { x: bx - 4, y: sgTop, w: 8, h: sgBot - sgTop },
-              enclosing: sgEnc,
-              tip: buildStreamTip(tScrub),
-            };
-          }
           return {
             id: `stream:${bucket}`,
             scrubT: tScrub,
@@ -1126,14 +1093,14 @@
     const activeMask = new Uint8Array(ds.files.length);
     const activeFiles = [];
     for (let i = 0; i < ds.files.length; i++) {
-      if (isCatActive(ds.files[i], state)) {
+      if (isFileActive(ds.files[i], state)) {
         activeMask[i] = 1;
         activeFiles.push(ds.files[i]);
       }
     }
 
     if (activeFiles.length === 0) {
-      drawEmptyNotice(ctx, w, h, pal, "No files match the active category filter — enable a category to inspect the vertebral spine.");
+      drawEmptyNotice(ctx, w, h, pal, "No files match the active category or timeline filter — adjust filters to inspect the vertebral spine.");
       return { hitTest: () => null, onClick: () => false };
     }
 
@@ -1982,7 +1949,7 @@
           const av = anchorV[best.f.i];
           const extra =
             av >= 0 && spine[av]
-              ? `Attached to Vertebra <b>${spine[av].n}</b> (${anchorHop[best.f.i] === 1 ? `direct weight ${anchorWeight[best.f.i]}` : `${anchorHop[best.f.i]}-hop tendon`})`
+              ? `Attached to Vertebra <b>${escHtml(spine[av].n)}</b> (${anchorHop[best.f.i] === 1 ? `direct weight ${anchorWeight[best.f.i]}` : `${anchorHop[best.f.i]}-hop tendon`})`
               : `Unattached Tail Rib (0 resolved dependency edges)`;
           return {
             id: `spr:${best.f.i}`,
@@ -2018,14 +1985,14 @@
     const activeMask = new Uint8Array(ds.files.length);
     const activeFiles = [];
     for (let i = 0; i < ds.files.length; i++) {
-      if (isCatActive(ds.files[i], state)) {
+      if (isFileActive(ds.files[i], state)) {
         activeMask[i] = 1;
         activeFiles.push(ds.files[i]);
       }
     }
 
     if (activeFiles.length === 0) {
-      drawEmptyNotice(ctx, w, h, pal, "No files match the active category filter — enable a category to inspect the 4-axis hive loom.");
+      drawEmptyNotice(ctx, w, h, pal, "No files match the active category or timeline filter — adjust filters to inspect the 4-axis hive loom.");
       return { hitTest: () => null, onClick: () => false };
     }
 
@@ -2704,7 +2671,7 @@
           if (nodePos[e.t] && nodePos[e.t].a !== best.a) crossOut++;
         }
         const extra =
-          `Axis: <b style="color:${spec.color}">${spec.title}</b> · ` +
+          `Axis: <b style="color:${escHtml(spec.color)}">${escHtml(spec.title)}</b> · ` +
           `Radial: <b>${useTopo ? "L" + f.l : "log₁₀=" + Math.log10(f.loc + 1).toFixed(2)}</b> · ` +
           `Cross-axis loom: <b>↓${crossIn} / ↑${crossOut}</b>`;
         return {

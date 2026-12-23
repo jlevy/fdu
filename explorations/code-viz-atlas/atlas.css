@@ -1346,6 +1346,7 @@ code {
 }
 
 .reader-main {
+  position: relative;
   overflow: auto;
   padding: 18px 26px 32px;
   background: var(--surface);
@@ -1675,21 +1676,11 @@ code {
 }
 .md-reader .md-ln-tag {
   font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--text-muted);
-  margin-left: 8px;
-  font-weight: 400;
-  vertical-align: middle;
-}
-  overflow: auto;
-  margin: 8px 0 12px;
-}
-.md-reader .md-ln-tag {
-  font-family: var(--font-mono);
   font-size: 10px;
   color: var(--text-muted);
   margin-left: 6px;
   font-weight: 400;
+  vertical-align: middle;
 }
 
 .hover-text-col {

@@ -57,6 +57,15 @@
     return cats?.[f?.cat] || pal?.textMuted || "#6d767e";
   }
 
+  function escHtml(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
   function fileTip(f, ds) {
     const g = ds.groups[f.g]?.label || f.g;
     const isDark = typeof document !== "undefined" && document.documentElement.getAttribute("data-theme") === "dark";
@@ -65,7 +74,7 @@
     const famCol = famEntry ? (isDark ? famEntry.dark : famEntry.light) : "#6d767e";
     const kCols = (isDark && ds.kindColorsDark) ? ds.kindColorsDark : ds.kindColors;
     const kLines = ds.kindLabels
-      .map((lbl, idx) => (f.kc[idx] > 0 ? `<span style="color:${kCols[idx]};font-weight:700">${f.kc[idx]}</span> ${lbl}` : ""))
+      .map((lbl, idx) => (f.kc[idx] > 0 ? `<span style="color:${escHtml(kCols[idx])};font-weight:700">${f.kc[idx]}</span> ${escHtml(lbl)}` : ""))
       .filter(Boolean)
       .join(" · ");
     const axNames = [];
@@ -81,15 +90,15 @@
         : f.cyc
           ? `<span class="ht-status-chip is-danger">↻ SCC Cycle</span>`
           : ds.isDag && f.st
-            ? `<span class="ht-status-chip">${f.st}</span>`
-            : `<span class="ht-status-chip">L${f.l} · ${f.sh}</span>`;
+            ? `<span class="ht-status-chip">${escHtml(f.st)}</span>`
+            : `<span class="ht-status-chip">L${f.l} · ${escHtml(f.sh)}</span>`;
 
     return {
       title: f.n,
       path: `${f.p}  ·  ${g}`,
       html:
         `<div class="ht-fam-row">` +
-        `<span style="display:inline-flex;align-items:center;gap:5px;font-weight:700;font-size:12px;color:${famCol}"><span style="width:8px;height:8px;border-radius:50%;background:${famCol};display:inline-block"></span>${famLabel}</span>` +
+        `<span style="display:inline-flex;align-items:center;gap:5px;font-weight:700;font-size:12px;color:${escHtml(famCol)}"><span style="width:8px;height:8px;border-radius:50%;background:${escHtml(famCol)};display:inline-block"></span>${escHtml(famLabel)}</span>` +
         statusChip +
         `</div>` +
         `<div class="ht-kpis">` +
@@ -99,9 +108,9 @@
         `<div class="ht-kpi"><strong>${f.wsi > 0 ? `${f.wsi}f` : "0"}</strong><span>Blast</span></div>` +
         `</div>` +
         `<div class="ht-secondary">` +
-        (f.wsi > 0 ? `Watershed: <b>${f.wsi}</b> transitive dependents (${fmtK(f.wsl)} LOC)` : `Standalone / leaf in Stratum <b>L${f.l}</b> (${f.sh})`) +
+        (f.wsi > 0 ? `Watershed: <b>${f.wsi}</b> transitive dependents (${fmtK(f.wsl)} LOC)` : `Standalone / leaf in Stratum <b>L${f.l}</b> (${escHtml(f.sh)})`) +
         (kLines ? `<br/>Anatomy: ${kLines}` : "") +
-        (axNames.length ? `<br/>Axioms: <span style="font-family:var(--font-mono)">${axNames.join(", ")}</span>` : "") +
+        (axNames.length ? `<br/>Axioms: <span style="font-family:var(--font-mono)">${escHtml(axNames.join(", "))}</span>` : "") +
         `</div>`,
     };
   }
@@ -184,7 +193,7 @@
     return true;
   }
 
-  A._util = { fitText, hexA, rrect, fmtK, fileTip, buildAdjacency, resolveFileColor, familyColor, hoverFill, isFileActive };
+  A._util = { fitText, hexA, rrect, fmtK, escHtml, fileTip, buildAdjacency, resolveFileColor, familyColor, hoverFill, isFileActive };
 
   // =========================================================================
   // PLATE 1: GENOME & CHROMOSOME SYNTENY BROWSER ("Codebase Karyotype")
@@ -520,7 +529,7 @@
               tip: {
                 title: sh.name,
                 path: `${mf.p}:${sh.l0}–${sh.l1}`,
-                html: `Kind: <b style="color:${ds.kindColors[sh.code]}">${ds.kindLabels[sh.code]}</b> · Span: ${sh.l1 - sh.l0 + 1} lines`,
+                html: `Kind: <b style="color:${escHtml(ds.kindColors[sh.code])}">${escHtml(ds.kindLabels[sh.code])}</b> · Span: ${sh.l1 - sh.l0 + 1} lines`,
               },
             };
           }
@@ -963,8 +972,9 @@
       for (const e of outE[focusIdx] || []) connectedSet.add(e.t);
     }
     const vizAtlas = A._vizRegistry && A._vizRegistry.getAtlas ? A._vizRegistry.getAtlas() : null;
-    if (vizAtlas) vizAtlas.beginFrame();
     const viewZoom = (state && state.viewZoom) || 1;
+    const mipStep = global.VizDoc ? global.VizDoc.selectMipStep(viewZoom) : 1;
+    if (vizAtlas) vizAtlas.beginFrame(mipStep);
 
     const pockets = new Map();
     for (const f of ds.files) {

@@ -36,18 +36,25 @@ class TestCodeVizAtlas(unittest.TestCase):
     def test_no_personal_paths_in_exploration_sources(self) -> None:
         slash = "/"
         personal_re = re.compile(rf"{slash}(?:Users|home|Volumes){slash}")
-        for path in sorted(HERE.iterdir()):
-            if path.is_file() and path.suffix in {".py", ".js", ".mjs", ".css", ".md"}:
-                text = path.read_text(encoding="utf-8")
-                self.assertIsNone(
-                    personal_re.search(text),
-                    f"Found machine-specific absolute path in {path.name}",
-                )
+        paths = [
+            p
+            for p in sorted(HERE.iterdir())
+            if p.is_file() and p.suffix in {".py", ".js", ".mjs", ".css", ".md"}
+        ]
+        spec = REPO_ROOT / "docs/project/specs/active/plan-2026-12-23-vizdoc-multiscale-document-rendering.md"
+        if spec.is_file():
+            paths.append(spec)
+        for path in paths:
+            text = path.read_text(encoding="utf-8")
+            self.assertIsNone(
+                personal_re.search(text),
+                f"Found machine-specific absolute path in {path.name}",
+            )
 
     def test_vizdoc_contract_suite(self) -> None:
         node = shutil.which("node")
-        if node is None:
-            self.skipTest("node is not installed")
+        self.assertIsNotNone(node, "node must be installed to run test_vizdoc.mjs")
+        assert node is not None
         res = subprocess.run(
             [node, "--test", str(HERE / "test_vizdoc.mjs")],
             capture_output=True,
@@ -55,6 +62,51 @@ class TestCodeVizAtlas(unittest.TestCase):
             check=False,
         )
         self.assertEqual(res.returncode, 0, f"test_vizdoc.mjs failed:\n{res.stdout}\n{res.stderr}")
+        m = re.search(r"pass\s+(\d+)", res.stdout)
+        self.assertIsNotNone(m, f"Expected pass count in node --test output:\n{res.stdout}")
+        assert m is not None
+        self.assertGreaterEqual(int(m.group(1)), 15)
+
+    def test_build_atlas_external_repo_with_placeholder_and_xss_filename(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fdu-code-viz-ext-") as tmp:
+            ext_repo = Path(tmp) / "ext-repo"
+            (ext_repo / "crates" / "demo" / "src").mkdir(parents=True)
+            (ext_repo / "crates" / "demo" / "Cargo.toml").write_text(
+                '[package]\nname = "demo"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+            # Reproduces A3 (__JS__ token inside repo source) and A1 (HTML metacharacter filename)
+            (ext_repo / "crates" / "demo" / "src" / "lib.rs").write_text(
+                'pub fn __JS__() -> &\'static str { "__DATA_JSON__" }\n',
+                encoding="utf-8",
+            )
+            (ext_repo / "crates" / "demo" / "src" / "<img src=x onerror=alert(1)>.rs").write_text(
+                "pub fn tricky() {}\n",
+                encoding="utf-8",
+            )
+            fixtures_dir = Path(tmp) / "fixtures"
+            out_path = Path(tmp) / "dist" / "atlas.html"
+
+            built = build_atlas.build_atlas(
+                out_path=out_path,
+                fixtures_dir=fixtures_dir,
+                repo_root=ext_repo,
+                fonts_dir=None,
+                refresh_fixtures=True,
+            )
+            self.assertEqual(built, out_path)
+            html = out_path.read_text(encoding="utf-8")
+            self.assertIn("vizdoc-ir/1", html)
+            self.assertIn('"__JS__"', html)
+            gz_match = re.search(
+                r'<script id="atlas-content-gz" type="application/gzip\+base64">(.*?)</script>',
+                html,
+                re.DOTALL,
+            )
+            self.assertIsNotNone(gz_match)
+            assert gz_match is not None
+            ext_archive = json.loads(gzip.decompress(base64.b64decode(gz_match.group(1).strip())).decode("utf-8"))
+            self.assertIn("pub fn __JS__()", ext_archive.get("crates/demo/src/lib.rs", ""))
 
     def test_build_atlas_end_to_end(self) -> None:
         with tempfile.TemporaryDirectory(prefix="fdu-code-viz-atlas-") as tmp:
