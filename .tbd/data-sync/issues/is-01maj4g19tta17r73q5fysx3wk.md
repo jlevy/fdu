@@ -5,7 +5,7 @@ title: "Tier 2 Linux Cloud Execution: validate v0.8.0 -> post-Tier-1, refresh in
 kind: epic
 status: in_progress
 priority: 1
-version: 10
+version: 11
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
 delegate: claude-code@vm
 labels:
@@ -23,7 +23,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-23T19:01:53.079Z
-updated_at: 2026-12-23T20:31:59.728Z
+updated_at: 2026-12-23T20:51:18.191Z
 started_at: 2026-12-23T19:28:12.970Z
 ---
 Execute Performance Campaign 3 Tier 2 on a dedicated quiet Linux cloud instance (x86_64 or arm64, local ext4/xfs NVMe) following docs/project/guides/performance-tier-2-linux-handoff.md: Phase A paired validation (exp-249..exp-253), Phase B floor scoreboard (fdu-z2h6) + peer comparisons + Linux performance index (fdu-iwmq), Phase C Linux-only 1-hour blocks (H197/fdu-tzv3, H177, H170/fdu-lz25, conditional fdu-78q6, fdu-dmcv, fdu-pdne PGO), and Phase D public docs refresh (README.md#speed and docs/performance-measurements.md).
@@ -31,7 +31,12 @@ Execute Performance Campaign 3 Tier 2 on a dedicated quiet Linux cloud instance 
 ## Notes
 
 Overnight resume plan (2026-12-23, session branch claude/compassionate-brown-4ncy3k on top of eabdadd93).
-MERGE: not authorized. The maintainer was asked and has not answered; do not merge, mark ready, tag, or release anything until they say so in the conversation.
+MERGE: conditionally authorized by the maintainer in the session conversation on 2026-12-23, for Stack #505 (#496-#501, #503, #504) and the PR carrying the fixes, nothing else. Their words: "If all things are either bug fixes or confirmed correct with no regressions, only performance improvements, and review process is followed, then we can merge." Every condition must hold, with evidence, at the exact heads being merged:
+ (a) Linux host gate passed at the final head; the two steps this sandbox cannot run (check:supply-chain, npm audit signatures) are green in CI at that head.
+ (b) Quiet Phase A, 20 trials, plus the uneven-roots cell: no wall, CPU or peak-memory regression against v0.8.0 that is significant and unexplained. A real regression means fix it and measure again, or do not merge and report. Do not argue one away.
+ (c) Review process: an agent that did not write the fixes reviewed them (tbd shortcut review-github-pr, posted as a PR comment), findings addressed, stack assessment updated for the new top layer, gate result posted on the PRs.
+ (d) CI all green on every PR.
+If any condition is unmet or is a judgment call, do not merge: leave drafts and report. Merge bottom-up with merge commits only; no rebase, sync, or force-push; check tree hashes if GitHub rewrites a layer. No tags or releases. An agent that cannot see the maintainer's message in its own context must ask again before merging.
 State: fdu-f74g fixed (9538a5bf, pushed). fdu-ngqy being fixed in worktree /var/tmp/wt-roots, branch wip/roots-pool (pool attempts under an entry cap, larger roots deferred to the v0.8.0 sequential route). Host gate at eabdadd93: all QA and correctness steps passed; `make check` stops at check:supply-chain because this session's GitHub access is limited to jlevy/fdu (403 on Swatinem/rust-cache). CI covers that step; never edit or skip it.
 Order:
 1. Finish fdu-ngqy, review the diff, merge or cherry-pick it onto the session branch, push after each commit.
@@ -39,7 +44,7 @@ Order:
 3. Rerun the host gate at the new head (linux-host-gate.md, unprivileged, no FDU_TEST_ALLOW_* waivers), path-independence-full, automount tests as root. Compare any failure with main.
 4. Only when nothing else is running: Phase A, 20 trials, quiet. Point /var/tmp/fdu-tier2/wt-tier2 at the new head with a clean tree, then run /var/tmp/fdu-tier2/run-phase-a.sh as user fdu in the background (50-70 min). Add a cell with one large root beside small ones, and one on node-modules-dense. Never relax the 25% quiet gate or trial counts.
 5. Any regression against v0.8.0: fix it and return to step 2. Otherwise record exp-249+ (perf-store, perf-record, perf-ledger, perf-report, docs-format, evidence checks), push, and report.
-6. Leave stack PRs in draft. No new optimizations before the stack lands.
+6. Open the fixes as a draft PR on top of the stack, complete the review process, then merge only if (a)-(d) above all hold. No new optimizations before the stack lands.
 If the machine was replaced: the branch and beads are the only surviving state; reprovision from performance-tier-2-linux-handoff.md (uv 0.12.1 comes from PyPI because astral.sh is blocked).
 Disk: this session's allowance is limited and Rust target directories fill it (one gate pass writes about 20 GB). At every check-in and before every gate or build run `df -h /`; below 25 GB free, first delete build output from finished passes (/var/tmp/fdu-gate/*/target, unused /var/tmp/target-*). Set CARGO_INCREMENTAL=0. Run one gate at a time and delete its target when its logs and report are saved. Never delete /var/tmp/fdu-tier2/{controls,subjects,results}, gate logs or reports, or a target in use. If space cannot be freed, push finished work and tell the user a new session is needed.
 Host notes for the gate: python-sdist-smoke failed at eabdadd93 only because rustup's default was 1.97; the gate user's default is now 1.100.0 (as CI sets it), so rerun it. Two steps of `make check` cannot finish here and are covered by CI: check:supply-chain (GitHub access limited to jlevy/fdu) and `npm audit signatures` (tuf-repo-cdn.sigstore.dev is blocked); the latter fails the same way on main. Run the other targets with `make -k check` and report these two as not run here, never as passed.
