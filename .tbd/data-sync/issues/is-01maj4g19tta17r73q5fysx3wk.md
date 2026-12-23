@@ -5,7 +5,7 @@ title: "Tier 2 Linux Cloud Execution: validate v0.8.0 -> post-Tier-1, refresh in
 kind: epic
 status: in_progress
 priority: 1
-version: 17
+version: 18
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
 delegate: claude-code@vm
 labels:
@@ -23,7 +23,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-23T19:01:53.079Z
-updated_at: 2026-12-23T21:24:35.516Z
+updated_at: 2026-12-23T21:30:07.257Z
 started_at: 2026-12-23T19:28:12.970Z
 ---
 Execute Performance Campaign 3 Tier 2 on a dedicated quiet Linux cloud instance (x86_64 or arm64, local ext4/xfs NVMe) following docs/project/guides/performance-tier-2-linux-handoff.md: Phase A paired validation (exp-249..exp-253), Phase B floor scoreboard (fdu-z2h6) + peer comparisons + Linux performance index (fdu-iwmq), Phase C Linux-only 1-hour blocks (H197/fdu-tzv3, H177, H170/fdu-lz25, conditional fdu-78q6, fdu-dmcv, fdu-pdne PGO), and Phase D public docs refresh (README.md#speed and docs/performance-measurements.md).
@@ -60,3 +60,4 @@ AUTOMOUNT GAP ACCEPTED by the maintainer in the conversation on 2026-12-23 ("Acc
 SEMVER: make semver-check passed as a patch against v0.8.0 at 9538a5bf (both crates, with and without build features, 196 pass 0 fail). Rerun at the final head once fdu-ngqy is in.
 AUTOMOUNT GAP CLOSED at 9538a5bf (2026-12-23 21:1x UTC): this supersedes "UNMET" and "AUTOMOUNT GAP ACCEPTED" above. Run as root in a qemu (software emulated) VM with Ubuntu kernel 6.8.0-163, all 7 volumes_automount tests passed, 0 skipped. The code that reads and decides automounts (linux_dents.rs, capacity, mount_table, query_volumes, watch) is unchanged from main; scan.rs only moved the walk loop into a function. Because it can be run, it is required again: at the FINAL head build the test binary and run scratchpad automount-vm/run.sh BINARY LABEL; needs 7 passed, 0 skipped. Say in the PR that it ran in an emulated VM. Add the recipe to linux-host-gate.md in the fixes PR.
 PROGRESS 2026-12-23 ~21:3x UTC: steps 1 done. Fixes are in draft PR #506 (head a5a4a448, base codex/perf-tier-2-linux-handoff). Review agent and gate agent are running at that head; review goes to #506 as a comment. #496-#504 were marked ready by the maintainer's account at 19:57 UTC; leave them so. NEXT: address review findings, then quiet Phase A plus uneven-roots and node-modules-dense cells at the final code head with nothing else running. The measurement checkout /var/tmp/fdu-tier2/wt-tier2 and its candidate build must be moved to that head first. If #506 joins Stack #505, see `tbd shortcut stacked-prs` (REST: repos/jlevy/fdu/stacks).
+PREP 21:3x UTC: subject uneven-roots (kernel + 5 small crates) made; run-phase-a.sh now also runs exp-254 (uneven roots) and exp-255 (node-modules-dense). Before the quiet run: move wt-tier2 to the final code head, nominate uneven-roots (`make perf-subjects`, as fdu) and commit the linux-x86_64 subjects document so the candidate is not stamped dirty.
