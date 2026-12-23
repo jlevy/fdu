@@ -69,3 +69,7 @@
   opacity: 0;
   transition: opacity 150ms ease;
 }
+
+.mb-vizdoc-ribbon-host .vz-ribbon-hover-tag.is-vis {
+  opacity: 1;
+}

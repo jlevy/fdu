@@ -1,10 +1,4 @@
-# Architecture: VizDoc Multi-Scale Retina Document Rendering
-
-**Date:** 2026-12-24 (last updated 2026-12-24)
-
-**Author:** fdu project
-
-**Status:** Active
+# VizDoc Multi-Scale Retina Document Rendering
 
 ## Overview
 
@@ -220,20 +214,22 @@ declarations (`vizdoc.d.ts`). Core entry points:
 | `createRegistry` | `(opts?) => VizDocRegistry` | Owns shared budget, `CardAtlas`, `DisplayList` LRU, telemetry, `dispose()` |
 | `createCardAtlas` | `(budget, telemetry?, opts?) => CardAtlas` | Frame-sliced (`6 ms`) shared `1024×1024` pages; owner-scoped `beginFrame(mip, ownerId)` |
 | `renderFitStrip` | `(canvas, dl, theme, lod, opts?) => FitStripGeom` | Caches offscreen bitmap and monotonic line map |
-| `renderRetinaTile` | `(dl, tileIdx, cssW, zoom, theme, lod, opts?) => TileResult` | Renders one `512 CSS px` tile via `DrawBatch` |
-| `mountTileRibbon` | `(container, opts?) => TileRibbonHandle` | Returns `{ setDoc, setZoom, setLodPolicy, setTheme, setLineWindow, resize, getTelemetry, cancelPending, dispose, destroy }` |
+| `renderRetinaTile` | `(dl, tileIdx, cssW, zoom, theme, lod, opts?) => RenderedTileResult` | Renders one `512 CSS px` tile via `DrawBatch` |
+| `mountTileRibbon` | `(container, opts?) => TileRibbonHandle` | Returns `{ setDoc, setZoom, getZoom, setLodPolicy, setTheme, setLineWindow, resize, getTelemetry, cancelPending, dispose, destroy }` |
 | `splitTextChunks` | `(text, maxCodeUnits = 65536) => string[]` | Newline-aligned, `Intl.Segmenter` grapheme-safe, and surrogate-safe |
 | `groupMarkdownSections` | `(dl, targetLines = 128) => DomSectionSpec[]` | Deterministic intrinsic height estimates for `content-visibility: auto` |
 
-#### CSS Custom-Property Theme Contract
+#### Theme Palette Contract
 
-VizDoc reads semantic colors and font stacks from plain theme objects or CSS custom
-properties matching the `metabrowser` OKLCH palette (`--surface`, `--surface-raised`,
-`--border`, `--border-subtle`, `--text`, `--text-sec`, `--text-muted`, `--accent`,
-`--accent-soft`, `--code-bg`, `--font-sans`, `--font-serif`, `--font-mono`, and
-`--color-syntax-*`). The `TileRibbon` sticky canvas must not inherit `height: 100%` from
-`.vz-ribbon-spacer`; its CSS box is pinned explicitly to `viewW × viewH` in pixels so
-the sticky bitmap never stretches across virtual document height.
+`vizdoc.js` reads semantic colors and font stacks from a plain `ThemePalette` object
+(`surface`, `bg`, `border`, `borderStrong`, `text`, `textMeta`, `textMuted`, `accent`,
+`codeBg`, `tintColors`, `fontSans`, `fontSerif`, `fontMono`). Hosts map their CSS custom
+properties (such as `metabrowser`’s OKLCH `--surface`, `--border`, `--text`, `--accent`,
+and `--code-bg` tokens) into that plain object through a thin adapter like
+`readHostTheme()` in `metabrowser-plugin-example/index.js`. The `TileRibbon` sticky
+canvas must not inherit `height: 100%` from `.vz-ribbon-spacer`; its CSS box is pinned
+explicitly to `viewW × viewH` in pixels so the sticky bitmap never stretches across
+virtual document height.
 
 #### Metabrowser Plugin Integration Boundary
 
@@ -260,15 +256,15 @@ A runnable reference plugin lives under
 
 ## Cross-Engine Empirical Measurements
 
-Measured on bare-metal **Apple M1 Pro** (32 GiB RAM, macOS `26.5.2`), comparing headless
-**Google Chrome `159.0.8154.113`** (`bench_vizdoc.mjs`, software raster) and native
-**macOS WebKit `605.1.15`** (`WKWebView`, `bench_webkit.swift`, 10-run mean to resolve
-WebKit’s `1 ms` `performance.now()` coarsening).
+Measured on bare-metal **Apple M1 Pro** (32 GiB RAM, macOS `26.5.2`) using local
+uncommitted benchmark harnesses comparing headless **Google Chrome `159.0.8154.113`**
+(CDP software raster) and native **macOS WebKit `605.1.15`** (`WKWebView`, 10-run mean
+to resolve WebKit’s `1 ms` `performance.now()` coarsening).
 
 | Metric | Chromium 159 (headless) | macOS WebKit 605.1.15 (`WKWebView`) | Ceiling / Target |
 | --- | ---: | ---: | --- |
-| `DisplayList` parse — 6–8k-line Markdown | `5.4–6.6 ms` (`8,038 L`, `4,838` blocks) | `3.7–4.5 ms` (`6,606 L`, `3,602` blocks) | `< 15 ms` once per doc |
-| `DisplayList` parse — 10–13k-line Rust | `3.3–11.9 ms` (`13,200 L`, `413` blocks) | `1.4–1.6 ms` (`10,000 L`, `313` blocks) | `< 15 ms` once per doc |
+| `DisplayList` parse (6–8k-line Markdown) | `5.4–6.6 ms` (`8,038 L`, `4,838` blocks) | `3.7–4.5 ms` (`6,606 L`, `3,602` blocks) | `< 15 ms` once per doc |
+| `DisplayList` parse (10–13k-line Rust) | `3.3–11.9 ms` (`13,200 L`, `413` blocks) | `1.4–1.6 ms` (`10,000 L`, `313` blocks) | `< 15 ms` once per doc |
 | `L1: CardAtlas` Plate 02 hover sweep | `660` hits / `0` misses (`100%`), `12 MiB` | `58–77 ms` sweep, `0` errors | `<= 64 MiB` VRAM |
 | `L2: FitStrip` cold raster (`2×` DPR) | `2.0–2.2 ms`, `10/10` filled bands | `0.2–0.6 ms` | `< 6 ms`, `<= 8 MiB` |
 | `L3: RetinaTile` (`512 px`) cold (`1×` / `2×` / `3×` DPR) | `0.6–0.8 ms` / `2.7–6.7 ms` / `2.0–3.5 ms` | `0.4–1.2 ms` / `0.4–1.1 ms` / `0.3 ms` | `< 8 ms`, `<= 24 MiB` |

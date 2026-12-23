@@ -102,12 +102,13 @@ export default function registerVizDocPlugin(mb) {
 
     const ready = (async () => {
       // Preserve ctx.path verbatim for escaped path identities (%25, %5C)
-      const rawText =
+      const loaded =
         typeof ctx.text === "string"
           ? ctx.text
           : typeof ctx.loadText === "function"
             ? await ctx.loadText(ctx.path)
             : "";
+      const rawText = typeof loaded === "string" ? loaded : "";
       if (cancelled || disposed) return;
 
       const theme = readHostTheme();
@@ -125,13 +126,19 @@ export default function registerVizDocPlugin(mb) {
         rawText
       );
 
+      const currentZoom = Number(zoomInput.value) / 100 || 0.38;
       ribbonHandle = VZ.mountTileRibbon(host, {
         registry: sharedRegistry,
         theme,
         lodPolicy,
-        initialZoom: 0.38,
+        initialZoom: currentZoom,
         onJumpLine: (ln) => {
           if (typeof ctx.jumpToLine === "function") ctx.jumpToLine(ln);
+        },
+        onZoomChange: (z) => {
+          const pct = Math.round(z * 100);
+          zoomInput.value = String(pct);
+          zoomLabel.textContent = `Zoom ${pct}%`;
         },
       });
       if (ribbonHandle) ribbonHandle.setDoc(dl, { theme, lodPolicy });
@@ -153,7 +160,7 @@ export default function registerVizDocPlugin(mb) {
           ribbonHandle.dispose();
           ribbonHandle = null;
         }
-        container.replaceChildren();
+        if (root.parentNode) root.parentNode.removeChild(root);
       },
     };
   }

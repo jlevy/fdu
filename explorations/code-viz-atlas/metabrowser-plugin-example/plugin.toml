@@ -2,7 +2,7 @@
 id = "vizdoc"
 name = "VizDoc Multi-Scale Ribbon"
 version = "0.1.0"
-description = "Retina-resolution multi-scale document ribbon (L2 FitStrip and L3 TileRibbon) over vizdoc-ir/1."
+description = "Retina-resolution multi-scale document ribbon (L3 TileRibbon) over vizdoc-ir/1."
 entry = "index.js"
 styles = "styles.css"
 extra_scripts = ["vizdoc.js"]

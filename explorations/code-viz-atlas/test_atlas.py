@@ -50,8 +50,8 @@ class TestCodeVizAtlas(unittest.TestCase):
             "docs/project/architecture/vizdoc-architecture.md",
         ):
             doc_p = REPO_ROOT / doc_rel
-            if doc_p.is_file():
-                paths.append(doc_p)
+            self.assertTrue(doc_p.is_file(), f"Expected governed VizDoc doc at {doc_rel}")
+            paths.append(doc_p)
         for path in paths:
             text = path.read_text(encoding="utf-8")
             self.assertIsNone(
@@ -73,7 +73,7 @@ class TestCodeVizAtlas(unittest.TestCase):
         m = re.search(r"pass\s+(\d+)", res.stdout)
         self.assertIsNotNone(m, f"Expected pass count in node --test output:\n{res.stdout}")
         assert m is not None
-        self.assertGreaterEqual(int(m.group(1)), 22)
+        self.assertGreaterEqual(int(m.group(1)), 24)
 
     def test_build_atlas_external_repo_with_placeholder_and_xss_filename(self) -> None:
         with tempfile.TemporaryDirectory(prefix="fdu-code-viz-ext-") as tmp:

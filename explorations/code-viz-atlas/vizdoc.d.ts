@@ -16,6 +16,7 @@ export type LodPresetKey = "retina" | "ultra" | "sketch";
 export type RenderMode = "omit" | "sketch" | "blend" | "text";
 export type MetaTone = "ok" | "warn" | "danger" | "accent" | "neutral";
 export type BudgetPool = "atlas" | "tile" | "fit";
+export type Canvas2DContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
 export interface DocDescriptor {
   id?: string | number;
@@ -54,9 +55,8 @@ export interface DocBlock {
   lang?: string;
   text?: string;
   lines?: Array<string | [number, number, boolean, string]>;
-  headers?: string[];
+  cols?: number;
   rows?: string[][];
-  colCount?: number;
   fields?: MetaField[];
   hasLandmark?: boolean;
   hasAlert?: boolean;
@@ -66,6 +66,7 @@ export interface DocBlock {
 export interface DisplayList {
   schema: "vizdoc-ir/1";
   complete: boolean;
+  contentStamp: string;
   docId: string;
   kind: DocKind;
   ft: string;
@@ -116,6 +117,14 @@ export interface LodPolicyOptions {
   dpr?: number;
 }
 
+export interface LodPolicySnapshot {
+  preset: LodPresetKey;
+  dpr: number;
+  rampPhysPx: number;
+  minLinePitchPx: number;
+  rules: Record<ElementClass, ElementRule>;
+}
+
 export interface LodPolicy {
   preset: LodPresetKey;
   label: string;
@@ -126,8 +135,29 @@ export interface LodPolicy {
   resolve(elementClass: ElementClass, cssFontPx: number, zoom?: number): LodResolution;
   setRule(elementClass: ElementClass, patch: Partial<ElementRule>): LodPolicy;
   cloneWith(patch?: LodPolicyOptions): LodPolicy;
-  toJSON(): Required<LodPolicyOptions>;
+  toJSON(): LodPolicySnapshot;
   hash(): string;
+}
+
+export interface TextMetricsCache {
+  ratios: { mono: number; sans: number; serif: number };
+  calibrate(fontMap: { mono?: string; sans?: string; serif?: string }): void;
+  clipMicro(str: string, maxW: number, pxSize: number, familyKind?: "mono" | "sans" | "serif" | boolean): string;
+}
+
+export interface DrawBatch {
+  push(
+    font: string,
+    fillStyle: string,
+    alpha: number,
+    baseline: CanvasTextBaseline | undefined,
+    align: CanvasTextAlign | undefined,
+    text: string,
+    x: number,
+    y: number
+  ): void;
+  flush(ctx: Canvas2DContext): { opCount: number; stateSwitches: number };
+  size(): number;
 }
 
 export interface SurfaceBudgetLimits {
@@ -149,6 +179,8 @@ export interface SurfaceBudgetStats {
 }
 
 export interface SurfaceBudget {
+  readonly caps: { atlas: number; tile: number; fit: number };
+  has(pool: BudgetPool, key: string): boolean;
   get<T = unknown>(pool: BudgetPool, key: string): T | null;
   put(pool: BudgetPool, key: string, surface: unknown, bytes: number, onEvict?: (key: string) => void): boolean;
   delete(pool: BudgetPool, key: string): boolean;
@@ -175,6 +207,7 @@ export interface ThemePalette {
   accent?: string;
   accentSoft?: string;
   codeBg?: string;
+  tintColors?: string[];
   statusError?: string;
   statusWarn?: string;
   statusOk?: string;
@@ -195,12 +228,19 @@ export interface FitStripGeom {
   cacheHit: boolean;
 }
 
-export interface TileResult {
+export interface RenderedTileResult {
   surface: HTMLCanvasElement | OffscreenCanvas;
   bytes: number;
   rasterMs: number;
-  cacheHit?: boolean;
-  key?: string;
+  wCss: number;
+  hCss: number;
+}
+
+export interface CachedTileResult {
+  surface: HTMLCanvasElement | OffscreenCanvas;
+  cacheHit: boolean;
+  rasterMs: number;
+  key: string;
 }
 
 export interface TileRibbonHandle {
@@ -236,7 +276,7 @@ export interface CardAtlas {
   pageSize: number;
   beginFrame(activeMipStep?: number, ownerId?: string): void;
   drawCard(
-    ctx: CanvasRenderingContext2D,
+    ctx: Canvas2DContext,
     destX: number,
     destY: number,
     destW: number,
@@ -245,7 +285,7 @@ export interface CardAtlas {
     mipStep: number,
     cacheKey: string,
     dpr: number,
-    drawBaseFn: (ctx: CanvasRenderingContext2D, w: number, h: number, mipStep: number) => void,
+    drawBaseFn: (ctx: Canvas2DContext, w: number, h: number, mipStep: number) => void,
     onDirty?: () => void
   ): boolean;
   cancelPending(): void;
@@ -278,29 +318,62 @@ export const ZOOM_BUCKET_RATIO: number;
 export const ELEMENT_CLASSES: readonly ElementClass[];
 export const LOD_PRESETS: Readonly<Record<LodPresetKey, unknown>>;
 export const TINT: Readonly<Record<string, number>>;
-
-export const metrics: {
-  ratios: { mono: number; sans: number; serif: number };
-  calibrate(fontMap: { mono?: string; sans?: string; serif?: string }): void;
-  clipMicro(str: string, maxW: number, pxSize: number, familyKind?: "mono" | "sans" | "serif" | boolean): string;
-};
+export const metrics: TextMetricsCache;
 
 export function createLodPolicy(presetOrOpt?: LodPresetKey | LodPolicyOptions, explicitDpr?: number): LodPolicy;
+export function createTextMetricsCache(): TextMetricsCache;
+export function createDrawBatch(): DrawBatch;
 export function createSurfaceBudget(limits?: SurfaceBudgetLimits): SurfaceBudget;
 export function createCardAtlas(budget: SurfaceBudget, telemetry?: Record<string, number> | null, opts?: Record<string, unknown>): CardAtlas;
 export function createTileCache(registry: VizDocRegistry, opts?: Record<string, unknown>): {
   maxTiles: number;
-  getTile(dl: DisplayList, tileIdx: number, tileCssW: number, zoomBucket: number, theme: ThemePalette, lodPolicy: LodPolicy, extraOpts?: Record<string, unknown>): TileResult | null;
+  getTile(dl: DisplayList, tileIdx: number, tileCssW: number, zoomBucket: number, theme: ThemePalette, lodPolicy: LodPolicy, extraOpts?: Record<string, unknown>): CachedTileResult | null;
   activeCount(): number;
   clear(): void;
 };
 export function buildDisplayList(docDesc: DocDescriptor, rawText?: string | null): DisplayList;
 export function createRegistry(opts?: { budgetLimits?: SurfaceBudgetLimits; maxDisplayLists?: number; atlasOpts?: Record<string, unknown> }): VizDocRegistry;
 export function renderFitStrip(canvas: HTMLCanvasElement | OffscreenCanvas, displayList: DisplayList, theme: ThemePalette, lodPolicy: LodPolicy, opts?: Record<string, unknown>): FitStripGeom | null;
-export function renderRetinaTile(displayList: DisplayList, tileIdx: number, tileCssW: number, zoom: number, theme: ThemePalette, lodPolicy: LodPolicy, opts?: Record<string, unknown>): TileResult | null;
+export function renderRetinaTile(displayList: DisplayList, tileIdx: number, tileCssW: number, zoom: number, theme: ThemePalette, lodPolicy: LodPolicy, opts?: Record<string, unknown>): RenderedTileResult | null;
 export function mountTileRibbon(container: HTMLElement, opts?: Record<string, unknown>): TileRibbonHandle | null;
 export function quantizeZoomBucket(zoom: number): number;
 export function zoomForBucket(bucket: number): number;
 export function selectMipStep(scaleFactor: number): number;
 export function splitTextChunks(text: string, maxCodeUnits?: number): string[];
 export function groupMarkdownSections(displayList: DisplayList, targetLines?: number): DomSectionSpec[];
+
+export interface VizDocModule {
+  SCHEMA_VERSION: typeof SCHEMA_VERSION;
+  TEXT_NODE_MAX_LENGTH: typeof TEXT_NODE_MAX_LENGTH;
+  SYNTAX_HIGHLIGHT_MAX_BYTES: typeof SYNTAX_HIGHLIGHT_MAX_BYTES;
+  MARKDOWN_SECTION_LINES: typeof MARKDOWN_SECTION_LINES;
+  TILE_CSS_HEIGHT: typeof TILE_CSS_HEIGHT;
+  MAX_CACHED_TILES: typeof MAX_CACHED_TILES;
+  MAX_DISPLAY_LISTS: typeof MAX_DISPLAY_LISTS;
+  DEFAULT_BUDGET_LIMITS: typeof DEFAULT_BUDGET_LIMITS;
+  MIP_STEPS: typeof MIP_STEPS;
+  ZOOM_BUCKET_RATIO: typeof ZOOM_BUCKET_RATIO;
+  ELEMENT_CLASSES: typeof ELEMENT_CLASSES;
+  LOD_PRESETS: typeof LOD_PRESETS;
+  TINT: typeof TINT;
+  metrics: typeof metrics;
+  createLodPolicy: typeof createLodPolicy;
+  createTextMetricsCache: typeof createTextMetricsCache;
+  createDrawBatch: typeof createDrawBatch;
+  createSurfaceBudget: typeof createSurfaceBudget;
+  createCardAtlas: typeof createCardAtlas;
+  renderFitStrip: typeof renderFitStrip;
+  renderRetinaTile: typeof renderRetinaTile;
+  createTileCache: typeof createTileCache;
+  mountTileRibbon: typeof mountTileRibbon;
+  buildDisplayList: typeof buildDisplayList;
+  createRegistry: typeof createRegistry;
+  quantizeZoomBucket: typeof quantizeZoomBucket;
+  zoomForBucket: typeof zoomForBucket;
+  selectMipStep: typeof selectMipStep;
+  splitTextChunks: typeof splitTextChunks;
+  groupMarkdownSections: typeof groupMarkdownSections;
+}
+
+declare const VizDoc: VizDocModule;
+export default VizDoc;

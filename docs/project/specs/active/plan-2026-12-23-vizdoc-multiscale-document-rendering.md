@@ -1,10 +1,10 @@
 # Feature: VizDoc Multi-Scale Retina Document Rendering
 
-**Date:** 2026-12-23 (last updated 2026-12-23)
+**Date:** 2026-12-23 (last updated 2026-12-24)
 
 **Author:** fdu project
 
-**Status:** Draft
+**Status:** Completed
 
 ## Overview
 
@@ -478,27 +478,25 @@ VizDoc lives under `explorations/`, ready to wire directly into CI upon promotio
   - **Follow-on PR(s) (separate or stacked after visual review):** Phase 2 `VizDoc`
     architecture specification and Phase 3 hardening and extraction-ready packaging.
 
-## Open Questions
+## Settled Decisions
 
-1. **Default Reader left-rail mode:** Should the Reader open in `L2: FitStrip` with an
-   immediate zoom gesture into `L3: TileRibbon`, or open in `L3: TileRibbon` at an
-   auto-fit zoom that smoothly zooms in on wheel/pinch?
-   Phase 1 prototypes both behind an instant toggle so visual review settles the default
-   from direct feel.
-2. **Retina micro-text floor by element and typeface:** What exact `textPhysPx`
-   thresholds feel cleanest on `2×` and `3×` macOS Retina displays for `PT Serif` body
-   text versus `Source Sans 3` headings versus monospace code?
-   Phase 1’s live `LodPolicy` sliders let the user tune and pick exact values
-   empirically.
-3. **Main-thread time slicing versus Web Worker `OffscreenCanvas`:** Does main-thread
-   `<= 6 ms` idle slicing already keep 60 fps on 10k-line files, or does a Worker pool
-   justify its serialization and Safari webfont-loading complexity?
-   Decided strictly by Phase 1 and 2 measurements.
-4. **Long-term `DisplayList` production site:** When lifted into `metabrowser` as a
-   plugin or used standalone, should `vizdoc-ir/1` optionally be emitted server-side so
-   `CardAtlas` and `FitStrip` avoid shipping raw file bodies over HTTP, while keeping
-   `VizDoc.buildDisplayList()` in JS for offline bundles?
-   Locked in Phase 2.
+All four initial design questions were resolved by Phase 1 visual review and Phase 2
+cross-engine measurements (detailed in
+[vizdoc-architecture.md](../../architecture/vizdoc-architecture.md)):
+
+1. **Default Reader left-rail mode:** Opens in `L2: FitStrip` for whole-document
+   orientation with an instant toggle and wheel zoom into `L3: TileRibbon`.
+2. **Retina micro-text floor:** Locked in the `Retina Text` preset (`title: 3.6`,
+   `codeLandmark: 3.8`, `heading/frontmatter: 4.0`, `table: 4.2`, `prose/code: 4.4`,
+   `diagram: 4.6`, `rampPhysPx: 1.5`).
+3. **Main-thread time slicing versus Web Worker `OffscreenCanvas`:** Main-thread `6 ms`
+   frame slicing remains the default because cold `512 px` Retina tiles measure
+   `0.3–1.1 ms` in macOS WebKit and `2.7–6.7 ms` in headless software Chrome; pure
+   `buildDisplayList` remains Worker-compatible for future >50k-line files.
+4. **Standalone and `metabrowser` plugin boundary:** Delivered as zero-dependency
+   `vizdoc.js` + Node ESM facade (`vizdoc.mjs`) + `vizdoc.d.ts` + JavaScript-only
+   `metabrowser-plugin-example/` implementing staged-handoff `cancelPending()` and
+   `dispose()`.
 
 ## References
 
