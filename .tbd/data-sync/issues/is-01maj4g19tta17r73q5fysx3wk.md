@@ -5,7 +5,7 @@ title: "Tier 2 Linux Cloud Execution: validate v0.8.0 -> post-Tier-1, refresh in
 kind: epic
 status: in_progress
 priority: 1
-version: 13
+version: 14
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
 delegate: claude-code@vm
 labels:
@@ -23,7 +23,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-23T19:01:53.079Z
-updated_at: 2026-12-23T20:53:04.363Z
+updated_at: 2026-12-23T20:56:28.839Z
 started_at: 2026-12-23T19:28:12.970Z
 ---
 Execute Performance Campaign 3 Tier 2 on a dedicated quiet Linux cloud instance (x86_64 or arm64, local ext4/xfs NVMe) following docs/project/guides/performance-tier-2-linux-handoff.md: Phase A paired validation (exp-249..exp-253), Phase B floor scoreboard (fdu-z2h6) + peer comparisons + Linux performance index (fdu-iwmq), Phase C Linux-only 1-hour blocks (H197/fdu-tzv3, H177, H170/fdu-lz25, conditional fdu-78q6, fdu-dmcv, fdu-pdne PGO), and Phase D public docs refresh (README.md#speed and docs/performance-measurements.md).
@@ -53,3 +53,6 @@ REPORTING (maintainer request, 2026-12-23): clear metrics on everything, the per
  - Then, quiet and one at a time: Linux floor scoreboard (fdu-z2h6), Linux peer comparison (fdu-pxb7), Linux performance index with v0.8.0 and the new build (fdu-iwmq). The committed Linux floor is 0.5.0-dev and the peer table pre-0.3.0. If they finish after the merge, deliver them as their own PR. The Linux subject set lacks a readable system-prefix tree, so check what ranking claims it can support before writing any.
 PATCH RELEASE (maintainer: "will probably want" one, performance only): PREPARE ONLY. Run make semver-check for a patch against v0.8.0, draft the changelog and release notes for 0.8.1 from recorded evidence, list the two fixed regressions only if they ever shipped (they did not: v0.8.0 lacks them). No version bump on main, tag, publish, or release approval without the maintainer's explicit go-ahead for that release.
 PUBLIC API (maintainer, 2026-12-23): treat it as fixed. "If there are strong reasons to change the API, we can consider it, but I don't think there should be." make semver-check must pass as a patch at the final head before any merge. A failure blocks the merge: restore the old surface, or bring the reason to the maintainer; never waive it.
+GATE RESULT at eabdadd93 (2026-12-23, logs in /var/tmp/fdu-gate): cross-lint, candidate, QA harness, peers 24/24, pty 38/38, terminal, correctness (30/30, 30/30, 90/90, both breaks caught), path-independence-full 23,804 cases, and `make -k check -o supply-chain` (5,826 Rust tests, 0 failed) passed; only npm-audit signatures failed there (blocked host, same on main).
+UNMET: 5 of 7 automount tests SKIP here, identically on main: this kernel is built without autofs, and CI skips them too (not root). The stack refactors the walk code that carries the automount flag, so this is a real gap against linux-host-gate.md step 3. Condition (a) is therefore NOT met on this machine and this blocks the merge until either the tests run as root on a machine with autofs, with 0 skipped at the final head, or the maintainer explicitly accepts the gap in the conversation. Do not decide it for them. Adding a CI workflow for it needs their approval too.
+path-independence-full needs `make parity-venv` first in a fresh checkout.
