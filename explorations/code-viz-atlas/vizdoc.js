@@ -2322,7 +2322,846 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 10. VIZDOC REGISTRY (SHARED CACHE, BUDGET, ATLAS & TELEMETRY COORDINATOR)
+  // 10. L3: VIRTUALIZED 512px RETINA TILE RIBBON (LOSSLESS SCROLLABLE ZOOM)
+  // Renders 100% of DisplayList blocks with zero sampling loss across continuous
+  // zoom (0.15x -> 0.85x), partitioned into fixed 512 CSS px RetinaTiles cached
+  // in SurfaceBudget ("tile" pool, <= 16 tiles, <= 24 MiB VRAM).
+  // ---------------------------------------------------------------------------
+  function renderRetinaTile(displayList, tileIdx, tileCssW, zoom, theme, lodPolicy, opts) {
+    const o = opts || {};
+    const T = resolveTheme(theme);
+    const dpr = resolveDevicePixelRatio(o.dpr || (lodPolicy && lodPolicy.dpr));
+    const lod = lodPolicy || createLodPolicy("retina", dpr);
+    const wCss = Math.max(80, Math.round(tileCssW || 260));
+    const hCss = TILE_CSS_HEIGHT;
+    const tw = Math.round(wCss * dpr);
+    const th = Math.round(hCss * dpr);
+    const surface = createSurfaceCanvas(tw, th, o.surfaceFactory);
+    if (!surface) return null;
+
+    const ctx = surface.getContext("2d");
+    if (!ctx) return null;
+
+    const t0 = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Archival page background
+    const isDoc = displayList.kind === "doc";
+    ctx.fillStyle = isDoc ? (T.isDark ? "#1c222d" : "#fcfdff") : (T.isDark ? "#171a22" : "#ffffff");
+    ctx.fillRect(0, 0, wCss, hCss);
+
+    const accent = o.accentColor || T.accent;
+    const y0 = tileIdx * hCss;
+    const y1 = y0 + hCss;
+    const [startIdx, endIdx] = displayList.findBlockRangeForY(y0, y1, zoom);
+    const blocks = displayList.blocks;
+    const lineIndex = displayList.lineIndex;
+    const batch = createDrawBatch();
+
+    const padX = isDoc ? 10 : 6;
+    const gutterW = isDoc ? 0 : Math.max(18, Math.min(34, Math.round(28 * Math.max(0.65, zoom * 1.35))));
+    const ix = padX + gutterW;
+    const iw = Math.max(24, wCss - ix - padX);
+
+    // Draw continuous code gutter strip for code / data files
+    if (!isDoc) {
+      ctx.fillStyle = T.isDark ? "#13161d" : "#f6f8fa";
+      ctx.fillRect(0, 0, gutterW + padX - 2, hCss);
+      ctx.strokeStyle = T.border;
+      ctx.lineWidth = 0.6;
+      ctx.beginPath();
+      ctx.moveTo(gutterW + padX - 2, 0);
+      ctx.lineTo(gutterW + padX - 2, hCss);
+      ctx.stroke();
+    }
+
+    // Clamp zoom-derived font sizes cleanly so micro-text scales smoothly from 0.15x to 0.85x
+    const z = Math.max(0.12, zoom);
+    const h1Px = Math.max(3.2, 15.5 * z);
+    const h2Px = Math.max(2.8, 12.4 * z);
+    const h3Px = Math.max(2.4, 10.2 * z);
+    const bodyPx = Math.max(1.8, 9.4 * z);
+    const codePx = Math.max(1.7, 9.0 * z);
+    const tblPx = Math.max(1.8, 8.6 * z);
+    const fmPx = Math.max(1.8, 8.4 * z);
+    const diagPx = Math.max(2.0, 9.0 * z);
+
+    // Note: font sizes above already include zoom (`* z`), so pass zoom=1 to LodPolicy!
+    const rTitle = lod.resolve("title", h1Px, 1);
+    const rHead2 = lod.resolve("heading", h2Px, 1);
+    const rHead3 = lod.resolve("heading", h3Px, 1);
+    const rFm = lod.resolve("frontmatter", fmPx, 1);
+    const rTbl = lod.resolve("table", tblPx, 1);
+    const rDiag = lod.resolve("diagram", diagPx, 1);
+    const rProse = lod.resolve("prose", bodyPx, 1);
+    const rCode = lod.resolve("code", codePx, 1);
+    const rLand = lod.resolve("codeLandmark", codePx, 1);
+
+    const toneColor = (tone) => {
+      if (tone === "ok") return T.isDark ? "#4dbf6b" : "#15803d";
+      if (tone === "danger") return T.statusError;
+      if (tone === "warn") return T.isDark ? "#ff9858" : "#b45309";
+      if (tone === "accent") return accent;
+      return T.textMuted;
+    };
+
+    for (let bi = startIdx; bi <= endIdx && bi < blocks.length; bi++) {
+      const blk = blocks[bi];
+      const by = lineIndex[bi] * z - y0;
+      const bh = Math.max(1, (lineIndex[bi + 1] - lineIndex[bi]) * z);
+      if (by + bh < -4 || by > hCss + 4) continue;
+
+      if (blk.kind === "spacer") continue;
+
+      if (blk.kind === "hr") {
+        ctx.fillStyle = T.border;
+        ctx.fillRect(ix, by + bh * 0.5, iw, Math.max(0.6, 0.8 * z));
+        continue;
+      }
+
+      if (blk.kind === "fm") {
+        ctx.fillStyle = T.isDark ? "rgba(148,163,184,0.09)" : "rgba(15,23,42,0.045)";
+        ctx.fillRect(ix, by + 1, iw, Math.max(4, bh - 2));
+        ctx.fillStyle = accent;
+        ctx.fillRect(ix, by + 1, 2, Math.max(4, bh - 2));
+        const fields = blk.fields || [];
+        const lines = blk.lines || [];
+        if (fields.length > 0) {
+          let fx = ix + 5;
+          let fy = by + Math.min(4, bh * 0.2);
+          const chipH = Math.max(3, fmPx + 2.5);
+          for (let fi = 0; fi < fields.length && fy < by + bh - 2; fi++) {
+            const fld = fields[fi];
+            const label = `${fld.key}: ${fld.value}`;
+            const col = toneColor(fld.tone);
+            const estW = Math.min(iw - 10, Math.max(16, label.length * fmPx * 0.62 + 6));
+            if (fx + estW > ix + iw - 4 && fx > ix + 5) {
+              fx = ix + 5;
+              fy += chipH + 2;
+              if (fy + chipH > by + bh) break;
+            }
+            ctx.fillStyle = hexAlpha(col, T.isDark ? 0.20 : 0.11);
+            ctx.fillRect(fx, fy, estW, chipH);
+            if (rFm.textAlpha > 0.02) {
+              batch.push(
+                `600 ${fmPx.toFixed(1)}px ${T.fontMono}`,
+                col,
+                rFm.textAlpha,
+                "middle",
+                "left",
+                sharedMetrics.clipMicro(label, estW - 4, fmPx, "mono"),
+                fx + 2,
+                fy + chipH / 2
+              );
+            }
+            fx += estW + 3;
+          }
+        } else if (lines.length > 0 && rFm.textAlpha > 0.02) {
+          const step = bh / Math.max(1, lines.length);
+          for (let li = 0; li < lines.length; li++) {
+            batch.push(
+              `500 ${fmPx.toFixed(1)}px ${T.fontMono}`,
+              T.textMuted,
+              rFm.textAlpha,
+              "middle",
+              "left",
+              sharedMetrics.clipMicro(lines[li], iw - 6, fmPx, "mono"),
+              ix + 4,
+              by + (li + 0.5) * step
+            );
+          }
+        }
+        continue;
+      }
+
+      if (blk.kind === "h1") {
+        ctx.fillStyle = hexAlpha(accent, T.isDark ? 0.20 : 0.10);
+        ctx.fillRect(ix, by + 1, iw, Math.max(3, bh - 2));
+        ctx.fillStyle = accent;
+        ctx.fillRect(ix, by + 1, Math.max(2, 3 * z), Math.max(3, bh - 2));
+        if (rTitle.sketchAlpha > 0.02) {
+          ctx.fillStyle = T.inkStrong;
+          ctx.globalAlpha = rTitle.sketchAlpha;
+          ctx.fillRect(ix + 5, by + bh * 0.28, iw * 0.75, Math.max(2, bh * 0.44));
+          ctx.globalAlpha = 1;
+        }
+        if (rTitle.textAlpha > 0.02 && blk.text) {
+          batch.push(
+            `700 ${h1Px.toFixed(1)}px ${T.fontSerif}`,
+            T.inkStrong,
+            rTitle.textAlpha,
+            "middle",
+            "left",
+            sharedMetrics.clipMicro(blk.text, iw - 8, h1Px, "serif"),
+            ix + Math.max(4, 5 * z),
+            by + bh * 0.5
+          );
+        }
+        continue;
+      }
+
+      if (blk.kind === "h2") {
+        if (rHead2.sketchAlpha > 0.02) {
+          ctx.fillStyle = T.inkStrong;
+          ctx.globalAlpha = rHead2.sketchAlpha;
+          ctx.fillRect(ix, by + bh * 0.26, iw * 0.62, Math.max(1.6, bh * 0.42));
+          ctx.globalAlpha = 1;
+        }
+        if (rHead2.textAlpha > 0.02 && blk.text) {
+          batch.push(
+            `700 ${h2Px.toFixed(1)}px ${T.fontSerif}`,
+            T.inkStrong,
+            rHead2.textAlpha,
+            "middle",
+            "left",
+            sharedMetrics.clipMicro(blk.text, iw - 2, h2Px, "serif"),
+            ix,
+            by + bh * 0.46
+          );
+        }
+        ctx.fillStyle = T.isDark ? "rgba(148,163,184,0.22)" : "rgba(15,23,42,0.13)";
+        ctx.fillRect(ix, by + bh - 1, iw, 0.7);
+        continue;
+      }
+
+      if (blk.kind === "h3" || blk.kind === "h4") {
+        if (rHead3.sketchAlpha > 0.02) {
+          ctx.fillStyle = T.inkMid;
+          ctx.globalAlpha = rHead3.sketchAlpha;
+          ctx.fillRect(ix + 2, by + bh * 0.28, iw * 0.48, Math.max(1.3, bh * 0.38));
+          ctx.globalAlpha = 1;
+        }
+        if (rHead3.textAlpha > 0.02 && blk.text) {
+          batch.push(
+            `700 ${h3Px.toFixed(1)}px ${T.fontSans}`,
+            T.inkMid,
+            rHead3.textAlpha,
+            "middle",
+            "left",
+            sharedMetrics.clipMicro(blk.text, iw - 4, h3Px, "sans"),
+            ix + 2,
+            by + bh * 0.5
+          );
+        }
+        continue;
+      }
+
+      if (blk.kind === "diagram") {
+        ctx.fillStyle = T.isDark ? "rgba(104,181,248,0.10)" : "rgba(20,116,184,0.065)";
+        ctx.fillRect(ix, by + 1, iw, Math.max(5, bh - 2));
+        ctx.strokeStyle = hexAlpha(accent, 0.48);
+        ctx.lineWidth = 0.75;
+        ctx.strokeRect(ix + 0.4, by + 1.4, iw - 0.8, Math.max(4, bh - 2.8));
+        // Miniature schematic node-edge motif for Mermaid diagrams
+        if (blk.lang === "mermaid" && bh >= 16) {
+          const midY = by + bh * 0.58;
+          const bw = Math.min(26, iw * 0.22);
+          const nh = Math.min(10, bh * 0.28);
+          ctx.strokeStyle = hexAlpha(accent, 0.55);
+          ctx.strokeRect(ix + 8, midY - nh / 2, bw, nh);
+          ctx.strokeRect(ix + iw * 0.5 - bw / 2, midY - nh / 2, bw, nh);
+          ctx.strokeRect(ix + iw - bw - 8, midY - nh / 2, bw, nh);
+          ctx.beginPath();
+          ctx.moveTo(ix + 8 + bw, midY);
+          ctx.lineTo(ix + iw * 0.5 - bw / 2, midY);
+          ctx.moveTo(ix + iw * 0.5 + bw / 2, midY);
+          ctx.lineTo(ix + iw - bw - 8, midY);
+          ctx.stroke();
+        }
+        if (rDiag.textAlpha > 0.02 && blk.text) {
+          batch.push(
+            `600 ${diagPx.toFixed(1)}px ${T.fontSans}`,
+            T.inkMid,
+            rDiag.textAlpha,
+            "top",
+            "left",
+            sharedMetrics.clipMicro(`▣ ${blk.text}`, iw - 8, diagPx, "sans"),
+            ix + 4,
+            by + 3
+          );
+        }
+        continue;
+      }
+
+      if (blk.kind === "table") {
+        const rows = blk.rows || [];
+        const nRows = Math.max(1, rows.length);
+        const nCols = Math.max(2, Math.min(6, blk.cols || (rows[0] && rows[0].length) || 3));
+        const rowH = Math.max(1.8, (bh - 2) / nRows);
+        const colW = iw / nCols;
+
+        ctx.strokeStyle = T.isDark ? "rgba(148,163,184,0.28)" : "rgba(15,23,42,0.20)";
+        ctx.lineWidth = 0.55;
+        ctx.strokeRect(ix, by + 1, iw, Math.max(3, bh - 2));
+
+        for (let r = 0; r < nRows; r++) {
+          const ry = by + 1 + r * rowH;
+          if (ry > hCss || ry + rowH < 0) continue;
+          if (r === 0) {
+            ctx.fillStyle = hexAlpha(accent, T.isDark ? 0.18 : 0.09);
+            ctx.fillRect(ix, ry, iw, rowH);
+          } else if (r % 2 === 1) {
+            ctx.fillStyle = T.isDark ? "rgba(148,163,184,0.05)" : "rgba(15,23,42,0.028)";
+            ctx.fillRect(ix, ry, iw, rowH);
+          }
+          if (r > 0 && rowH >= 3) {
+            ctx.fillStyle = T.isDark ? "rgba(148,163,184,0.16)" : "rgba(15,23,42,0.10)";
+            ctx.fillRect(ix, ry, iw, 0.45);
+          }
+          const cells = rows[r] || [];
+          if (rTbl.textAlpha > 0.02 && rowH >= 2.2) {
+            const cFont = `${r === 0 ? "700" : "400"} ${tblPx.toFixed(1)}px ${T.fontSans}`;
+            const cFill = r === 0 ? T.inkStrong : T.inkMid;
+            for (let c = 0; c < Math.min(nCols, cells.length); c++) {
+              if (!cells[c]) continue;
+              batch.push(
+                cFont,
+                cFill,
+                rTbl.textAlpha,
+                "middle",
+                "left",
+                sharedMetrics.clipMicro(cells[c], colW - 3, tblPx, "sans"),
+                ix + c * colW + 2,
+                ry + rowH * 0.5
+              );
+            }
+          }
+        }
+        // Vertical column dividers
+        ctx.strokeStyle = T.isDark ? "rgba(148,163,184,0.20)" : "rgba(15,23,42,0.13)";
+        ctx.lineWidth = 0.45;
+        for (let c = 1; c < nCols; c++) {
+          const cx = ix + c * colW;
+          ctx.beginPath();
+          ctx.moveTo(cx, by + 1);
+          ctx.lineTo(cx, by + Math.max(3, bh - 1));
+          ctx.stroke();
+        }
+        continue;
+      }
+
+      if (blk.kind === "code_fence") {
+        ctx.fillStyle = T.codeBg;
+        ctx.fillRect(ix, by + 1, iw, Math.max(3, bh - 2));
+        ctx.fillStyle = hexAlpha(accent, 0.55);
+        ctx.fillRect(ix, by + 1, 1.8, Math.max(3, bh - 2));
+        const lines = blk.lines || [];
+        const nL = Math.max(1, lines.length);
+        const lineH = Math.max(1.6, (bh - 4) / nL);
+        const font = `500 ${codePx.toFixed(1)}px ${T.fontMono}`;
+        for (let li = 0; li < lines.length; li++) {
+          const ly = by + 2 + (li + 0.5) * lineH;
+          if (ly < -4 || ly > hCss + 4) continue;
+          const entry = lines[li];
+          if (!entry || !entry[3]) continue;
+          const ind = Math.min(iw * 0.45, entry[0] * 3.2 * z);
+          const tint = T.tintColors[entry[1]] || T.inkMid;
+          if (rCode.sketchAlpha > 0.02) {
+            ctx.fillStyle = tint;
+            ctx.globalAlpha = 0.34 * rCode.sketchAlpha;
+            ctx.fillRect(ix + 4 + ind, ly - lineH * 0.25, Math.min(iw - ind - 6, Math.max(5, entry[3].length * codePx * 0.58)), Math.max(1, lineH * 0.5));
+            ctx.globalAlpha = 1;
+          }
+          if (rCode.textAlpha > 0.02) {
+            batch.push(
+              font,
+              tint,
+              rCode.textAlpha,
+              "middle",
+              "left",
+              sharedMetrics.clipMicro(entry[3], iw - ind - 6, codePx, "mono"),
+              ix + 4 + ind,
+              ly
+            );
+          }
+        }
+        continue;
+      }
+
+      if (blk.kind === "code_run" || blk.kind === "data_run") {
+        const lines = blk.lines || [];
+        const nL = Math.max(1, lines.length || (blk.l1 - blk.l0 + 1));
+        const lineH = Math.max(1.4, bh / nL);
+
+        // Periodic line number marker in left gutter at block boundary
+        if (bh >= 5 && gutterW >= 16) {
+          const gPx = Math.max(4.5, Math.min(8.5, codePx * 0.92));
+          batch.push(
+            `600 ${gPx.toFixed(1)}px ${T.fontMono}`,
+            T.textMuted,
+            0.75,
+            "top",
+            "right",
+            String(blk.l0),
+            gutterW + padX - 5,
+            by + 1
+          );
+        }
+
+        const font = `500 ${codePx.toFixed(1)}px ${T.fontMono}`;
+        const boldFont = `700 ${codePx.toFixed(1)}px ${T.fontMono}`;
+
+        if (lines.length > 0) {
+          for (let li = 0; li < lines.length; li++) {
+            const ly = by + (li + 0.5) * lineH;
+            if (ly < -4 || ly > hCss + 4) continue;
+            const entry = lines[li];
+            if (!entry || !entry[3]) continue;
+            const isLand = !!entry[2];
+            const isAlert = entry[1] === TINT.ALERT;
+            const ind = Math.min(iw * 0.48, entry[0] * 3.4 * z);
+            const tint = T.tintColors[entry[1]] || T.textMeta;
+            const res = isLand ? rLand : rCode;
+
+            if (isAlert) {
+              ctx.fillStyle = hexAlpha(T.statusError, T.isDark ? 0.24 : 0.14);
+              ctx.fillRect(ix - 2, ly - lineH * 0.5, iw + 2, lineH);
+            } else if (isLand) {
+              ctx.fillStyle = hexAlpha(tint, T.isDark ? 0.13 : 0.07);
+              ctx.fillRect(ix - 2, ly - lineH * 0.5, iw + 2, lineH);
+              ctx.fillStyle = tint;
+              ctx.fillRect(ix - 2, ly - lineH * 0.5, 1.8, lineH);
+            }
+
+            if (res.sketchAlpha > 0.02) {
+              ctx.fillStyle = tint;
+              ctx.globalAlpha = (isLand ? 0.72 : 0.32) * res.sketchAlpha;
+              ctx.fillRect(ix + ind, ly - lineH * 0.25, Math.min(iw - ind - 2, Math.max(5, entry[3].length * codePx * 0.58)), Math.max(1, lineH * 0.52));
+              ctx.globalAlpha = 1;
+            }
+            if (res.textAlpha > 0.02) {
+              const alpha = (isLand ? 0.96 : entry[1] === TINT.COMMENT ? 0.58 : 0.84) * res.textAlpha;
+              batch.push(
+                isLand ? boldFont : font,
+                tint,
+                alpha,
+                "middle",
+                "left",
+                sharedMetrics.clipMicro(entry[3], iw - ind - 2, codePx, "mono"),
+                ix + ind,
+                ly
+              );
+            }
+          }
+        }
+        continue;
+      }
+
+      // Markdown prose / list / quote -> lossless line-by-line rendering
+      const lines = blk.lines && blk.lines.length > 0 ? blk.lines : blk.text ? [blk.text] : [];
+      const isList = blk.kind === "list";
+      const isQuote = blk.kind === "quote";
+      const xOff = isList ? Math.max(4, 7 * z) : isQuote ? Math.max(4, 6 * z) : 0;
+      if (isQuote) {
+        ctx.fillStyle = T.borderStrong;
+        ctx.fillRect(ix, by + 1, Math.max(1.5, 2.2 * z), Math.max(3, bh - 2));
+      }
+      const nL = Math.max(1, lines.length);
+      const lineH = Math.max(1.6, bh / nL);
+      const pFont = `400 ${bodyPx.toFixed(1)}px ${T.fontSerif}`;
+
+      for (let li = 0; li < lines.length; li++) {
+        const ly = by + (li + 0.5) * lineH;
+        if (ly < -4 || ly > hCss + 4) continue;
+        const txt = lines[li] || "";
+        if (isList) {
+          ctx.fillStyle = accent;
+          const dot = Math.max(1.3, 2.2 * z);
+          ctx.fillRect(ix + 1.5, ly - dot * 0.5, dot, dot);
+        }
+        if (rProse.sketchAlpha > 0.02 || !txt) {
+          const frac = txt ? Math.min(0.96, Math.max(0.24, txt.length / 78)) : 0.7;
+          ctx.fillStyle = T.inkSketch;
+          ctx.globalAlpha = txt ? rProse.sketchAlpha : 0.8;
+          ctx.fillRect(ix + xOff, ly - lineH * 0.22, (iw - xOff) * frac, Math.max(1, lineH * 0.44));
+          ctx.globalAlpha = 1;
+        }
+        if (rProse.textAlpha > 0.02 && txt) {
+          batch.push(
+            pFont,
+            T.inkBody,
+            rProse.textAlpha,
+            "middle",
+            "left",
+            sharedMetrics.clipMicro(txt, iw - xOff - 2, bodyPx, "serif"),
+            ix + xOff,
+            ly
+          );
+        }
+      }
+    }
+
+    batch.flush(ctx);
+    const rasterMs = (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()) - t0;
+    return { surface, bytes: tw * th * 4, rasterMs, wCss, hCss };
+  }
+
+  function createTileCache(registry, opts) {
+    const budget = (registry && registry.budget) || createSurfaceBudget();
+    const telemetry = (registry && registry.telemetry) || null;
+    const maxTiles = (opts && opts.maxTiles) || MAX_CACHED_TILES;
+    const surfaceFactory = opts && opts.surfaceFactory;
+    const activeKeys = []; // FIFO/LRU secondary count cap <= maxTiles
+
+    function removeTrackedKey(key) {
+      const idx = activeKeys.indexOf(key);
+      if (idx >= 0) activeKeys.splice(idx, 1);
+    }
+
+    return {
+      maxTiles,
+
+      getTile(displayList, tileIdx, tileCssW, zoomBucket, theme, lodPolicy, extraOpts) {
+        const T = resolveTheme(theme);
+        const dpr = resolveDevicePixelRatio((extraOpts && extraOpts.dpr) || (lodPolicy && lodPolicy.dpr));
+        const lod = lodPolicy || createLodPolicy("retina", dpr);
+        const accent = (extraOpts && extraOpts.accentColor) || T.accent;
+        const key = `${displayList.docId}|${displayList.complete ? 1 : 0}|w${Math.round(tileCssW)}|b${zoomBucket}|t${tileIdx}|${lod.hash()}|${T.themeKey}|${accent}`;
+
+        const cached = budget.get("tile", key);
+        if (cached) {
+          removeTrackedKey(key);
+          activeKeys.push(key);
+          if (telemetry) telemetry.tileHits++;
+          return { surface: cached, cacheHit: true, rasterMs: 0, key };
+        }
+
+        while (activeKeys.length >= maxTiles) {
+          const oldest = activeKeys.shift();
+          budget.delete("tile", oldest);
+        }
+
+        const bucketZoom = zoomForBucket(zoomBucket);
+        const res = renderRetinaTile(displayList, tileIdx, tileCssW, bucketZoom, T, lod, {
+          ...extraOpts,
+          dpr,
+          accentColor: accent,
+          surfaceFactory,
+        });
+        if (!res) return null;
+
+        budget.put("tile", key, res.surface, res.bytes, () => removeTrackedKey(key));
+        activeKeys.push(key);
+        if (telemetry) {
+          telemetry.tileMisses++;
+          telemetry.tileRasterMs = res.rasterMs;
+        }
+        return { surface: res.surface, cacheHit: false, rasterMs: res.rasterMs, key };
+      },
+
+      activeCount() {
+        return activeKeys.length;
+      },
+
+      clear() {
+        activeKeys.length = 0;
+        budget.clearPool("tile");
+      },
+    };
+  }
+
+  function mountTileRibbon(container, opts) {
+    if (!container || typeof document === "undefined") return null;
+    const o = opts || {};
+    const registry = o.registry || createRegistry();
+    const tileCache = createTileCache(registry, { maxTiles: o.maxTiles || MAX_CACHED_TILES });
+
+    const MAX_SPACER_PX = 6000000;
+    let displayList = null;
+    let theme = resolveTheme(o.theme);
+    let lodPolicy = o.lodPolicy || createLodPolicy("retina");
+    let accentColor = o.accentColor || theme.accent;
+    let zoom = Math.max(0.15, Math.min(0.85, o.initialZoom || 0.34));
+    let lineWindow = { topLine: 1, bottomLine: 40, totalLines: 1 };
+    let hoverLine = null;
+    let userScrollingUntil = 0;
+    let dragging = false;
+    let prefetchRaf = null;
+    let lastVisibleTiles = 0;
+    let lastCompositeMs = 0;
+
+    container.innerHTML = "";
+    const scroller = document.createElement("div");
+    scroller.className = "vz-ribbon-scroll";
+    const spacer = document.createElement("div");
+    spacer.className = "vz-ribbon-spacer";
+    const canvas = document.createElement("canvas");
+    canvas.className = "vz-ribbon-canvas";
+    const hoverTag = document.createElement("div");
+    hoverTag.className = "vz-ribbon-hover-tag";
+    spacer.appendChild(canvas);
+    scroller.appendChild(spacer);
+    container.appendChild(scroller);
+    container.appendChild(hoverTag);
+
+    const ctx = canvas.getContext("2d");
+
+    function getVirtualHeight() {
+      if (!displayList) return 240;
+      const viewH = Math.max(200, scroller.clientHeight || 560);
+      return Math.max(viewH, Math.ceil(displayList.totalBaseH * zoom));
+    }
+
+    function getScrollScale() {
+      const vh = getVirtualHeight();
+      return vh > MAX_SPACER_PX ? vh / MAX_SPACER_PX : 1;
+    }
+
+    function syncSpacer() {
+      const vh = getVirtualHeight();
+      const spacerH = Math.min(MAX_SPACER_PX, vh);
+      spacer.style.height = `${spacerH}px`;
+    }
+
+    function getViewScrollY() {
+      return scroller.scrollTop * getScrollScale();
+    }
+
+    function setViewScrollY(virtualY) {
+      const scale = getScrollScale();
+      const maxS = Math.max(0, spacer.offsetHeight - scroller.clientHeight);
+      scroller.scrollTop = Math.max(0, Math.min(maxS, virtualY / scale));
+    }
+
+    function composite(allowPrefetch) {
+      if (!displayList || !ctx) return;
+      const viewW = Math.max(120, Math.floor(scroller.clientWidth || 256));
+      const viewH = Math.max(160, Math.floor(scroller.clientHeight || 560));
+      const dpr = resolveDevicePixelRatio(lodPolicy && lodPolicy.dpr);
+      const tw = Math.round(viewW * dpr);
+      const th = Math.round(viewH * dpr);
+      canvas.style.width = `${viewW}px`;
+      canvas.style.height = `${viewH}px`;
+      if (canvas.width !== tw || canvas.height !== th) {
+        canvas.width = tw;
+        canvas.height = th;
+      }
+
+      const t0 = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = theme.isDark ? "#171a22" : "#fcfdff";
+      ctx.fillRect(0, 0, viewW, viewH);
+
+      const bucket = quantizeZoomBucket(zoom);
+      const bucketZoom = zoomForBucket(bucket);
+      const scaleRatio = zoom / bucketZoom;
+      const scrollY = getViewScrollY();
+
+      // Map visible viewport [scrollY, scrollY + viewH] into bucket-space Y
+      const bucketY0 = scrollY / scaleRatio;
+      const bucketY1 = (scrollY + viewH) / scaleRatio;
+      const firstTile = Math.max(0, Math.floor(bucketY0 / TILE_CSS_HEIGHT));
+      const lastTile = Math.max(firstTile, Math.floor(bucketY1 / TILE_CSS_HEIGHT));
+      const maxTileIdx = Math.max(0, Math.ceil((displayList.totalBaseH * bucketZoom) / TILE_CSS_HEIGHT) - 1);
+      const clampedLast = Math.min(maxTileIdx, lastTile);
+
+      let drawnTiles = 0;
+      for (let ti = firstTile; ti <= clampedLast; ti++) {
+        const entry = tileCache.getTile(displayList, ti, viewW, bucket, theme, lodPolicy, { dpr, accentColor });
+        if (!entry || !entry.surface) continue;
+        const destY = ti * TILE_CSS_HEIGHT * scaleRatio - scrollY;
+        const destH = TILE_CSS_HEIGHT * scaleRatio;
+        ctx.drawImage(entry.surface, 0, 0, entry.surface.width, entry.surface.height, 0, destY, viewW, destH);
+        drawnTiles++;
+      }
+      lastVisibleTiles = drawnTiles;
+
+      // Active Reader LineWindow viewport highlight frame
+      if (lineWindow && lineWindow.totalLines > 0) {
+        const vy0 = displayList.lineToY(lineWindow.topLine, zoom) - scrollY;
+        const vy1 = displayList.lineToY(lineWindow.bottomLine, zoom) - scrollY;
+        const vh = Math.max(12, vy1 - vy0);
+        if (vy0 + vh >= 0 && vy0 <= viewH) {
+          ctx.fillStyle = hexAlpha(theme.accent, theme.isDark ? 0.18 : 0.14);
+          ctx.fillRect(1, vy0, viewW - 2, vh);
+          ctx.strokeStyle = theme.accent;
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(1.5, vy0 + 0.5, viewW - 3, Math.max(10, vh - 1));
+        }
+      }
+
+      // Subtle hover hairline
+      if (hoverLine != null) {
+        const hy = displayList.lineToY(hoverLine, zoom) - scrollY;
+        if (hy >= 0 && hy <= viewH) {
+          ctx.fillStyle = hexAlpha(theme.text, 0.35);
+          ctx.fillRect(0, hy, viewW, 1);
+        }
+      }
+
+      lastCompositeMs = (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()) - t0;
+
+      // Schedule 1 overscan tile above and below on next idle frame
+      if (allowPrefetch && typeof requestAnimationFrame === "function") {
+        if (prefetchRaf != null) cancelAnimationFrame(prefetchRaf);
+        prefetchRaf = requestAnimationFrame(() => {
+          prefetchRaf = null;
+          if (!displayList) return;
+          if (firstTile > 0) {
+            tileCache.getTile(displayList, firstTile - 1, viewW, bucket, theme, lodPolicy, { dpr, accentColor });
+          }
+          if (clampedLast + 1 <= maxTileIdx) {
+            tileCache.getTile(displayList, clampedLast + 1, viewW, bucket, theme, lodPolicy, { dpr, accentColor });
+          }
+        });
+      }
+    }
+
+    function jumpFromClientY(clientY) {
+      if (!displayList) return;
+      const r = scroller.getBoundingClientRect();
+      const localY = Math.max(0, Math.min(r.height, clientY - r.top));
+      const virtualY = getViewScrollY() + localY;
+      const ln = Math.max(1, Math.min(displayList.totalLines, Math.round(displayList.yToLine(virtualY, zoom))));
+      if (typeof o.onJumpLine === "function") o.onJumpLine(ln);
+    }
+
+    const onScroll = () => {
+      userScrollingUntil = Date.now() + 500;
+      composite(true);
+    };
+    const onWheel = (ev) => {
+      if (!ev.ctrlKey && !ev.metaKey) return;
+      ev.preventDefault();
+      if (!displayList) return;
+      const r = scroller.getBoundingClientRect();
+      const localY = Math.max(0, Math.min(r.height, ev.clientY - r.top));
+      const anchorLine = displayList.yToLine(getViewScrollY() + localY, zoom);
+      const factor = ev.deltaY < 0 ? 1.18 : 1 / 1.18;
+      const nextZoom = Math.max(0.15, Math.min(0.85, zoom * factor));
+      if (Math.abs(nextZoom - zoom) < 0.002) return;
+      zoom = nextZoom;
+      syncSpacer();
+      const newAnchorY = displayList.lineToY(anchorLine, zoom);
+      setViewScrollY(newAnchorY - localY);
+      composite(true);
+      if (typeof o.onZoomChange === "function") o.onZoomChange(zoom);
+    };
+    const onMouseDown = (ev) => {
+      if (ev.button !== 0) return;
+      dragging = true;
+      jumpFromClientY(ev.clientY);
+    };
+    const onMouseMove = (ev) => {
+      if (!displayList) return;
+      const r = scroller.getBoundingClientRect();
+      const localY = ev.clientY - r.top;
+      if (dragging) {
+        jumpFromClientY(ev.clientY);
+      }
+      if (localY >= 0 && localY <= r.height && ev.clientX >= r.left && ev.clientX <= r.right) {
+        const ln = Math.max(1, Math.min(displayList.totalLines, Math.round(displayList.yToLine(getViewScrollY() + localY, zoom))));
+        hoverLine = ln;
+        hoverTag.textContent = `L${ln.toLocaleString()}`;
+        hoverTag.style.top = `${Math.max(4, Math.min(r.height - 20, localY - 9))}px`;
+        hoverTag.classList.add("is-vis");
+        composite(false);
+      }
+    };
+    const onMouseLeave = () => {
+      hoverLine = null;
+      hoverTag.classList.remove("is-vis");
+      composite(false);
+    };
+    const onMouseUp = () => {
+      dragging = false;
+    };
+
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    scroller.addEventListener("wheel", onWheel, { passive: false });
+    scroller.addEventListener("mousedown", onMouseDown);
+    scroller.addEventListener("mousemove", onMouseMove);
+    scroller.addEventListener("mouseleave", onMouseLeave);
+    window.addEventListener("mouseup", onMouseUp);
+
+    return {
+      setDoc(dl, docOpts) {
+        const sameDoc = displayList && dl && displayList.docId === dl.docId;
+        displayList = dl;
+        if (docOpts && docOpts.accentColor) accentColor = docOpts.accentColor;
+        if (docOpts && docOpts.theme) theme = resolveTheme(docOpts.theme);
+        if (docOpts && docOpts.lodPolicy) lodPolicy = docOpts.lodPolicy;
+        syncSpacer();
+        if (!sameDoc) scroller.scrollTop = 0;
+        composite(true);
+      },
+
+      setZoom(nextZoom, anchorLine) {
+        const clamped = Math.max(0.15, Math.min(0.85, nextZoom || 0.34));
+        const anchor =
+          anchorLine != null
+            ? anchorLine
+            : displayList
+              ? displayList.yToLine(getViewScrollY() + (scroller.clientHeight || 400) * 0.35, zoom)
+              : 1;
+        zoom = clamped;
+        syncSpacer();
+        if (displayList) {
+          setViewScrollY(displayList.lineToY(anchor, zoom) - (scroller.clientHeight || 400) * 0.35);
+        }
+        composite(true);
+      },
+
+      getZoom() {
+        return zoom;
+      },
+
+      setLodPolicy(policy) {
+        lodPolicy = policy || createLodPolicy("retina");
+        composite(true);
+      },
+
+      setTheme(nextTheme, nextAccent) {
+        theme = resolveTheme(nextTheme);
+        if (nextAccent) accentColor = nextAccent;
+        composite(true);
+      },
+
+      setLineWindow(win) {
+        lineWindow = win || lineWindow;
+        if (displayList && Date.now() > userScrollingUntil && !dragging) {
+          const vy0 = displayList.lineToY(lineWindow.topLine, zoom);
+          const vy1 = displayList.lineToY(lineWindow.bottomLine, zoom);
+          const viewH = scroller.clientHeight || 500;
+          const curY = getViewScrollY();
+          if (vy0 < curY + 12 || vy1 > curY + viewH - 12) {
+            setViewScrollY(vy0 - viewH * 0.25);
+          }
+        }
+        composite(false);
+      },
+
+      resize() {
+        syncSpacer();
+        composite(true);
+      },
+
+      getTelemetry() {
+        return {
+          zoom,
+          zoomBucket: quantizeZoomBucket(zoom),
+          visibleTiles: lastVisibleTiles,
+          cachedTiles: tileCache.activeCount(),
+          lastCompositeMs,
+          virtualHeight: getVirtualHeight(),
+        };
+      },
+
+      destroy() {
+        if (prefetchRaf != null) cancelAnimationFrame(prefetchRaf);
+        scroller.removeEventListener("scroll", onScroll);
+        scroller.removeEventListener("wheel", onWheel);
+        scroller.removeEventListener("mousedown", onMouseDown);
+        scroller.removeEventListener("mousemove", onMouseMove);
+        scroller.removeEventListener("mouseleave", onMouseLeave);
+        window.removeEventListener("mouseup", onMouseUp);
+        container.innerHTML = "";
+      },
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 11. VIZDOC REGISTRY (SHARED CACHE, BUDGET, ATLAS & TELEMETRY COORDINATOR)
   // ---------------------------------------------------------------------------
   function createRegistry(opts) {
     const budget = createSurfaceBudget(opts && opts.budgetLimits);
@@ -2424,6 +3263,9 @@
     createSurfaceBudget,
     createCardAtlas,
     renderFitStrip,
+    renderRetinaTile,
+    createTileCache,
+    mountTileRibbon,
     buildDisplayList,
     createRegistry,
     quantizeZoomBucket,

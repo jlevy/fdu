@@ -387,6 +387,7 @@
     // ── Continuous FLIP-Expanded Full-Height Source / Document / Data Reader ─
     const readerBg = document.getElementById("reader-bg");
     const readerCard = document.getElementById("reader-card");
+    const readerBody = document.getElementById("reader-body");
     const readerFamPill = document.getElementById("reader-fam-pill");
     const readerTitle = document.getElementById("reader-title");
     const readerPath = document.getElementById("reader-path");
@@ -397,6 +398,15 @@
     const readerMinimapWrap = document.getElementById("reader-minimap-wrap");
     const readerMinimapCanvas = document.getElementById("reader-minimap-canvas");
     const readerMinimapVp = document.getElementById("reader-minimap-vp");
+    const readerRibbonHost = document.getElementById("reader-ribbon-host");
+    const railModeFitBtn = document.getElementById("rail-mode-fit");
+    const railModeRibbonBtn = document.getElementById("rail-mode-ribbon");
+    const railZoomBar = document.getElementById("rail-zoom-bar");
+    const ribbonZOutBtn = document.getElementById("ribbon-z-out");
+    const ribbonZInBtn = document.getElementById("ribbon-z-in");
+    const ribbonZSlider = document.getElementById("ribbon-z-slider");
+    const ribbonZPct = document.getElementById("ribbon-z-pct");
+    const readerLodDrawerBtn = document.getElementById("reader-lod-drawer-btn");
     let readerOpen = false;
     let readerOpenSeq = 0;
     let readerActiveFile = null;
@@ -405,6 +415,10 @@
     let activeCodePager = null;
     let minimapGeom = null;
     let readerDocBlocks = [];
+    let readerDocSections = [];
+    let railMode = "fit"; // "fit" (L2 FitStrip) | "ribbon" (L3 TileRibbon)
+    let tileRibbon = null;
+    let ribbonZoom = 0.34;
 
     function escHtml(s) {
       return String(s || "")
@@ -499,7 +513,8 @@
     }
 
     function renderFullMarkdownHtml(rawText, f) {
-      const parts = ['<article class="md-reader">'];
+      const blockItems = [];
+      const pushBlock = (l0, l1, html) => blockItems.push({ l0, l1: Math.max(l0, l1), html });
       const headings = [];
       let totalLines = Math.max(1, f.loc || 1);
       if (typeof rawText === "string" && rawText.length > 0) {
@@ -513,7 +528,7 @@
             if (lines[j].trim() === "---") { fmEnd = j; break; }
           }
           if (fmEnd > 0) {
-            parts.push(renderFrontmatterHtml(lines.slice(1, fmEnd), fmEnd + 1));
+            pushBlock(1, fmEnd + 1, renderFrontmatterHtml(lines.slice(1, fmEnd), fmEnd + 1));
             idx = fmEnd + 1;
           }
         }
@@ -534,20 +549,20 @@
 
         const flushPara = (endLn) => {
           if (paraBuf.length) {
-            parts.push(`<p data-ln-start="${paraStartLn}" data-ln-end="${endLn}">${formatInlineMd(paraBuf.join(" "))}</p>`);
+            pushBlock(paraStartLn, endLn, `<p data-ln-start="${paraStartLn}" data-ln-end="${endLn}">${formatInlineMd(paraBuf.join(" "))}</p>`);
             paraBuf = [];
           }
         };
         const flushList = (endLn) => {
           if (listType && listItems.length) {
-            parts.push(`<${listType} data-ln-start="${listStartLn}" data-ln-end="${endLn}">${listItems.join("")}</${listType}>`);
+            pushBlock(listStartLn, endLn, `<${listType} data-ln-start="${listStartLn}" data-ln-end="${endLn}">${listItems.join("")}</${listType}>`);
             listType = null;
             listItems = [];
           }
         };
         const flushQuote = (endLn) => {
           if (quoteBuf.length) {
-            parts.push(`<blockquote data-ln-start="${quoteStartLn}" data-ln-end="${endLn}"><p>${formatInlineMd(quoteBuf.join(" "))}</p></blockquote>`);
+            pushBlock(quoteStartLn, endLn, `<blockquote data-ln-start="${quoteStartLn}" data-ln-end="${endLn}"><p>${formatInlineMd(quoteBuf.join(" "))}</p></blockquote>`);
             quoteBuf = [];
           }
         };
@@ -556,22 +571,23 @@
           const parseRow = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
           const rows = tableBuf.map(parseRow);
           let hasSep = rows.length >= 2 && rows[1].every((c) => /^:?-{2,}:?$/.test(c));
-          parts.push(`<table data-ln-start="${tableStartLn}" data-ln-end="${endLn}">`);
+          const tParts = [`<table data-ln-start="${tableStartLn}" data-ln-end="${endLn}">`];
           if (hasSep) {
-            parts.push("<thead><tr>" + rows[0].map((c) => `<th>${formatInlineMd(c)}</th>`).join("") + "</tr></thead>");
-            parts.push("<tbody>");
+            tParts.push("<thead><tr>" + rows[0].map((c) => `<th>${formatInlineMd(c)}</th>`).join("") + "</tr></thead>");
+            tParts.push("<tbody>");
             for (let r = 2; r < rows.length; r++) {
-              parts.push("<tr>" + rows[r].map((c) => `<td>${formatInlineMd(c)}</td>`).join("") + "</tr>");
+              tParts.push("<tr>" + rows[r].map((c) => `<td>${formatInlineMd(c)}</td>`).join("") + "</tr>");
             }
-            parts.push("</tbody>");
+            tParts.push("</tbody>");
           } else {
-            parts.push("<tbody>");
+            tParts.push("<tbody>");
             for (const row of rows) {
-              parts.push("<tr>" + row.map((c) => `<td>${formatInlineMd(c)}</td>`).join("") + "</tr>");
+              tParts.push("<tr>" + row.map((c) => `<td>${formatInlineMd(c)}</td>`).join("") + "</tr>");
             }
-            parts.push("</tbody>");
+            tParts.push("</tbody>");
           }
-          parts.push("</table>");
+          tParts.push("</table>");
+          pushBlock(tableStartLn, endLn, tParts.join(""));
           tableBuf = [];
         };
         const flushAll = (endLn) => { flushPara(endLn); flushList(endLn); flushQuote(endLn); flushTable(endLn); };
@@ -591,7 +607,7 @@
             } else {
               inCode = false;
               const hi = codeBuf.map((cl) => highlightCodeLine(cl, codeLang || "rust")).join("\n");
-              parts.push(`<pre data-ln-start="${codeStartLn}" data-ln-end="${ln}"><code>${hi}</code></pre>`);
+              pushBlock(codeStartLn, ln, `<pre data-ln-start="${codeStartLn}" data-ln-end="${ln}"><code>${hi}</code></pre>`);
             }
             continue;
           }
@@ -599,7 +615,7 @@
           if (t.startsWith("<!--") && t.endsWith("-->")) continue;
 
           if (!t) { flushAll(Math.max(1, ln - 1)); continue; }
-          if (/^([-*_]){3,}$/.test(t)) { flushAll(Math.max(1, ln - 1)); parts.push(`<hr data-ln-start="${ln}" data-ln-end="${ln}" />`); continue; }
+          if (/^([-*_]){3,}$/.test(t)) { flushAll(Math.max(1, ln - 1)); pushBlock(ln, ln, `<hr data-ln-start="${ln}" data-ln-end="${ln}" />`); continue; }
 
           const hm = t.match(/^(#{1,4})\s+(.+)$/);
           if (hm) {
@@ -608,7 +624,7 @@
             const titleTxt = hm[2].trim();
             const secId = `sec-L${ln}`;
             headings.push({ lvl, ln, id: secId, text: titleTxt.replace(/`|\*\*/g, "") });
-            parts.push(`<h${lvl} id="${secId}" data-ln-start="${ln}" data-ln-end="${ln}">${formatInlineMd(titleTxt)}<span class="md-ln-tag">L${ln}</span></h${lvl}>`);
+            pushBlock(ln, ln, `<h${lvl} id="${secId}" data-ln-start="${ln}" data-ln-end="${ln}">${formatInlineMd(titleTxt)}<span class="md-ln-tag">L${ln}</span></h${lvl}>`);
             continue;
           }
 
@@ -648,30 +664,57 @@
         }
         flushAll(lines.length);
         if (inCode && codeBuf.length) {
-          parts.push(`<pre data-ln-start="${codeStartLn}" data-ln-end="${lines.length}"><code>${escHtml(codeBuf.join("\n"))}</code></pre>`);
+          pushBlock(codeStartLn, lines.length, `<pre data-ln-start="${codeStartLn}" data-ln-end="${lines.length}"><code>${escHtml(codeBuf.join("\n"))}</code></pre>`);
         }
       } else if (f.doc && f.doc.length > 0) {
         for (const [bType, l0, l1, txt] of f.doc) {
           const secId = `sec-L${l0}`;
           if (bType <= 2) headings.push({ lvl: bType + 1, ln: l0, id: secId, text: txt || f.n });
-          if (bType === 0) parts.push(`<h1 id="${secId}" data-ln-start="${l0}" data-ln-end="${l1}">${escHtml(txt || f.n)}<span class="md-ln-tag">L${l0}</span></h1>`);
-          else if (bType === 1) parts.push(`<h2 id="${secId}" data-ln-start="${l0}" data-ln-end="${l1}">${escHtml(txt || "Section")}<span class="md-ln-tag">L${l0}</span></h2>`);
-          else if (bType === 2) parts.push(`<h3 id="${secId}" data-ln-start="${l0}" data-ln-end="${l1}">${escHtml(txt || "Subsection")}<span class="md-ln-tag">L${l0}</span></h3>`);
-          else if (bType === 4) parts.push(`<pre data-ln-start="${l0}" data-ln-end="${l1}">// Code fence (lines ${l0}–${l1}${txt ? ` · ${escHtml(txt)}` : ""})</pre>`);
-          else if (bType === 5) parts.push(`<p data-ln-start="${l0}" data-ln-end="${l1}"><em>Structured Markdown table (lines ${l0}–${l1})</em></p>`);
-          else parts.push(`<p data-ln-start="${l0}" data-ln-end="${l1}" style="color:var(--text-muted)">${escHtml(txt || `Prose / list block · lines ${l0}–${l1}`)}</p>`);
+          if (bType === 0) pushBlock(l0, l1, `<h1 id="${secId}" data-ln-start="${l0}" data-ln-end="${l1}">${escHtml(txt || f.n)}<span class="md-ln-tag">L${l0}</span></h1>`);
+          else if (bType === 1) pushBlock(l0, l1, `<h2 id="${secId}" data-ln-start="${l0}" data-ln-end="${l1}">${escHtml(txt || "Section")}<span class="md-ln-tag">L${l0}</span></h2>`);
+          else if (bType === 2) pushBlock(l0, l1, `<h3 id="${secId}" data-ln-start="${l0}" data-ln-end="${l1}">${escHtml(txt || "Subsection")}<span class="md-ln-tag">L${l0}</span></h3>`);
+          else if (bType === 4) pushBlock(l0, l1, `<pre data-ln-start="${l0}" data-ln-end="${l1}">// Code fence (lines ${l0}–${l1}${txt ? ` · ${escHtml(txt)}` : ""})</pre>`);
+          else if (bType === 5) pushBlock(l0, l1, `<p data-ln-start="${l0}" data-ln-end="${l1}"><em>Structured Markdown table (lines ${l0}–${l1})</em></p>`);
+          else pushBlock(l0, l1, `<p data-ln-start="${l0}" data-ln-end="${l1}" style="color:var(--text-muted)">${escHtml(txt || `Prose / list block · lines ${l0}–${l1}`)}</p>`);
         }
       } else {
-        parts.push(`<h1 data-ln-start="1" data-ln-end="1">${escHtml(f.n)}</h1><p data-ln-start="1" data-ln-end="${totalLines}">Document file (${f.loc.toLocaleString()} lines) at <code>${escHtml(f.p)}</code>.</p>`);
+        pushBlock(1, 1, `<h1 data-ln-start="1" data-ln-end="1">${escHtml(f.n)}</h1>`);
+        pushBlock(1, totalLines, `<p data-ln-start="1" data-ln-end="${totalLines}">Document file (${f.loc.toLocaleString()} lines) at <code>${escHtml(f.p)}</code>.</p>`);
+      }
+
+      // L4 DomReader bound: group large Markdown documents into ~128-line content-visibility: auto
+      // DomSections with contain-intrinsic-size so first paint stays fast while preserving ⌘F/copy/print.
+      const secTarget = (VZ && VZ.MARKDOWN_SECTION_LINES) || 128;
+      const parts = ['<article class="md-reader">'];
+      if (totalLines > 200 && blockItems.length > 8) {
+        let secStart = 0;
+        for (let i = 0; i < blockItems.length; i++) {
+          const span = blockItems[i].l1 - blockItems[secStart].l0 + 1;
+          const isLast = i === blockItems.length - 1;
+          const nextIsHdr = !isLast && /^<h[12]\b/.test(blockItems[i + 1].html);
+          if (isLast || span >= secTarget || (span >= secTarget * 0.6 && nextIsHdr)) {
+            const l0 = blockItems[secStart].l0;
+            const l1 = blockItems[i].l1;
+            const estPx = Math.max(80, Math.round((l1 - l0 + 1) * 19));
+            parts.push(`<section class="md-dom-section" data-sec-start="${l0}" data-sec-end="${l1}" style="contain-intrinsic-size:auto ${estPx}px">`);
+            for (let j = secStart; j <= i; j++) parts.push(blockItems[j].html);
+            parts.push("</section>");
+            secStart = i + 1;
+          }
+        }
+      } else {
+        for (let i = 0; i < blockItems.length; i++) parts.push(blockItems[i].html);
       }
       parts.push("</article>");
       return { html: parts.join(""), headings, totalLines };
     }
 
-    function mountFullCodeViewer(rawText, f, ds) {
+    function mountFullCodeViewer(rawText, f, ds, forceHighlight) {
+      let normalized = null;
       let lines;
       if (typeof rawText === "string") {
-        lines = rawText.replace(/\r\n/g, "\n").split("\n");
+        normalized = rawText.indexOf("\r") >= 0 ? rawText.replace(/\r\n/g, "\n") : rawText;
+        lines = normalized.split("\n");
       } else {
         lines = [];
         if (f.syms && f.syms.length > 0) {
@@ -688,12 +731,60 @@
         } else {
           lines.push(`// ${f.p} — ${f.loc.toLocaleString()} lines (${f.ft || f.cat})`);
         }
+        normalized = lines.join("\n");
+      }
+
+      const hiLimit = (VZ && VZ.SYNTAX_HIGHLIGHT_MAX_BYTES) || 262144;
+      const chunkMax = (VZ && VZ.TEXT_NODE_MAX_LENGTH) || 65536;
+
+      // L4 DomReader bound: files past SYNTAX_HIGHLIGHT_MAX_BYTES degrade uniformly to a single-gutter
+      // natural-line <pre> surface populated with WebKit-safe <=65,536-char TextChunks (zero <span> explosion,
+      // zero quadratic CSS wrapping, and ALL lines immediately searchable via ⌘F!).
+      if (normalized.length > hiLimit && !forceHighlight) {
+        const kb = Math.round(normalized.length / 1024);
+        readerMain.innerHTML =
+          `<div class="src-notice-bar">` +
+          `<span><strong>VizDoc L4 Bounded Plain Surface</strong> · ${lines.length.toLocaleString()} lines (${kb.toLocaleString()} KiB &gt; 256 KiB syntax cap) · WebKit-bounded 64 KiB text nodes · Full file searchable with ⌘F</span>` +
+          `<button type="button" class="btn" id="src-force-hi-btn">Highlight 500-line chunks</button>` +
+          `</div>` +
+          `<div class="src-plain-shell"><pre class="src-plain-gutter" id="reader-plain-gutter"></pre><pre class="src-plain-code" id="reader-plain-code"></pre></div>`;
+
+        const gutterEl = document.getElementById("reader-plain-gutter");
+        const codeEl = document.getElementById("reader-plain-code");
+        const numArr = new Array(lines.length);
+        for (let i = 0; i < lines.length; i++) numArr[i] = String(i + 1);
+        const gutterChunks = VZ ? VZ.splitTextChunks(numArr.join("\n"), chunkMax) : [numArr.join("\n")];
+        const codeChunks = VZ ? VZ.splitTextChunks(normalized, chunkMax) : [normalized];
+        for (const ch of gutterChunks) gutterEl.appendChild(document.createTextNode(ch));
+        for (const ch of codeChunks) codeEl.appendChild(document.createTextNode(ch));
+
+        const forceBtn = document.getElementById("src-force-hi-btn");
+        if (forceBtn) {
+          forceBtn.addEventListener("click", () => mountFullCodeViewer(rawText, f, ds, true));
+        }
+
+        activeCodePager = {
+          mode: "plain",
+          totalLines: lines.length,
+          textNodeCount: codeChunks.length,
+          codeEl,
+          appendNext: () => {},
+          ensureLine: () => {},
+          hasMore: () => false,
+          scrollToLine: (ln) => {
+            const lh = Math.max(12, codeEl.scrollHeight / Math.max(1, lines.length));
+            const top = (codeEl.offsetTop || 0) + Math.max(0, ln - 1) * lh;
+            readerMain.scrollTop = Math.max(0, top - readerMain.clientHeight * 0.25);
+          },
+        };
+        syncMinimapViewport();
+        return;
       }
 
       const CHUNK = 500;
       let renderedCount = 0;
 
-      readerMain.innerHTML = `<table class="src-table"><tbody id="reader-src-tbody"></tbody></table><div class="src-more-bar" id="reader-src-more" style="display:none"><span id="reader-src-status"></span><button type="button" class="btn" id="reader-src-loadall">Load all ${lines.length.toLocaleString()} lines</button></div>`;
+      readerMain.innerHTML = `<div class="src-table-wrap"><table class="src-table"><tbody id="reader-src-tbody"></tbody></table></div><div class="src-more-bar" id="reader-src-more" style="display:none"><span id="reader-src-status"></span><button type="button" class="btn" id="reader-src-loadall">Load all ${lines.length.toLocaleString()} lines</button></div>`;
       const tbody = document.getElementById("reader-src-tbody");
       const moreBar = document.getElementById("reader-src-more");
       const statusEl = document.getElementById("reader-src-status");
@@ -726,21 +817,39 @@
       }
 
       activeCodePager = {
+        mode: "table",
         totalLines: lines.length,
         appendNext: () => appendUntil(renderedCount + CHUNK),
         ensureLine: (ln) => appendUntil(Math.min(lines.length, Math.max(renderedCount, ln + 80))),
         hasMore: () => renderedCount < lines.length,
+        scrollToLine: (ln) => {
+          appendUntil(Math.min(lines.length, Math.max(renderedCount, ln + 80)));
+          const rowEl = document.getElementById(`L${ln}`);
+          if (rowEl) {
+            readerMain.scrollTop = Math.max(0, rowEl.offsetTop - readerMain.clientHeight * 0.25);
+          }
+        },
       };
     }
 
-    // ── Line-Accurate Synchronized Left-Hand Document Minimap inside Level 3 Reader ─
+    // ── Line-Accurate Bidirectional LineWindow Sync (L2 FitStrip & L3 TileRibbon <-> L4 DomReader) ─
     function computeVisibleLineSpan() {
       const total = Math.max(1, (minimapGeom && minimapGeom.totalLines) || (activeCodePager && activeCodePager.totalLines) || (readerActiveFile && readerActiveFile.loc) || 1);
       const scrollTop = readerMain.scrollTop;
       const viewH = Math.max(1, readerMain.clientHeight);
       const scrollBot = scrollTop + viewH;
 
-      // 1. Code/Data viewer: measure true rendered row height against FULL totalLines (not mounted-chunk scrollHeight!)
+      // 1a. Bounded plain <pre> surface (>256 KiB): exact single-surface line height ratio
+      if (activeCodePager && activeCodePager.mode === "plain" && activeCodePager.codeEl) {
+        const codeEl = activeCodePager.codeEl;
+        const avgRowH = Math.max(12, codeEl.scrollHeight / Math.max(1, total));
+        const topOff = codeEl.offsetTop || 0;
+        const topLn = Math.max(1, Math.min(total, 1 + Math.max(0, scrollTop - topOff) / avgRowH));
+        const botLn = Math.max(topLn + 1, Math.min(total, 1 + Math.max(0, scrollBot - topOff) / avgRowH));
+        return { topLn, botLn, total };
+      }
+
+      // 1b. Highlighted row-table code surface: measure rendered row height against FULL totalLines
       if (activeCodePager) {
         const tbody = document.getElementById("reader-src-tbody");
         const nRendered = tbody ? tbody.children.length : 0;
@@ -753,20 +862,41 @@
         }
       }
 
-      // 2. Markdown viewer: inspect actual [data-ln-start][data-ln-end] DOM blocks so viewport aligns pixel-for-pixel!
-      if (readerDocBlocks.length > 0) {
+      // 2. Markdown viewer: two-level lookup (DomSection first so content-visibility: auto skipped children
+      // never break monotonicity, then pixel-exact leaf [data-ln-start] blocks inside the onscreen section!)
+      if (readerDocSections.length > 0 || readerDocBlocks.length > 0) {
         const mainRectTop = readerMain.getBoundingClientRect().top;
         const lineAtY = (targetScrollY) => {
-          const relY = targetScrollY - scrollTop; // viewport-relative inside readerMain
-          let lo = 0, hi = readerDocBlocks.length - 1;
+          const relY = targetScrollY - scrollTop;
+          let searchBlocks = readerDocBlocks;
+          if (readerDocSections.length > 0) {
+            let slo = 0, shi = readerDocSections.length - 1;
+            while (slo < shi) {
+              const smid = (slo + shi) >> 1;
+              const sRect = readerDocSections[smid].el.getBoundingClientRect();
+              if (sRect.bottom - mainRectTop < relY) slo = smid + 1;
+              else shi = smid;
+            }
+            const sec = readerDocSections[slo];
+            const firstBlk = sec.blocks[0];
+            const laidOut = firstBlk && firstBlk.el.getBoundingClientRect().height > 0;
+            if (laidOut) {
+              searchBlocks = sec.blocks;
+            } else {
+              const sr = sec.el.getBoundingClientRect();
+              const frac = Math.max(0, Math.min(1, (relY - (sr.top - mainRectTop)) / Math.max(1, sr.height)));
+              return sec.l0 + frac * Math.max(0, sec.l1 - sec.l0);
+            }
+          }
+          let lo = 0, hi = searchBlocks.length - 1;
           while (lo < hi) {
             const mid = (lo + hi) >> 1;
-            const bRect = readerDocBlocks[mid].el.getBoundingClientRect();
+            const bRect = searchBlocks[mid].el.getBoundingClientRect();
             const bBot = bRect.bottom - mainRectTop;
             if (bBot < relY) lo = mid + 1;
             else hi = mid;
           }
-          const blk = readerDocBlocks[lo];
+          const blk = searchBlocks[lo];
           const r = blk.el.getBoundingClientRect();
           const bTop = r.top - mainRectTop;
           const bH = Math.max(1, r.height);
@@ -778,21 +908,58 @@
         return { topLn, botLn, total };
       }
 
-      // Fallback ratio
       const sh = Math.max(1, readerMain.scrollHeight);
       const topLn = 1 + (scrollTop / sh) * (total - 1);
       const botLn = Math.min(total, 1 + (scrollBot / sh) * (total - 1));
       return { topLn, botLn, total };
     }
 
+    function scrollReaderToLine(targetLn) {
+      const total = Math.max(1, (minimapGeom && minimapGeom.totalLines) || (activeCodePager && activeCodePager.totalLines) || 1);
+      const ln = Math.max(1, Math.min(total, Math.round(targetLn || 1)));
+      if (activeCodePager && typeof activeCodePager.scrollToLine === "function") {
+        activeCodePager.scrollToLine(ln);
+      } else if (readerDocSections.length > 0) {
+        let sec = readerDocSections[0];
+        for (let i = 0; i < readerDocSections.length; i++) {
+          sec = readerDocSections[i];
+          if (sec.l1 >= ln) break;
+        }
+        const sSpan = Math.max(1, sec.l1 - sec.l0);
+        const intra = Math.max(0, Math.min(1, (ln - sec.l0) / sSpan));
+        readerMain.scrollTop = Math.max(0, sec.el.offsetTop + intra * sec.el.offsetHeight - readerMain.clientHeight * 0.18);
+      } else if (readerDocBlocks.length > 0) {
+        let best = readerDocBlocks[0];
+        for (let i = 0; i < readerDocBlocks.length; i++) {
+          best = readerDocBlocks[i];
+          if (best.l1 >= ln) break;
+        }
+        const bSpan = Math.max(1, best.l1 - best.l0);
+        const intra = Math.max(0, Math.min(1, (ln - best.l0) / bSpan));
+        readerMain.scrollTop = Math.max(0, best.el.offsetTop + intra * best.el.offsetHeight - readerMain.clientHeight * 0.18);
+      } else {
+        const frac = (ln - 1) / Math.max(1, total - 1);
+        const maxScroll = Math.max(0, readerMain.scrollHeight - readerMain.clientHeight);
+        readerMain.scrollTop = frac * maxScroll;
+      }
+      syncMinimapViewport();
+    }
+
     function syncMinimapViewport() {
-      if (!readerOpen || !readerMinimapWrap || !readerMinimapVp) return;
+      if (!readerOpen) return;
+      const { topLn, botLn, total } = computeVisibleLineSpan();
+
+      if (railMode === "ribbon" && tileRibbon) {
+        tileRibbon.setLineWindow({ topLine: topLn, bottomLine: botLn, totalLines: total });
+        return;
+      }
+
+      if (!readerMinimapWrap || !readerMinimapVp) return;
       const mh = readerMinimapWrap.clientHeight || 300;
       const cTop = minimapGeom ? minimapGeom.contentTop : 18;
       const cBot = minimapGeom ? minimapGeom.contentBottom : mh - 15;
       const cH = Math.max(20, cBot - cTop);
 
-      const { topLn, botLn, total } = computeVisibleLineSpan();
       const fTop = Math.max(0, Math.min(1, (topLn - 1) / Math.max(1, total)));
       const fBot = Math.max(fTop, Math.min(1, botLn / Math.max(1, total)));
       const rawH = (fBot - fTop) * cH;
@@ -804,18 +971,128 @@
       readerMinimapVp.style.top = `${Math.round(vpTop)}px`;
     }
 
+    function syncRibbonZoomUI(z) {
+      const pct = Math.round((z || ribbonZoom) * 100);
+      if (ribbonZSlider && Number(ribbonZSlider.value) !== pct) ribbonZSlider.value = String(pct);
+      if (ribbonZPct) ribbonZPct.textContent = `${pct}%`;
+    }
+
+    function getDisplayListForFile(f, ds, rawText) {
+      const reg = global.AtlasViews && global.AtlasViews._vizRegistry;
+      if (!VZ || !reg || !f) return null;
+      const kind = f.cat === "doc" || (f.doc && f.doc.length > 0) ? "doc" : f.cat === "data" || f.dat ? "data" : "code";
+      return reg.getDisplayList(
+        {
+          id: `${ds && ds.name ? ds.name : "ds"}:${f.i}:${f.p || f.n}`,
+          name: f.n,
+          path: f.p,
+          kind,
+          cat: f.cat,
+          ft: f.ft,
+          loc: f.loc,
+          bytes: f.b,
+          doc: f.doc,
+          syms: f.syms,
+          dat: f.dat,
+          lead: f.lead,
+          isDag: !!(ds && ds.isDag),
+        },
+        typeof rawText === "string" ? rawText : getCachedFullFileText(f)
+      );
+    }
+
     function renderReaderMinimap(f, ds, rawText) {
+      if (!f) return;
+      const pal = getPalette(isDark);
+      const txt = typeof rawText === "string" ? rawText : getCachedFullFileText(f);
+
+      if (railMode === "ribbon" && VZ && readerRibbonHost) {
+        const dl = getDisplayListForFile(f, ds, txt);
+        if (dl) {
+          minimapGeom = { contentTop: 0, contentBottom: readerRibbonHost.clientHeight || 600, totalLines: dl.totalLines };
+          const famEntry = ds && ds.ftPalette && ds.ftPalette[f.fam];
+          const accent = famEntry ? (isDark ? famEntry.dark : famEntry.light) : pal.accent;
+          if (!tileRibbon) {
+            tileRibbon = VZ.mountTileRibbon(readerRibbonHost, {
+              registry: global.AtlasViews._vizRegistry,
+              theme: pal,
+              lodPolicy: activeLodPolicy,
+              accentColor: accent,
+              initialZoom: ribbonZoom,
+              onJumpLine: (ln) => scrollReaderToLine(ln),
+              onZoomChange: (nextZ) => {
+                ribbonZoom = nextZ;
+                syncRibbonZoomUI(nextZ);
+                refreshVizDocTelemetry();
+              },
+            });
+          }
+          tileRibbon.setDoc(dl, { theme: pal, lodPolicy: activeLodPolicy, accentColor: accent });
+          syncRibbonZoomUI(tileRibbon.getZoom());
+          syncMinimapViewport();
+          refreshVizDocTelemetry();
+          return;
+        }
+      }
+
       if (!readerMinimapCanvas || !readerMinimapWrap || !global.AtlasViews.drawLongThumbnail) return;
       const h = Math.max(240, readerMinimapWrap.clientHeight || 620);
-      minimapGeom = global.AtlasViews.drawLongThumbnail(readerMinimapCanvas, f, ds, getPalette(isDark), {
-        width: 134,
+      minimapGeom = global.AtlasViews.drawLongThumbnail(readerMinimapCanvas, f, ds, pal, {
+        width: 166,
         height: h,
-        rawText: typeof rawText === "string" ? rawText : getCachedFullFileText(f),
+        rawText: txt,
         lod: lodMode,
         lodPolicy: activeLodPolicy,
         isMinimap: true,
       });
       syncMinimapViewport();
+      refreshVizDocTelemetry();
+    }
+
+    function setRailMode(nextMode) {
+      railMode = nextMode === "ribbon" ? "ribbon" : "fit";
+      const isRib = railMode === "ribbon";
+      if (readerBody) readerBody.classList.toggle("is-ribbon", isRib);
+      if (railModeFitBtn) railModeFitBtn.classList.toggle("is-active", !isRib);
+      if (railModeRibbonBtn) railModeRibbonBtn.classList.toggle("is-active", isRib);
+      if (railZoomBar) railZoomBar.style.display = isRib ? "flex" : "none";
+      if (readerMinimapWrap) readerMinimapWrap.style.display = isRib ? "none" : "block";
+      if (readerRibbonHost) readerRibbonHost.style.display = isRib ? "block" : "none";
+
+      if (readerOpen && readerActiveFile) {
+        requestAnimationFrame(() => {
+          renderReaderMinimap(readerActiveFile, DATASETS[activeDsKey], readerActiveRawText);
+          if (isRib && tileRibbon) tileRibbon.resize();
+        });
+      }
+    }
+
+    if (railModeFitBtn) railModeFitBtn.addEventListener("click", () => setRailMode("fit"));
+    if (railModeRibbonBtn) railModeRibbonBtn.addEventListener("click", () => setRailMode("ribbon"));
+    if (ribbonZSlider) {
+      ribbonZSlider.addEventListener("input", () => {
+        const nextZ = Math.max(0.15, Math.min(0.85, Number(ribbonZSlider.value) / 100));
+        ribbonZoom = nextZ;
+        syncRibbonZoomUI(nextZ);
+        if (tileRibbon) {
+          tileRibbon.setZoom(nextZ);
+          refreshVizDocTelemetry();
+        }
+      });
+    }
+    if (ribbonZOutBtn) {
+      ribbonZOutBtn.addEventListener("click", () => {
+        ribbonZoom = Math.max(0.15, ribbonZoom / 1.2);
+        syncRibbonZoomUI(ribbonZoom);
+        if (tileRibbon) { tileRibbon.setZoom(ribbonZoom); refreshVizDocTelemetry(); }
+      });
+    }
+    if (ribbonZInBtn) {
+      ribbonZInBtn.addEventListener("click", () => {
+        ribbonZoom = Math.min(0.85, ribbonZoom * 1.2);
+        syncRibbonZoomUI(ribbonZoom);
+        if (tileRibbon) { tileRibbon.setZoom(ribbonZoom); refreshVizDocTelemetry(); }
+      });
     }
 
     let minimapDragging = false;
@@ -828,27 +1105,7 @@
       const frac = Math.max(0, Math.min(1, (clientY - r.top - cTop) / cH));
       const total = Math.max(1, (minimapGeom && minimapGeom.totalLines) || 1);
       const targetLn = Math.max(1, Math.min(total, Math.round(1 + frac * (total - 1))));
-
-      if (activeCodePager) {
-        activeCodePager.ensureLine(targetLn);
-        const rowEl = document.getElementById(`L${targetLn}`);
-        if (rowEl) {
-          readerMain.scrollTop = Math.max(0, rowEl.offsetTop - readerMain.clientHeight * 0.25);
-        }
-      } else if (readerDocBlocks.length > 0) {
-        let best = readerDocBlocks[0];
-        for (let i = 0; i < readerDocBlocks.length; i++) {
-          best = readerDocBlocks[i];
-          if (best.l1 >= targetLn) break;
-        }
-        const bSpan = Math.max(1, best.l1 - best.l0);
-        const intra = Math.max(0, Math.min(1, (targetLn - best.l0) / bSpan));
-        readerMain.scrollTop = Math.max(0, best.el.offsetTop + intra * best.el.offsetHeight - readerMain.clientHeight * 0.18);
-      } else {
-        const maxScroll = Math.max(0, readerMain.scrollHeight - readerMain.clientHeight);
-        readerMain.scrollTop = frac * maxScroll;
-      }
-      syncMinimapViewport();
+      scrollReaderToLine(targetLn);
     }
     if (readerMinimapWrap) {
       readerMinimapWrap.addEventListener("mousedown", (ev) => {
@@ -875,9 +1132,16 @@
     }
 
     function jumpToReaderAnchor(targetId, lineNum) {
+      if (activeCodePager && activeCodePager.mode === "plain" && lineNum > 0) {
+        scrollReaderToLine(lineNum);
+        return;
+      }
       if (activeCodePager && lineNum > 0) activeCodePager.ensureLine(lineNum);
       const el = document.getElementById(targetId);
-      if (!el) return;
+      if (!el) {
+        if (lineNum > 0) scrollReaderToLine(lineNum);
+        return;
+      }
       el.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
       const cls = targetId.startsWith("L") ? "src-row-target" : "md-sec-target";
       readerMain.querySelectorAll(`.${cls}`).forEach((n) => n.classList.remove(cls));
@@ -927,6 +1191,7 @@
       hideHoverNow();
       activeCodePager = null;
       readerDocBlocks = [];
+      readerDocSections = [];
       readerActiveFile = f;
       readerActiveRawText = getCachedFullFileText(f);
 
@@ -971,6 +1236,16 @@
         const res = renderFullMarkdownHtml(rawText, f);
         readerMain.innerHTML = res.html;
         mdHeadings = res.headings;
+        readerDocSections = Array.from(readerMain.querySelectorAll("section.md-dom-section")).map((el) => ({
+          el,
+          l0: Number(el.dataset.secStart) || 1,
+          l1: Number(el.dataset.secEnd) || Number(el.dataset.secStart) || 1,
+          blocks: Array.from(el.querySelectorAll("[data-ln-start]")).map((bel) => ({
+            el: bel,
+            l0: Number(bel.dataset.lnStart) || 1,
+            l1: Number(bel.dataset.lnEnd) || Number(bel.dataset.lnStart) || 1,
+          })),
+        }));
         readerDocBlocks = Array.from(readerMain.querySelectorAll("[data-ln-start]")).map((el) => ({
           el,
           l0: Number(el.dataset.lnStart) || 1,
@@ -1940,6 +2215,111 @@
       redrawAll(true);
     });
 
+    // ── Collapsible VizDoc Physical-Pixel LOD & Telemetry Inspector Drawer ───
+    const vdDrawer = document.getElementById("vizdoc-drawer");
+    const vdDprReadout = document.getElementById("vd-dpr-readout");
+    const vdSlidersEl = document.getElementById("vd-sliders");
+    const vdTelemetryEl = document.getElementById("vd-telemetry");
+    const vdCloseBtn = document.getElementById("vd-close-btn");
+    const btnVizdocLod = document.getElementById("btn-vizdoc-lod");
+
+    const VD_ELEMENT_LABELS = [
+      ["title", "Title (H1)"],
+      ["heading", "Headings (H2/H3)"],
+      ["frontmatter", "Frontmatter"],
+      ["codeLandmark", "Code Landmarks"],
+      ["table", "Table Cells"],
+      ["diagram", "Diagrams / Imgs"],
+      ["prose", "Body Prose"],
+      ["code", "Code Lines"],
+    ];
+
+    function fmtMb(bytes) {
+      return `${((bytes || 0) / (1024 * 1024)).toFixed(2)} MiB`;
+    }
+
+    function refreshVizDocTelemetry() {
+      if (!vdTelemetryEl || !vdDrawer || !vdDrawer.classList.contains("is-open")) return;
+      const reg = global.AtlasViews && global.AtlasViews._vizRegistry;
+      const tel = reg ? reg.getTelemetry() : null;
+      const rib = tileRibbon ? tileRibbon.getTelemetry() : null;
+      const dpr = Math.min(3, window.devicePixelRatio || 1);
+      if (vdDprReadout) {
+        vdDprReadout.textContent = `DPR ${dpr}× · physPx = cssPx × zoom × ${dpr}`;
+      }
+      if (!tel) return;
+      const aTot = tel.atlasHits + tel.atlasMisses;
+      const aPct = aTot > 0 ? Math.round((tel.atlasHits / aTot) * 100) : 0;
+      const tTot = tel.tileHits + tel.tileMisses;
+      const tPct = tTot > 0 ? Math.round((tel.tileHits / tTot) * 100) : 0;
+      vdTelemetryEl.innerHTML = [
+        `<div class="vd-metric"><strong>${tel.displayListCount} IR · ${tel.lastParseMs.toFixed(1)}ms</strong><span>DisplayLists</span></div>`,
+        `<div class="vd-metric"><strong>${aPct}% hit · ${fmtMb(tel.budget.atlasBytes)}</strong><span>L1 CardAtlas (${tel.atlas.pages}p)</span></div>`,
+        `<div class="vd-metric"><strong>${tel.fitHits}h/${tel.fitMisses}m · ${tel.fitRasterMs.toFixed(1)}ms</strong><span>L2 FitStrip (${fmtMb(tel.budget.fitBytes)})</span></div>`,
+        `<div class="vd-metric"><strong>${rib ? `${rib.cachedTiles}/16 · ${Math.round(rib.zoom * 100)}%` : `${tel.budget.tileCount}/16`} (${tPct}%)</strong><span>L3 TileRibbon (${fmtMb(tel.budget.tileBytes)})</span></div>`,
+        `<div class="vd-metric"><strong>${fmtMb(tel.budget.totalBytes)}</strong><span>SurfaceBudget VRAM</span></div>`,
+        `<div class="vd-metric"><strong>${tel.budget.evictions} evict · ${rib ? `${rib.lastCompositeMs.toFixed(1)}ms` : "idle"}</strong><span>LRU &amp; Composite</span></div>`,
+      ].join("");
+    }
+
+    function renderVizDocSliders() {
+      if (!vdSlidersEl || !activeLodPolicy) return;
+      const dpr = activeLodPolicy.dpr || 1;
+      vdSlidersEl.innerHTML = VD_ELEMENT_LABELS.map(([key, label]) => {
+        const val = activeLodPolicy.rules[key]?.textPhysPx ?? 4.0;
+        const cssEq = (val / dpr).toFixed(1);
+        return (
+          `<div class="vd-row">` +
+          `<label for="vd-sl-${key}">${label}</label>` +
+          `<input type="range" id="vd-sl-${key}" data-vd-el="${key}" min="1.6" max="14.0" step="0.2" value="${val.toFixed(1)}" />` +
+          `<span class="vd-row-val" id="vd-val-${key}">${val.toFixed(1)}p (${cssEq}px)</span>` +
+          `</div>`
+        );
+      }).join("");
+
+      vdSlidersEl.querySelectorAll("input[data-vd-el]").forEach((inp) => {
+        inp.addEventListener("input", () => {
+          const key = inp.dataset.vdEl;
+          const v = parseFloat(inp.value);
+          if (!activeLodPolicy || Number.isNaN(v)) return;
+          activeLodPolicy.setRule(key, { textPhysPx: v });
+          const valEl = document.getElementById(`vd-val-${key}`);
+          if (valEl) valEl.textContent = `${v.toFixed(1)}p (${(v / activeLodPolicy.dpr).toFixed(1)}px)`;
+          lastThumbKey = null;
+          redrawAll(false);
+          if (readerOpen && readerActiveFile) {
+            if (railMode === "ribbon" && tileRibbon) {
+              tileRibbon.setLodPolicy(activeLodPolicy);
+            } else {
+              renderReaderMinimap(readerActiveFile, DATASETS[activeDsKey], readerActiveRawText);
+            }
+          }
+          refreshVizDocTelemetry();
+        });
+      });
+
+      document.querySelectorAll("button[data-vd-preset]").forEach((b) => {
+        b.classList.toggle("is-active", b.dataset.vdPreset === lodMode);
+      });
+    }
+
+    function toggleVizDocDrawer(force) {
+      if (!vdDrawer) return;
+      const next = typeof force === "boolean" ? force : !vdDrawer.classList.contains("is-open");
+      vdDrawer.classList.toggle("is-open", next);
+      if (next) {
+        renderVizDocSliders();
+        refreshVizDocTelemetry();
+      }
+    }
+
+    if (btnVizdocLod) btnVizdocLod.addEventListener("click", () => toggleVizDocDrawer());
+    if (readerLodDrawerBtn) readerLodDrawerBtn.addEventListener("click", () => toggleVizDocDrawer());
+    if (vdCloseBtn) vdCloseBtn.addEventListener("click", () => toggleVizDocDrawer(false));
+    document.querySelectorAll("button[data-vd-preset]").forEach((b) => {
+      b.addEventListener("click", () => setLodMode(b.dataset.vdPreset));
+    });
+
     const selLod = document.getElementById("sel-lod");
     const readerLodSel = document.getElementById("reader-lod-sel");
     function setLodMode(nextMode) {
@@ -1950,7 +2330,15 @@
       lastThumbKey = null;
       redrawAll(false);
       if (readerOpen && readerActiveFile) {
-        renderReaderMinimap(readerActiveFile, DATASETS[activeDsKey], readerActiveRawText);
+        if (railMode === "ribbon" && tileRibbon) {
+          tileRibbon.setLodPolicy(activeLodPolicy);
+        } else {
+          renderReaderMinimap(readerActiveFile, DATASETS[activeDsKey], readerActiveRawText);
+        }
+      }
+      if (vdDrawer && vdDrawer.classList.contains("is-open")) {
+        renderVizDocSliders();
+        refreshVizDocTelemetry();
       }
     }
     if (selLod) selLod.addEventListener("change", (ev) => setLodMode(ev.target.value));

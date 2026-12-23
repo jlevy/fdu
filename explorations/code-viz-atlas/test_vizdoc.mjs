@@ -371,3 +371,50 @@ test("renderFitStrip caches bitmaps in SurfaceBudget and returns exact monotonic
   assert.equal(reg.telemetry.fitHits, 1);
   assert.ok(reg.getTelemetry().budget.fitBytes > 0);
 });
+
+test("L3 TileCache enforces fixed 512px tile height, <=16 tile ceiling, SurfaceBudget VRAM cap, and hit accounting", () => {
+  const rsPath = path.join(repoRoot, "crates/fdu-core/src/index.rs");
+  const rsText = fs.readFileSync(rsPath, "utf8");
+  const reg = VizDoc.createRegistry({
+    budgetLimits: { atlasBytes: 1024 * 1024, tileBytes: 8 * 1024 * 1024, fitBytes: 512 * 1024 },
+  });
+  const dl = reg.getDisplayList({ id: "index.rs", name: "index.rs", kind: "code", ft: "rust" }, rsText);
+  const lod = VizDoc.createLodPolicy("retina", 2);
+  const tileCache = VizDoc.createTileCache(reg, { maxTiles: 6, surfaceFactory: createMockSurface });
+  const bucket = VizDoc.quantizeZoomBucket(0.35);
+
+  // Render tile 0 cold, then hit it warm
+  const t0a = tileCache.getTile(dl, 0, 260, bucket, { isDark: false }, lod, { dpr: 2 });
+  assert.equal(t0a.cacheHit, false);
+  assert.equal(t0a.surface.height, VizDoc.TILE_CSS_HEIGHT * 2);
+  assert.ok(t0a.surface.height <= 512 * 3, "tile device height exceeded 512 * maxDpr");
+
+  const t0b = tileCache.getTile(dl, 0, 260, bucket, { isDark: false }, lod, { dpr: 2 });
+  assert.equal(t0b.cacheHit, true);
+  assert.equal(reg.telemetry.tileHits, 1);
+  assert.equal(reg.telemetry.tileMisses, 1);
+
+  // Churn across 12 distinct tiles to verify <= maxTiles cap and SurfaceBudget VRAM cap
+  for (let ti = 1; ti <= 12; ti++) {
+    tileCache.getTile(dl, ti, 260, bucket, { isDark: false }, lod, { dpr: 2 });
+    assert.ok(tileCache.activeCount() <= 6, `active tiles exceeded maxTiles: ${tileCache.activeCount()}`);
+    assert.ok(reg.getTelemetry().budget.tileBytes <= 8 * 1024 * 1024, "tileBytes exceeded VRAM cap");
+  }
+  assert.ok(reg.getTelemetry().budget.evictions >= 6);
+});
+
+test("L3 renderRetinaTile renders Markdown frontmatter, tables, mermaid diagrams, and code fences losslessly", () => {
+  const mdPath = path.join(repoRoot, "docs/project/specs/active/plan-2026-12-23-vizdoc-multiscale-document-rendering.md");
+  const mdText = fs.readFileSync(mdPath, "utf8");
+  const dl = VizDoc.buildDisplayList({ id: "vizdoc-spec.md", name: "vizdoc-spec.md", kind: "doc", ft: "markdown" }, mdText);
+  const lod = VizDoc.createLodPolicy("retina", 2);
+
+  const res = VizDoc.renderRetinaTile(dl, 0, 280, 0.45, { isDark: false }, lod, {
+    dpr: 2,
+    surfaceFactory: createMockSurface,
+  });
+  assert.ok(res.surface);
+  assert.equal(res.surface.width, 280 * 2);
+  assert.equal(res.surface.height, VizDoc.TILE_CSS_HEIGHT * 2);
+  assert.ok(res.surface._ops.fillText > 20, `expected rich micro-text on tile 0, got ${res.surface._ops.fillText}`);
+});

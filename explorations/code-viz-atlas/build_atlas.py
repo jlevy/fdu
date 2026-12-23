@@ -147,6 +147,7 @@ __CSS__
         <option value="ultra">Ultra Micro</option>
         <option value="sketch">Editorial Sketch</option>
       </select>
+      <button type="button" class="btn" id="btn-vizdoc-lod" title="Open VizDoc per-element physical-pixel LOD &amp; VRAM telemetry inspector">⚙ VizDoc LOD</button>
       <button type="button" class="btn" id="btn-theme">☾ Dark</button>
     </div>
   </div>
@@ -244,26 +245,57 @@ __CSS__
         <button type="button" class="btn" id="reader-close">✕ Close (Esc)</button>
       </div>
     </div>
-    <div class="reader-body">
-      <div class="reader-minimap-col" id="reader-minimap-col" title="Click or drag anywhere on the document minimap to scroll">
+    <div class="reader-body" id="reader-body">
+      <div class="reader-minimap-col" id="reader-minimap-col">
         <div class="reader-minimap-bar">
-          <span class="reader-minimap-hdr">MAP</span>
-          <select class="minimap-lod-sel" id="reader-lod-sel" aria-label="Minimap text resolution">
-            <option value="retina">Retina</option>
-            <option value="ultra">Ultra</option>
-            <option value="sketch">Sketch</option>
-          </select>
+          <div class="rail-mode-seg" role="group" aria-label="Left rail scale mode">
+            <button type="button" class="rail-mode-btn is-active" id="rail-mode-fit" title="L2 FitStrip: whole document fitted monotonically">Fit</button>
+            <button type="button" class="rail-mode-btn" id="rail-mode-ribbon" title="L3 TileRibbon: lossless virtualized 512px Retina zoomable ribbon">Ribbon</button>
+          </div>
+          <div style="display:inline-flex;align-items:center;gap:3px">
+            <select class="minimap-lod-sel" id="reader-lod-sel" aria-label="Minimap text resolution">
+              <option value="retina">Retina</option>
+              <option value="ultra">Ultra</option>
+              <option value="sketch">Sketch</option>
+            </select>
+            <button type="button" class="rail-icon-btn" id="reader-lod-drawer-btn" title="Tune per-element VizDoc LOD &amp; view telemetry">⚙</button>
+          </div>
         </div>
-        <div class="reader-minimap-wrap" id="reader-minimap-wrap">
+        <div class="rail-zoom-bar" id="rail-zoom-bar" style="display:none">
+          <button type="button" class="rail-zbtn" id="ribbon-z-out" title="Zoom out Ribbon">−</button>
+          <input type="range" class="rail-zslider" id="ribbon-z-slider" min="15" max="85" value="34" aria-label="TileRibbon zoom percent" />
+          <button type="button" class="rail-zbtn" id="ribbon-z-in" title="Zoom in Ribbon">+</button>
+          <span class="rail-zpct" id="ribbon-z-pct">34%</span>
+        </div>
+        <div class="reader-minimap-wrap" id="reader-minimap-wrap" title="Click or drag anywhere on the FitStrip overview to scroll">
           <canvas id="reader-minimap-canvas"></canvas>
           <div class="reader-minimap-vp" id="reader-minimap-vp"></div>
         </div>
+        <div class="reader-ribbon-host" id="reader-ribbon-host" style="display:none" title="Scrollable virtualized 512px Retina TileRibbon · Click/drag to jump · ⌘/Ctrl+Wheel to zoom"></div>
       </div>
       <div class="reader-main" id="reader-main"></div>
       <aside class="reader-side" id="reader-side"></aside>
     </div>
   </div>
 </div>
+
+<!-- Collapsible VizDoc Physical-Pixel LOD & Telemetry Inspector Drawer -->
+<aside class="vizdoc-drawer" id="vizdoc-drawer" aria-label="VizDoc LOD and performance inspector">
+  <div class="vd-head">
+    <div>
+      <div class="vd-title">VizDoc LOD &amp; Perf Inspector</div>
+      <div class="vd-sub" id="vd-dpr-readout">physPx = cssPx × zoom × dpr</div>
+    </div>
+    <button type="button" class="ht-unpin-btn" id="vd-close-btn" title="Close inspector">×</button>
+  </div>
+  <div class="vd-presets" role="group" aria-label="LOD presets">
+    <button type="button" class="btn vd-preset-btn is-active" data-vd-preset="retina">Retina Text</button>
+    <button type="button" class="btn vd-preset-btn" data-vd-preset="ultra">Ultra Micro</button>
+    <button type="button" class="btn vd-preset-btn" data-vd-preset="sketch">Editorial Sketch</button>
+  </div>
+  <div class="vd-sliders" id="vd-sliders"></div>
+  <div class="vd-telemetry" id="vd-telemetry"></div>
+</aside>
 
 <!-- Full-Screen Plate Focus Modal -->
 <div class="modal-bg" id="modal-bg">
