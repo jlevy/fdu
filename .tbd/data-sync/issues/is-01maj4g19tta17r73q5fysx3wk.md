@@ -5,7 +5,7 @@ title: "Tier 2 Linux Cloud Execution: validate v0.8.0 -> post-Tier-1, refresh in
 kind: epic
 status: in_progress
 priority: 1
-version: 15
+version: 16
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
 delegate: claude-code@vm
 labels:
@@ -23,7 +23,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-23T19:01:53.079Z
-updated_at: 2026-12-23T21:08:49.461Z
+updated_at: 2026-12-23T21:10:55.428Z
 started_at: 2026-12-23T19:28:12.970Z
 ---
 Execute Performance Campaign 3 Tier 2 on a dedicated quiet Linux cloud instance (x86_64 or arm64, local ext4/xfs NVMe) following docs/project/guides/performance-tier-2-linux-handoff.md: Phase A paired validation (exp-249..exp-253), Phase B floor scoreboard (fdu-z2h6) + peer comparisons + Linux performance index (fdu-iwmq), Phase C Linux-only 1-hour blocks (H197/fdu-tzv3, H177, H170/fdu-lz25, conditional fdu-78q6, fdu-dmcv, fdu-pdne PGO), and Phase D public docs refresh (README.md#speed and docs/performance-measurements.md).
@@ -58,3 +58,4 @@ UNMET: 5 of 7 automount tests SKIP here, identically on main: this kernel is bui
 path-independence-full needs `make parity-venv` first in a fresh checkout.
 AUTOMOUNT GAP ACCEPTED by the maintainer in the conversation on 2026-12-23 ("Accept the gap"), for the merge of Stack #505 and the fixes PR only. Scope: the 5 volumes_automount tests that skip because this kernel lacks autofs. No CI job is to be added. Still rerun the other 2 tests as root at the final head: they must pass, with exactly those same 5 skips and no others. The gate comment and the PR must say plainly that the 5 tests were not run and that the maintainer accepted it. This does not extend to the 0.8.1 release, whose own gate decides separately. Conditions (b), (c), (d) and the rest of (a) are unchanged.
 SEMVER: make semver-check passed as a patch against v0.8.0 at 9538a5bf (both crates, with and without build features, 196 pass 0 fail). Rerun at the final head once fdu-ngqy is in.
+AUTOMOUNT GAP CLOSED at 9538a5bf (2026-12-23 21:1x UTC): this supersedes "UNMET" and "AUTOMOUNT GAP ACCEPTED" above. Run as root in a qemu (software emulated) VM with Ubuntu kernel 6.8.0-163, all 7 volumes_automount tests passed, 0 skipped. The code that reads and decides automounts (linux_dents.rs, capacity, mount_table, query_volumes, watch) is unchanged from main; scan.rs only moved the walk loop into a function. Because it can be run, it is required again: at the FINAL head build the test binary and run scratchpad automount-vm/run.sh BINARY LABEL; needs 7 passed, 0 skipped. Say in the PR that it ran in an emulated VM. Add the recipe to linux-host-gate.md in the fixes PR.
