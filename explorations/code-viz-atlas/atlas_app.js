@@ -453,7 +453,7 @@
           tokens.push(`<span class="tok-string">${m}</span>`);
           return `\x00T${tokens.length - 1}\x00`;
         });
-        out = out.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-number">$1</span>');
+        out = out.replace(/(?<!&#)\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-number">$1</span>');
         out = out.replace(/\b(true|false|null)\b/g, '<span class="tok-keyword">$1</span>');
         return out.replace(/\x00T(\d+)\x00/g, (_, idx) => tokens[Number(idx)] || "");
       }
@@ -476,7 +476,7 @@
         /(<span class="tok-keyword">(?:fn|struct|enum|trait|def|class|function|interface|theorem|lemma|structure|inductive|instance|abbrev|axiom)<\/span>\s+)([A-Za-z_](?:[A-Za-z0-9_]|&#39;)*)/g,
         '$1<span class="tok-title">$2</span>'
       );
-      out = out.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-number">$1</span>');
+      out = out.replace(/(?<!&#)\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-number">$1</span>');
       out = out.replace(/\x00T(\d+)\x00/g, (_, idx) => tokens[Number(idx)] || "");
       return out;
     }
