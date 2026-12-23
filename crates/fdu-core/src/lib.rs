@@ -700,7 +700,18 @@ pub(crate) fn execute_deferring(
     // policy that cannot scan says why it has no answer rather than only that it has none.
     let mut loaded = None;
     let mut stored: Option<(PathBuf, SnapshotIdentity)> = None;
+    let cache_only = plan.verify() == Verify::None;
     if let (Load::Snapshot, Some(cache_path)) = (plan.load(), &delivery.cache_path) {
+        // A snapshot of this root holding more than this thread's walks may read would
+        // have its reconciliation stopped, so the walk fails before the load rather than
+        // after it (`scan::EntryCap`); a stale answer walks nothing and is never capped.
+        if !cache_only
+            && scan::entry_cap().is_some()
+            && let Some(header) = snapshot::read_header(cache_path).ok().flatten()
+            && header.root == root
+        {
+            scan::within_entry_cap(&root, header.entries.saturating_sub(1))?;
+        }
         if let Some(progress) = progress {
             progress.enter(ProgressPhase::Loading);
         }
@@ -719,7 +730,6 @@ pub(crate) fn execute_deferring(
             snapshot::LoadOutcome::Absent => {}
         }
     }
-    let cache_only = plan.verify() == Verify::None;
     // A policy that cannot scan is admitted on its content tier too, so its sidecar is
     // loaded before the one admission below. A verifying route loads it after reconciling.
     // Deliberately no reconciliation there: that tier never touches the tree, and the
