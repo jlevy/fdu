@@ -5,7 +5,7 @@ title: "Tier 2 Linux Cloud Execution: validate v0.8.0 -> post-Tier-1, refresh in
 kind: epic
 status: in_progress
 priority: 1
-version: 7
+version: 8
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
 delegate: claude-code@vm
 labels:
@@ -23,7 +23,21 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-23T19:01:53.079Z
-updated_at: 2026-12-23T19:28:12.970Z
+updated_at: 2026-12-23T20:29:14.384Z
 started_at: 2026-12-23T19:28:12.970Z
 ---
 Execute Performance Campaign 3 Tier 2 on a dedicated quiet Linux cloud instance (x86_64 or arm64, local ext4/xfs NVMe) following docs/project/guides/performance-tier-2-linux-handoff.md: Phase A paired validation (exp-249..exp-253), Phase B floor scoreboard (fdu-z2h6) + peer comparisons + Linux performance index (fdu-iwmq), Phase C Linux-only 1-hour blocks (H197/fdu-tzv3, H177, H170/fdu-lz25, conditional fdu-78q6, fdu-dmcv, fdu-pdne PGO), and Phase D public docs refresh (README.md#speed and docs/performance-measurements.md).
+
+## Notes
+
+Overnight resume plan (2026-12-23, session branch claude/compassionate-brown-4ncy3k on top of eabdadd93).
+MERGE: not authorized. The maintainer was asked and has not answered; do not merge, mark ready, tag, or release anything until they say so in the conversation.
+State: fdu-f74g fixed (9538a5bf, pushed). fdu-ngqy being fixed in worktree /var/tmp/wt-roots, branch wip/roots-pool (pool attempts under an entry cap, larger roots deferred to the v0.8.0 sequential route). Host gate at eabdadd93: all QA and correctness steps passed; `make check` stops at check:supply-chain because this session's GitHub access is limited to jlevy/fdu (403 on Swatinem/rust-cache). CI covers that step; never edit or skip it.
+Order:
+1. Finish fdu-ngqy, review the diff, merge or cherry-pick it onto the session branch, push after each commit.
+2. Independent review of both fixes by an agent that did not write them.
+3. Rerun the host gate at the new head (linux-host-gate.md, unprivileged, no FDU_TEST_ALLOW_* waivers), path-independence-full, automount tests as root. Compare any failure with main.
+4. Only when nothing else is running: Phase A, 20 trials, quiet. Point /var/tmp/fdu-tier2/wt-tier2 at the new head with a clean tree, then run /var/tmp/fdu-tier2/run-phase-a.sh as user fdu in the background (50-70 min). Add a cell with one large root beside small ones, and one on node-modules-dense. Never relax the 25% quiet gate or trial counts.
+5. Any regression against v0.8.0: fix it and return to step 2. Otherwise record exp-249+ (perf-store, perf-record, perf-ledger, perf-report, docs-format, evidence checks), push, and report.
+6. Leave stack PRs in draft. No new optimizations before the stack lands.
+If the machine was replaced: the branch and beads are the only surviving state; reprovision from performance-tier-2-linux-handoff.md (uv 0.12.1 comes from PyPI because astral.sh is blocked).
