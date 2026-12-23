@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""Assemble the 13-plate Deep Code & Lean Visualization Atlas into a single
+self-contained, zero-dependency standalone HTML file."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import importlib.util
+import json
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[1]
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import atlas_data  # noqa: E402
+import extract_fdu_graph  # noqa: E402
+
+DEFAULT_OUT_PATH = HERE / "dist" / "deep-code-viz-atlas.html"
+DEFAULT_FIXTURES_DIR = HERE / "fixtures"
+
+
+def discover_fonts_dir(explicit: Path | None = None) -> Path | None:
+    """Locate optional local WOFF2 webfonts without hardcoding any machine path.
+
+    Checks in order:
+      1. Explicit --fonts-dir argument
+      2. ATLAS_FONTS_DIR environment variable
+      3. Installed `kpress` Python package (if present in the active environment)
+    Returns None if unavailable, allowing clean offline fallback to system fonts.
+    """
+    candidates: list[Path] = []
+    if explicit is not None:
+        candidates.append(explicit)
+    env_dir = os.environ.get("ATLAS_FONTS_DIR")
+    if env_dir:
+        candidates.append(Path(env_dir))
+    spec = importlib.util.find_spec("kpress")
+    if spec and spec.origin:
+        candidates.append(Path(spec.origin).resolve().parent / "format" / "static" / "fonts")
+
+    for cand in candidates:
+        if cand.is_dir():
+            return cand
+    return None
+
+
+def build_embedded_font_css(fonts_dir: Path | None) -> str:
+    """Embed optional Source Sans 3 Variable, PT Serif, and KPress Quotes WOFF2
+    faces as inline data URIs when a local fonts directory is available."""
+    if fonts_dir is None or not fonts_dir.is_dir():
+        return ""
+    specs = [
+        ("KPress Quotes", "normal", "400", "woff2", "kpress-quotes.woff2",
+         "U+0022, U+0027, U+2018, U+2019, U+201C, U+201D"),
+        ("Source Sans 3 Variable", "normal", "200 900", "woff2-variations", "source-sans-3-latin-wght-normal.woff2",
+         "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD"),
+        ("Source Sans 3 Variable", "italic", "200 900", "woff2-variations", "source-sans-3-latin-wght-italic.woff2",
+         "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD"),
+        ("PT Serif", "normal", "400", "woff2", "pt-serif-latin-400-normal.woff2",
+         "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD"),
+        ("PT Serif", "normal", "700", "woff2", "pt-serif-latin-700-normal.woff2",
+         "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD"),
+        ("PT Serif", "italic", "400", "woff2", "pt-serif-latin-400-italic.woff2",
+         "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD"),
+    ]
+    blocks = []
+    for fam, style, weight, fmt, fname, urange in specs:
+        fp = fonts_dir / fname
+        if not fp.exists():
+            continue
+        b64 = base64.b64encode(fp.read_bytes()).decode("ascii")
+        blocks.append(
+            f'@font-face {{\n'
+            f'  font-family: "{fam}";\n'
+            f'  font-style: {style};\n'
+            f'  font-weight: {weight};\n'
+            f'  font-display: block;\n'
+            f'  src: url("data:font/woff2;base64,{b64}") format("{fmt}");\n'
+            f'  unicode-range: {urange};\n'
+            f'}}'
+        )
+    return "\n".join(blocks)
+
+
+def escape_json_script(raw: str) -> str:
+    return (
+        raw.replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+HTML_TEMPLATE = """<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Deep Code &amp; Lean Visualization Atlas · 13 High-Density Multi-Axis Plates</title>
+<style>
+__CSS__
+</style>
+</head>
+<body>
+
+<header class="deck">
+  <div class="deck-row">
+    <div class="brand">
+      <span class="brand-badge">13</span>
+      <span>Deep Code &amp; Lean Viz Atlas</span>
+    </div>
+
+    <div class="seg" role="group" aria-label="Switch full-scale dataset">
+      <button type="button" class="seg-btn is-active" data-ds="fdu_full">
+        <span class="dot" style="background:var(--mb-rust)"></span>
+        <span>fdu Full Repo (__FDU_FULL_BADGE__)</span>
+      </button>
+      <button type="button" class="seg-btn" data-ds="fdu_crates">
+        <span class="dot" style="background:var(--mb-python)"></span>
+        <span>fdu Core crates/ (__FDU_CRATES_BADGE__)</span>
+      </button>
+      <button type="button" class="seg-btn" data-ds="lean_full">
+        <span class="dot" style="background:var(--mb-lean)"></span>
+        <span>Lean 4 Repo (__LEAN_BADGE__)</span>
+      </button>
+    </div>
+
+    <div class="ctl-group" style="margin-left:auto">
+      <span class="ctl-lbl">Color Axis</span>
+      <select class="select" id="sel-color">
+        <option value="group" selected>Subsystem / Domain</option>
+        <option value="filetype">File Type (Metabrowser OKLCH)</option>
+        <option value="cat">Category (Code / Docs / Data)</option>
+        <option value="heat">Coupling Heat (Fan-In/Out)</option>
+        <option value="time">Git Recency (Metabrowser File Age)</option>
+        <option value="status">Cycles / Sorry Status</option>
+      </select>
+      <button type="button" class="btn" id="btn-theme">☾ Dark</button>
+    </div>
+  </div>
+
+  <div class="deck-row">
+    <div class="ctl-group">
+      <span class="ctl-lbl">Categories</span>
+      <button type="button" class="cat-pill is-on" data-cat="code"><span class="dot" style="background:var(--ft-code)"></span>Code</button>
+      <button type="button" class="cat-pill is-on" data-cat="test"><span class="dot" style="background:var(--ft-jsonl)"></span>Tests</button>
+      <button type="button" class="cat-pill is-on" data-cat="doc"><span class="dot" style="background:var(--ft-md)"></span>Docs</button>
+      <button type="button" class="cat-pill is-on" data-cat="data"><span class="dot" style="background:var(--ft-yaml)"></span>Data</button>
+      <button type="button" class="cat-pill is-on" data-cat="other"><span class="dot" style="background:var(--ft-text)"></span>Other</button>
+    </div>
+
+    <div class="time-ctl">
+      <span class="ctl-lbl">Timeline</span>
+      <button type="button" class="btn" id="btn-play">▶ Play History</button>
+      <input type="range" id="time-slider" min="4" max="100" value="100" />
+      <span class="time-readout" id="time-readout">All Time</span>
+    </div>
+  </div>
+</header>
+
+<main class="page">
+  <section class="hero">
+    <div class="eyebrow">Beyond Generic Charts · Full-Scale Multi-Axis Visual Exploration</div>
+    <h1>13 High-Density Visual Paradigms That Reveal the Natural Detail of Whole Repositories</h1>
+    <p>
+      Instead of toy 40-node diagrams or blank pastel rectangles, every full-width plate below operates on
+      <strong>all __FDU_FULL_FILES__ real files and __FDU_FULL_SYMS__ real symbols of <code>fdu</code></strong> (with real git timestamps,
+      parsed Markdown page skeletons, and JSON/TOML data schemas) as well as a <strong>__LEAN_FILES__-file / __LEAN_DECLS__-declaration Lean 4
+      formalization repository</strong>. Hover <em>any file object</em> across any plate to inspect its
+      <strong>Tall Long-Thumbnail Preview</strong> (typeset document page, data schema ledger, or line-ordered code outline).
+    </p>
+
+    <div class="axis-ribbon">
+      <div class="axis-card"><strong>1. Size &amp; Complexity</strong><span>Relative LOC, byte mass, symbol density &amp; proof depth encoded across every file.</span></div>
+      <div class="axis-card"><strong>2. Code · Docs · Data</strong><span>Live category pills + distinct visual mnemonics per object type across all plates.</span></div>
+      <div class="axis-card"><strong>3. Object Thumbnails</strong><span>Real Markdown page rhythm, JSON/TOML schema cards &amp; tall hover scroll-strips.</span></div>
+      <div class="axis-card"><strong>4. Multi-Scale Coupling</strong><span>Switch cleanly from System Zones → Subsystems → Files &amp; transitive watersheds.</span></div>
+      <div class="axis-card"><strong>5. Timestamps &amp; Motion</strong><span>Real git birth/edit timestamps &amp; churn powering Play History + Streamgraph scrubbing.</span></div>
+      <div class="axis-card"><strong>6. Logical Boundaries</strong><span>Inferred &amp; annotated architectural zones, interface ports, SCC nuclei &amp; sorry faults.</span></div>
+    </div>
+
+    <div class="dist-box" id="dist-box" aria-label="Active dataset file-type distribution">
+      <div class="dist-bar" id="dist-bar"></div>
+      <div class="dist-legend" id="dist-legend"></div>
+    </div>
+
+    <nav class="jump-strip" id="jump-strip" aria-label="Jump to plate"></nav>
+  </section>
+
+  <div class="plates-stack" id="plates-stack"></div>
+</main>
+
+<!-- Signature Stable-Anchored Tall Long-Thumbnail + Interactive Zoomable Hover Panel -->
+<div class="hover-panel" id="hover-panel">
+  <div class="hover-thumb-col is-empty" id="hover-thumb-col" title="Hover or click to zoom into actual code / document content">
+    <canvas id="hover-thumb-canvas" width="116" height="220"></canvas>
+    <div class="hover-thumb-cap" id="hover-thumb-cap"></div>
+    <div class="hover-thumb-zoom-cta">⊕ Zoom content</div>
+  </div>
+  <div class="hover-text-col">
+    <div class="ht-title" id="ht-title"></div>
+    <div class="ht-path" id="ht-path"></div>
+    <div class="ht-meta" id="ht-meta"></div>
+    <div class="ht-actions" id="ht-actions">
+      <button type="button" class="btn ht-zoom-btn" id="ht-zoom-btn">⊕ Zoom Into Code / Doc</button>
+    </div>
+  </div>
+</div>
+
+<!-- Deep Zoomed Source / Document / Data Reader Popover -->
+<div class="reader-bg" id="reader-bg">
+  <div class="reader-card" id="reader-card" role="dialog" aria-label="Zoomed file content reader">
+    <div class="reader-head">
+      <div style="min-width:0">
+        <div class="reader-title-row">
+          <span class="reader-fam-pill" id="reader-fam-pill"></span>
+          <span class="reader-title" id="reader-title"></span>
+        </div>
+        <div class="reader-path" id="reader-path"></div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+        <span class="reader-stats" id="reader-stats"></span>
+        <button type="button" class="btn" id="reader-close">✕ Close (Esc)</button>
+      </div>
+    </div>
+    <div class="reader-body">
+      <div class="reader-main" id="reader-main"></div>
+      <aside class="reader-side" id="reader-side"></aside>
+    </div>
+  </div>
+</div>
+
+<!-- Full-Screen Plate Focus Modal -->
+<div class="modal-bg" id="modal-bg">
+  <div class="modal-card">
+    <div class="modal-head">
+      <div>
+        <div style="font-size:17px;font-weight:700" id="modal-title"></div>
+        <div style="font-size:12px;color:var(--text-muted)" id="modal-sub"></div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <div id="modal-tools" style="display:inline-flex;gap:6px"></div>
+        <button type="button" class="btn" id="modal-close">✕ Close (Esc)</button>
+      </div>
+    </div>
+    <div class="modal-stage" id="modal-stage"></div>
+  </div>
+</div>
+
+<script id="atlas-data" type="application/json">__DATA_JSON__</script>
+<script>
+__JS__
+</script>
+</body>
+</html>
+"""
+
+
+def build_atlas(
+    *,
+    out_path: Path = DEFAULT_OUT_PATH,
+    fixtures_dir: Path = DEFAULT_FIXTURES_DIR,
+    repo_root: Path = REPO_ROOT,
+    fonts_dir: Path | None = None,
+    refresh_fixtures: bool = False,
+) -> Path:
+    """Build the self-contained 13-plate HTML atlas atomically."""
+    scripts_dir = str(repo_root / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from atomic_write import write_text_atomic  # noqa: PLC0415
+
+    needed = (fixtures_dir / "fdu-repo.graph.json", fixtures_dir / "fdu-crates.graph.json")
+    if refresh_fixtures or not all(p.is_file() for p in needed):
+        extract_fdu_graph.extract_all(repo_root=repo_root, out_dir=fixtures_dir)
+
+    datasets = atlas_data.build_all(fixtures_dir=fixtures_dir, repo_root=repo_root)
+    resolved_fonts = discover_fonts_dir(fonts_dir)
+    font_css = build_embedded_font_css(resolved_fonts)
+    css = (font_css + "\n\n" if font_css else "") + (HERE / "atlas.css").read_text(encoding="utf-8")
+    js_files = ("atlas_views_a.js", "atlas_views_b.js", "atlas_views_c.js", "atlas_views_d.js", "atlas_app.js")
+    js = "\n\n".join((HERE / fn).read_text(encoding="utf-8") for fn in js_files)
+    data_json = escape_json_script(json.dumps(datasets, separators=(",", ":")))
+
+    sf = datasets["fdu_full"]["stats"]
+    sc = datasets["fdu_crates"]["stats"]
+    sl = datasets["lean_full"]["stats"]
+
+    replacements = (
+        ("__CSS__", css),
+        ("__DATA_JSON__", data_json),
+        ("__JS__", js),
+        ("__FDU_FULL_BADGE__", f"{sf['files']:,}f · {sf['symbols']:,} syms"),
+        ("__FDU_CRATES_BADGE__", f"{sc['files']:,}f · {sc['symbols']:,} syms"),
+        ("__LEAN_BADGE__", f"{sl['files']:,}f · {sl['symbols']:,} decls"),
+        ("__FDU_FULL_FILES__", f"{sf['files']:,}"),
+        ("__FDU_FULL_SYMS__", f"{sf['symbols']:,}"),
+        ("__LEAN_FILES__", f"{sl['files']:,}"),
+        ("__LEAN_DECLS__", f"{sl['symbols']:,}"),
+    )
+
+    html = HTML_TEMPLATE
+    for tok, val in replacements:
+        parts = html.split(tok)
+        if len(parts) != 2:
+            raise ValueError(f"Expected template placeholder {tok} exactly once")
+        html = parts[0] + val + parts[1]
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    write_text_atomic(out_path, html, encoding="utf-8")
+    font_note = f"embedded fonts from {resolved_fonts.name}/" if font_css else "system font stack"
+    print(f"Deep Viz Atlas built: {out_path} ({len(html.encode('utf-8')) / 1024:.1f} KiB raw, {font_note})")
+    return out_path
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Build the 13-plate Deep Code & Lean Visualization Atlas.")
+    parser.add_argument("--out", type=Path, default=DEFAULT_OUT_PATH, help="Output standalone HTML path.")
+    parser.add_argument("--fixtures-dir", type=Path, default=DEFAULT_FIXTURES_DIR, help="Directory for extracted graph JSON fixtures.")
+    parser.add_argument("--repo-root", type=Path, default=REPO_ROOT, help="Repository root to extract and inspect.")
+    parser.add_argument("--fonts-dir", type=Path, default=None, help="Optional directory containing Source Sans 3 / PT Serif WOFF2 files.")
+    parser.add_argument("--refresh-fixtures", action="store_true", help="Re-extract fdu-repo and fdu-crates fixtures before building.")
+    args = parser.parse_args(argv)
+
+    build_atlas(
+        out_path=args.out,
+        fixtures_dir=args.fixtures_dir,
+        repo_root=args.repo_root,
+        fonts_dir=args.fonts_dir,
+        refresh_fixtures=args.refresh_fixtures,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

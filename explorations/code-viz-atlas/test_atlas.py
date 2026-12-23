@@ -1,0 +1,92 @@
+"""End-to-end smoke tests for the standalone Deep Code & Lean Visualization Atlas."""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[1]
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import build_atlas  # noqa: E402
+import metabrowser_palette  # noqa: E402
+
+
+class TestCodeVizAtlas(unittest.TestCase):
+    def test_palette_covers_core_families(self) -> None:
+        self.assertEqual(metabrowser_palette.classify_mb_family("crates/fdu-core/src/scan.rs", "rust"), "rust")
+        self.assertEqual(metabrowser_palette.classify_mb_family("README.md", "markdown"), "markdown")
+        self.assertEqual(metabrowser_palette.classify_mb_family("Cargo.toml", "toml"), "toml")
+        self.assertEqual(metabrowser_palette.classify_mb_family("Project/Main.lean", "lean"), "lean")
+        for fam in ("rust", "python", "markdown", "json", "toml", "yaml", "lean"):
+            entry = metabrowser_palette.MB_FAMILIES[fam]
+            self.assertTrue(entry["light"].startswith("#"))
+            self.assertTrue(entry["dark"].startswith("#"))
+
+    def test_no_personal_paths_in_exploration_sources(self) -> None:
+        slash = "/"
+        personal_re = re.compile(rf"{slash}(?:Users|home|Volumes){slash}")
+        for path in sorted(HERE.iterdir()):
+            if path.is_file() and path.suffix in {".py", ".js", ".css", ".md"}:
+                text = path.read_text(encoding="utf-8")
+                self.assertIsNone(
+                    personal_re.search(text),
+                    f"Found machine-specific absolute path in {path.name}",
+                )
+
+    def test_build_atlas_end_to_end(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fdu-code-viz-atlas-") as tmp:
+            tmp_root = Path(tmp)
+            fixtures_dir = tmp_root / "fixtures"
+            out_path = tmp_root / "dist" / "deep-code-viz-atlas.html"
+
+            built = build_atlas.build_atlas(
+                out_path=out_path,
+                fixtures_dir=fixtures_dir,
+                repo_root=REPO_ROOT,
+                fonts_dir=None,
+                refresh_fixtures=True,
+            )
+            self.assertEqual(built, out_path)
+            self.assertTrue(out_path.is_file())
+            self.assertTrue((fixtures_dir / "fdu-repo.graph.json").is_file())
+            self.assertTrue((fixtures_dir / "fdu-crates.graph.json").is_file())
+
+            html = out_path.read_text(encoding="utf-8")
+            self.assertNotIn("__CSS__", html)
+            self.assertNotIn("__JS__", html)
+            self.assertNotIn("__DATA_JSON__", html)
+            self.assertNotIn("__FDU_FULL_BADGE__", html)
+            self.assertIn("hoverFill", html)
+            self.assertIn("openFileReader", html)
+            self.assertIn("renderDistBar", html)
+
+            match = re.search(
+                r'<script id="atlas-data" type="application/json">(.*?)</script>',
+                html,
+                re.DOTALL,
+            )
+            self.assertIsNotNone(match, "Missing embedded atlas-data script")
+            assert match is not None
+            datasets = json.loads(match.group(1))
+            self.assertEqual(set(datasets.keys()), {"fdu_full", "fdu_crates", "lean_full"})
+
+            for key in ("fdu_full", "fdu_crates", "lean_full"):
+                ds = datasets[key]
+                self.assertGreater(len(ds["files"]), 50)
+                self.assertGreater(len(ds["edges"]), 50)
+                self.assertGreaterEqual(len(ds["topTypes"]), 4)
+                self.assertTrue(
+                    any(f.get("src") for f in ds["files"]),
+                    f"Dataset {key} missing extracted source previews",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

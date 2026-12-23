@@ -1,0 +1,3 @@
+# Generated on demand by extract_fdu_graph.py and build_atlas.py
+fixtures/
+dist/

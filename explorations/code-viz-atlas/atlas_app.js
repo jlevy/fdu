@@ -1,0 +1,1481 @@
+// Deep Code & Lean Visualization Atlas — Interactive Multi-Axis Application Shell
+// Coordinates all 13 full-width plates, global Dataset / Category / Color-Axis / Timeline-Playback
+// selectors, full-screen modal, 60fps GPU crossfade transitions, and strictly item/enclosing-anchored
+// Tall Long-Thumbnail tooltips (ZERO mouse-pointer tracking or jiggle!).
+
+((global) => {
+  const PLATES = [
+    {
+      num: "01",
+      id: "genome",
+      kicker: "GENOMICS & MICRO/MACRO BARCODES",
+      title: "Genome & Chromosome Synteny Browser (“Codebase Karyotype”)",
+      sub: "Every subsystem as a chromosome track packing ALL active files with line-ordered symbol-DNA barcodes, synchronized coupling ridge sparklines, cross-chromosome synteny arcs, and a live click-to-magnify micro-locus sequence strip.",
+      badges: ["100% of active files", "Full symbol / decl DNA", "Click-to-magnify locus"],
+      hint: "Click ANY file band on any chromosome to magnify its line-1 → line-N declarations along the bottom strip",
+      detail: "Encodes file mass (√LOC width), internal symbol anatomy (20-bin line-position barcode), inbound/outbound coupling (ridge sparkline), and cross-subsystem references (synteny ribbons) simultaneously.",
+      insight: "Immediately separates symbol-dense engine chromosomes (fdu-core/engine, query) from prose/evidence chromosomes (docs) — and in Lean 4 lights up exact crimson sorry loci inside theorem chromosomes.",
+      axes: "Size · Symbol Anatomy · Dependencies · Code/Doc/Data Categories",
+    },
+    {
+      num: "02",
+      id: "blueprint_wall",
+      kicker: "OBJECT MNEMONICS & PAGE THUMBNAILS",
+      title: "Whole-Repo Object-Mnemonic Contact Sheet & Pinboard Wall",
+      sub: "Every object renders with a distinct visual identity: Code/Lean files as miniature line-ordered symbol outlines, Markdown docs as crisp Retina typeset page thumbnails (real H1/H2/table/code-fence skeletons), and JSON/TOML/YAML as structured schema ledgers.",
+      badges: ["Distinct Code/Doc/Data mnemonics", "Retina .md page previews", "Hover sightlines"],
+      toggle: { on: "Grouped by Category (Code/Doc/Data)", off: "Grouped by Logical System Zones", def: false },
+      hint: "Hover ANY miniature page, ledger, or code outline — the Tall Long-Thumbnail docks stably outside the enclosing bay",
+      detail: "Breaks the tyranny of uniform boxes: your eye recognizes Markdown specs, JSON experiment data, test suites, and Rust/Lean modules from their visual texture alone before reading a single character.",
+      insight: "Reveals how documentation, schemas, tests, and code actually coexist inside each architectural zone — and hovering immediately previews full document/file length.",
+      axes: "Object Mnemonics · Categories & Types · Logical Boundaries · Dependencies",
+    },
+    {
+      num: "03",
+      id: "boundary_blueprint",
+      kicker: "SYSTEM BOUNDARIES & MULTI-GRANULARITY ZOOM",
+      title: "Logical System-Boundary & Abstraction-Layer Blueprint",
+      sub: "Makes inferred & annotated architectural zones explicit: high-traffic interface files dock directly onto each zone's outer Port Wall, exposing clean contracts vs. leaky cross-boundary reaches. Click any zone to drill from System → Module → File granularity.",
+      badges: ["Inferred System Zones", "Interface Port Walls", "Click-to-Drill Granularity"],
+      toggle: { on: "Granularity: Subsystem Modules", off: "Granularity: Macro System Zones", def: false },
+      hint: "Click any System Zone enclosure to zoom into its internal modules & boundary ports · Toggle Macro ↔ Modules",
+      detail: "Explicitly separates Encapsulated Internals from Public Boundary Ports, computing real internal cohesion % and flagging edges that pierce system boundaries unexpectedly.",
+      insight: "Answers the architecture-review question flat graphs never answer: where are the true abstraction boundaries, which 5 files carry 80% of cross-zone traffic, and what violates encapsulation?",
+      axes: "Logical System Boundaries · Multi-Granularity Zoom · Cross-Boundary Coupling",
+    },
+    {
+      num: "04",
+      id: "bowtie",
+      kicker: "TOPOLOGICAL CORE-PERIPHERY PHYSICS",
+      title: "Bow-Tie / Onion Core-Periphery Gravity Well",
+      sub: "Decomposes ALL files by exact Tarjan SCC & hop distance into West Entry Consumers (CLI, Python, Tests) → Center Tangled Nucleus (the mutually coupled core SCC / Lean bottleneck spine) → East Pure Bedrock + Detached Satellite Halo.",
+      badges: ["Real Tarjan SCC Nucleus", "Hop-distance shells", "Honest 0-edge accounting"],
+      hint: "Hover any file in any wing or shell to fade in blue inbound & orange outbound trajectories across the gravity well",
+      detail: "Plots every single file in its exact topological shell instead of mixing zero-edge evidence JSONs with core engine contracts; top ratio ribbon quantifies Entry : Nucleus : Bedrock : Satellites.",
+      insight: "Exposes the true macro silhouette of fdu (a 135-file cyclic core fed by CLI/Py/Tests with pure platform bedrock on the right) vs. Lean 4 (a pure DAG funnel from Mathlib bedrock up to target theorems).",
+      axes: "Macro Topology · Cycles & SCCs · Core vs Periphery · Full-Repo Accounting",
+    },
+    {
+      num: "05",
+      id: "tectonics",
+      kicker: "STRATIGRAPHY & FAULT-LINE GEOLOGY",
+      title: "Geological Tectonics & Stratigraphic Cross-Section",
+      sub: "Sedimentary depth strata (Bedrock → Apex) × Subsystem columns, where every file is a micro-stratified masonry brick displaying its stacked symbol-kind mineral layers, pierced by vertical Hub Magma Conduits and crimson sorry Seismic Faults.",
+      badges: ["Micro-stratified bricks", "Hub Magma Conduits", "Lean sorry Fault Zones"],
+      hint: "Hover any masonry brick to trace vertical feeder lines; switch to Lean 4 to see the jagged crimson sorry seismic fault",
+      detail: "Combines depth stratification with internal per-file symbol composition (types at brick base, impls middle, functions/lemmas upper, tests/sorries highlighted) and vertical hub plumes.",
+      insight: "In Lean 4, immediately exposes the exact seismic fault plane where 4 unproven sorry files destabilize 50 downstream theorems sitting above them.",
+      axes: "Abstraction Depth · Per-File Symbol Composition · Bottleneck Conduits · Fault Propagation",
+    },
+    {
+      num: "06",
+      id: "pcb",
+      kicker: "VLSI FLOORPLAN & MANHATTAN SIGNAL BUS",
+      title: "PCB / VLSI Architectural Backplane & Bus Routing",
+      sub: "Turns subsystems into precision silicon IC packages (packed with real copper heat cells for every file + gold edge pins) wired across a dedicated central orthogonal Manhattan multi-lane signal bus — zero diagonal spaghetti.",
+      badges: ["Zero diagonal crossings", "Multi-lane typed bus", "Copper heat cells"],
+      toggle: { on: "Bus Filter: Type / Contract Nets Only", off: "Bus Filter: All Signal Lanes", def: false },
+      hint: "Hover ANY horizontal bus trace or IC die cell — the tooltip docks cleanly outside the IC package",
+      detail: "Routes cross-subsystem interfaces cleanly onto dedicated color-coded horizontal lanes (Teal = Type/Contract, Blue = Import/Proof, Red Dashed = Cycle) with via pads at every 90° turn.",
+      insight: "Proves you can visualize heavy cross-subsystem wiring with hardware-schematic crispness and immediately audit which buses carry cycles vs clean type contracts.",
+      axes: "Module-Level Dependencies · Edge Semantics · Coupling Density",
+    },
+    {
+      num: "07",
+      id: "watershed",
+      kicker: "HYDROLOGY & STRAHLER STREAM ORDER",
+      title: "Hydrological Watershed & Transitive Impact River Basin",
+      sub: "Computes exact transitive reachability across the whole graph: leaf tributaries merge into widening main-stem rivers proportional to cumulative downstream LOC / proof mass, pinning Chokepoint Dams (or highest-leverage Lean sorrys).",
+      badges: ["Exact transitive reachability", "Strahler river widths", "Chokepoint Dam callouts"],
+      toggle: { on: "Granularity: Module Main-Stem Rivers", off: "Granularity: Full File Tributaries", def: false },
+      hint: "Hover any stream or chokepoint dam to flood its exact transitive blast radius & cumulative downstream LOC",
+      detail: "Replaces naive direct-edge degree with true cumulative watershed mass — showing how much total codebase or mathematical proof weight flows through a single file.",
+      insight: "Immediately ranks the highest-leverage refactoring targets in fdu and the highest-leverage sorry lemmas in Lean 4 whose single proof unlocks the widest downstream theorem river.",
+      axes: "Transitive Impact · Multi-Granularity Rollup · Leverage & Bottlenecks",
+    },
+    {
+      num: "08",
+      id: "small_multiples",
+      kicker: "TUFTE SMALL MULTIPLES",
+      title: "Tufte Small-Multiples Architectural X-Ray Atlas",
+      sub: "Partitions the entire repo into uniform comparative subsystem X-Ray cards — each combining an internal file/symbol skyline, a corner N×N internal coupling spark-matrix, and category composition bar. Click any card to cross-filter every other card.",
+      badges: ["Zero occlusion", "Corner spark-matrices", "Click-to-Cross-Filter"],
+      hint: "Click ANY subsystem X-Ray card to cross-filter every other card's live incoming/outgoing connection badges",
+      detail: "Embodies Edward Tufte's Small Multiples principle: identical micro-scales across all subsystems let your eye compare internal complexity, coupling knot density, and Code/Doc/Data ratios instantly.",
+      insight: "Exposes stark structural contrast between tightly coupled internal matrices (fdu-core/engine, Project.Forest) and clean parallel leaf collections (tests/, docs/, scripts/).",
+      axes: "Comparative Complexity · Internal vs External Coupling · Categories",
+    },
+    {
+      num: "09",
+      id: "chronicle_strata",
+      kicker: "TEMPORAL EVOLUTION & TIMESTAMP PLAYBACK",
+      title: "Temporal Evolution Chronicle & Growth Streamgraph",
+      sub: "Driven by REAL git birth timestamps, modification recency, and commit churn (or Lean formalization timeline): watch files emerge, pulse warmly when modified, weave dependency filaments, and scrub the synchronized ThemeRiver streamgraph.",
+      badges: ["Real Git Timestamps", "Animated Playback", "Interactive Stream Scrubber"],
+      toggle: { on: "Streamgraph: By Subsystem", off: "Streamgraph: By Category (Code/Doc/Data)", def: false },
+      hint: "Click ▶ Play in the top bar OR click/drag anywhere along the bottom ThemeRiver streamgraph to scrub repository history",
+      detail: "Pairs an evolving spatial architecture field (pulsing rings on active edits at timestamp t) with a synchronized stacked growth river showing how Code, Tests, Docs, and Data grew over time.",
+      insight: "Turns a static snapshot into a living history — showing which subsystems stabilized early, which hotspots keep churning, and how a Lean formalization frontier advances toward completion.",
+      axes: "Temporal Evolution · Commit Churn · Categories · Dependencies Over Time",
+    },
+    {
+      num: "10",
+      id: "scatter_terrain",
+      kicker: "MULTI-AXIS COMPLEXITY LANDSCAPE",
+      title: "Size × Coupling × Churn Terrain with Category Glyphs",
+      sub: "Maps ALL active files simultaneously across continuous logarithmic axes with soft 2D iso-density topographic contours, insight quadrants, and distinct category glyphs (code brackets, folded doc pages, data hexagons, test diamonds, sorry stars).",
+      badges: ["ALL active files plotted", "Topographic iso-contours", "4-Axis Analytical View"],
+      toggle: { on: "Y-Axis: Git Churn / Proof Stratum", off: "Y-Axis: Coupling Degree (log₂)", def: false },
+      hint: "Hover any outlier glyph to cast curved dependency rays across quadrants · Toggle Y-Axis Coupling ↔ Churn/Depth",
+      detail: "Immediately separates four distinct species of files: Tiny High-Leverage Contracts (top-left), God-File Titans (top-right), Massive Passive Docs/Data (bottom-right), and Quiet Leaves (bottom-left).",
+      insight: "Surfaces anomalies invisible in tree maps — such as 40-line <code>query.rs</code> sitting at huge fan-in or 60,000-line JSON evidence files sitting at zero code coupling.",
+      axes: "Relative Size & Complexity · Coupling · Churn · Category Glyphs",
+    },
+    {
+      num: "11",
+      id: "spine_ribs",
+      kicker: "POWER-LAW ANATOMICAL SKELETON",
+      title: "Architectural Vertebral Spine & Category Ribs",
+      sub: "Embraces the real power-law asymmetry of codebases: places the ~24 true backbone hubs along a central Vertebral Spine (with internal symbol stacks & spinal arcs) while all dependent files fan outward as crisp horizontal category Ribs.",
+      badges: ["Power-law native", "Backbone vs Periphery", "Clean Rib Tendons"],
+      hint: "Hover any central vertebra to light up its entire rib cage, or hover any outer rib notch to trace its tendon into the spine",
+      detail: "Stops wasting 90% of pixels on passive leaves and gives the ~24 architectural load-bearing files bold vertebral anatomy while keeping every peripheral test, doc, and helper cleanly anchored.",
+      insight: "Shows at a glance which tiny handful of spine files actually carry the entire repository (e.g. <code>lib.rs</code>, <code>engine_contract.rs</code>, <code>scan.rs</code>, <code>index.rs</code>, or <code>TileStructure.lean</code>, <code>ForestOperator.lean</code>).",
+      axes: "Backbone Hierarchy · Category Rib Grouping · Dependency Attachment",
+    },
+    {
+      num: "12",
+      id: "hive_loom",
+      kicker: "KRZYWINSKI ANTI-HAIRBALL HIVE PLOT",
+      title: "Radial 4-Axis Hive Plot & Cross-Boundary Loom",
+      sub: "Deterministic, zero-jitter, mathematically reproducible Hive Plot placing ALL files on 4 radial System-Zone axes sorted by LOC (or Topological Depth), weaving silky inter-axis loom ribbons across adjacent boundaries.",
+      badges: ["Zero randomness", "4 System-Zone Axes", "Reproducible comparison"],
+      toggle: { on: "Radial Axis: Topological Depth (L0→Lmax)", off: "Radial Axis: File Size (log LOC)", def: false },
+      hint: "Toggle radial axis between File Size and Topological Depth · Hover any point along an axis to isolate its loom arcs",
+      detail: "Because every node sits at an exact metric coordinate along its zone's axis, two snapshots of a repo at different commits can be visually diffed without force-layout drift.",
+      insight: "Reveals cross-zone structural patterns cleanly: e.g. small high-leverage Engine files linking across to large CLI/Test files, or Mathlib base theories weaving up into Project Frontier axes.",
+      axes: "System Boundaries · Metric Positioning · Cross-Axis Dependencies",
+    },
+    {
+      num: "13",
+      id: "itol_mandala",
+      kicker: "PHYLOGENETIC MULTI-TRACK MANDALA (iTOL / CIRCOS)",
+      title: "iTOL Radial Tree-of-Code with 5 Concentric Trait Rings",
+      sub: "Inspired by evolutionary biology's Interactive Tree of Life: inner radial hierarchy tree branching to ALL active files, wrapped in 5 synchronized outer data rings encoding Category, LOC Spikes, Symbol Density, Coupling Heat, and Churn / Cycles.",
+      badges: ["6 dimensions at once", "5 outer data rings", "On-demand center chords"],
+      hint: "Hover any radial wedge to read all 5 aligned traits and cast blue/orange dependency chords across the hollow core",
+      detail: "Eliminates modal switching by aligning 5 quantitative tracks radially around every leaf — letting you spot high-LOC/zero-symbol data files, tiny/hot hub files, and churn clusters in one scan.",
+      insight: "Compresses an entire multi-metric audit of every active file in fdu (or 210 Lean theories + sorry contamination beacons) into one crisp, publication-grade circular fingerprint.",
+      axes: "Hierarchy · Size · Complexity · Coupling · Churn · Categories & Status",
+    },
+  ];
+
+  // Exact Metabrowser UI + Status + File-Age + File-Type Wash Canvas2D Palette (Light & Dark)
+  function getPalette(isDark) {
+    return isDark
+      ? {
+          isDark: true,
+          fontSans: '"Source Sans 3 Variable", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+          fontSerif: '"KPress Quotes", "PT Serif", Georgia, "Times New Roman", serif',
+          fontMono: 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace',
+          surface: "#1f232d",
+          surfaceRaised: "#1b1e27",
+          bg: "#15171e",
+          bandA: "rgba(255,255,255,0.03)",
+          bandB: "rgba(255,255,255,0.01)",
+          border: "#373d48",
+          borderStrong: "#49515f",
+          borderSubtle: "rgba(164,172,183,0.16)",
+          text: "#e7ebef",
+          textMeta: "#b9c0cb",
+          textMuted: "#a4acb7",
+          accent: "#68b5f8",
+          edgeDefault: "#798291",
+          statusError: "#ff7064",
+          statusWarn: "#ff9858",
+          statusSuccess: "#4dbf6b",
+          statusInfo: "#90b5ff",
+          ftMd: "#2c98eb",
+          ftMdRunbook: "#40c072",
+          ftMdBg: "#202e3c",
+          ftMdBorder: "#3f5263",
+          ftYaml: "#ee9b57",
+          ftYamlBg: "#3b2a1c",
+          ftYamlBorder: "#634e3a",
+          ftCode: "#5bb99c",
+          ftCodeBg: "#1f332d",
+          ftCodeBorder: "#3e5a53",
+          age: ["#9e9e9a", "#adae8f", "#c6c481", "#ded573", "#f3db6a", "#fab558"],
+        }
+      : {
+          isDark: false,
+          fontSans: '"Source Sans 3 Variable", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+          fontSerif: '"KPress Quotes", "PT Serif", Georgia, "Times New Roman", serif',
+          fontMono: 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace',
+          surface: "#ffffff",
+          surfaceRaised: "#f9fafb",
+          bg: "#fafafa",
+          bandA: "rgba(18,18,18,0.028)",
+          bandB: "rgba(18,18,18,0.008)",
+          border: "#e3e3e3",
+          borderStrong: "#d1d5db",
+          borderSubtle: "rgba(18,18,18,0.08)",
+          text: "#121212",
+          textMeta: "#384252",
+          textMuted: "#6b7280",
+          accent: "#1474b8",
+          edgeDefault: "#96a0b6",
+          statusError: "#dc2828",
+          statusWarn: "#db7706",
+          statusSuccess: "#16a249",
+          statusInfo: "#4686ec",
+          ftMd: "#0070b6",
+          ftMdRunbook: "#46b970",
+          ftMdBg: "#edf2f8",
+          ftMdBorder: "#c3d1df",
+          ftYaml: "#d58239",
+          ftYamlBg: "#faefe6",
+          ftYamlBorder: "#e3cab5",
+          ftCode: "#3a8870",
+          ftCodeBg: "#eaf5f2",
+          ftCodeBorder: "#c0d8d1",
+          age: ["#5e5e56", "#676635", "#7f7900", "#a28e00", "#cda000", "#da8f0b"],
+        };
+  }
+
+  function formatTs(ds, tNorm) {
+    if (!ds.timeSpan) return `${Math.round(tNorm * 100)}%`;
+    const ts = ds.timeSpan.minTs + (ds.timeSpan.maxTs - ds.timeSpan.minTs) * tNorm;
+    const d = new Date(ts * 1000);
+    return d.toISOString().slice(0, 10);
+  }
+
+  function prefersReducedMotion() {
+    return typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+
+  // Smooth cubic-bezier-like ease-out curve matching metabrowser's 150-180ms motion feel
+  function easeOutCubic(t) {
+    const u = 1 - Math.max(0, Math.min(1, t));
+    return 1 - u * u * u;
+  }
+
+  function boot() {
+    const dataEl = document.getElementById("atlas-data");
+    if (!dataEl) return;
+    const DATASETS = JSON.parse(dataEl.textContent || "{}");
+
+    let activeDsKey = "fdu_full";
+    let isDark = false;
+    let colorMode = "group";
+    let timeT = 1.0;
+    let playing = false;
+    let playRaf = null;
+    const activeCats = { code: true, test: true, doc: true, data: true, other: true };
+
+    const plateStates = new Map();
+    const plateCtrls = new Map();
+    for (const p of PLATES) {
+      plateStates.set(p.id, {
+        hoverIdx: null,
+        hoverId: null,
+        selFile: null,
+        selGroup: null,
+        zoomZone: null,
+        optA: p.toggle ? !!p.toggle.def : false,
+        colorMode,
+        activeCats,
+        timeT,
+      });
+    }
+
+    // ── Live Metabrowser File-Type Distribution Bar (Immediate Visibility) ───
+    const distBarEl = document.getElementById("dist-bar");
+    const distLegendEl = document.getElementById("dist-legend");
+
+    function renderDistBar() {
+      if (!distBarEl || !distLegendEl) return;
+      const ds = DATASETS[activeDsKey];
+      const types = ds.topTypes || [];
+      const total = Math.max(1, ds.stats?.files || ds.files.length);
+      const modeKey = isDark ? "dark" : "light";
+
+      distBarEl.innerHTML = types
+        .map((t) => {
+          const entry = ds.ftPalette?.[t.fam];
+          const col = entry ? entry[modeKey] : "#6d767e";
+          const pct = Math.max(0.4, (t.count / total) * 100);
+          return `<div class="dist-seg" style="width:${pct.toFixed(2)}%;background:${col}" title="${entry?.label || t.fam}: ${t.count.toLocaleString()} files (${Math.round((t.count / total) * 100)}%)"></div>`;
+        })
+        .join("");
+
+      const shownCount = types.reduce((s, t) => s + t.count, 0);
+      const rem = Math.max(0, total - shownCount);
+      const itemsHtml = types
+        .slice(0, 9)
+        .map((t) => {
+          const entry = ds.ftPalette?.[t.fam];
+          const col = entry ? entry[modeKey] : "#6d767e";
+          const pct = Math.round((t.count / total) * 100);
+          const pctStr = pct === 0 && t.count > 0 ? "<1%" : `${pct}%`;
+          return `<span class="dist-item"><span class="dot" style="background:${col}"></span><span>${entry?.label || t.fam}</span><span class="dist-pct">${t.count.toLocaleString()} (${pctStr})</span></span>`;
+        })
+        .join("");
+      const remHtml =
+        rem > 0
+          ? `<span class="dist-item"><span class="dot" style="background:var(--text-muted)"></span><span>Other types</span><span class="dist-pct">${rem.toLocaleString()}</span></span>`
+          : "";
+      distLegendEl.innerHTML = itemsHtml + remHtml;
+    }
+
+    // ── Deep Zoomed Source / Document / Data Reader Popover (Zoomability!) ──
+    const readerBg = document.getElementById("reader-bg");
+    const readerFamPill = document.getElementById("reader-fam-pill");
+    const readerTitle = document.getElementById("reader-title");
+    const readerPath = document.getElementById("reader-path");
+    const readerStats = document.getElementById("reader-stats");
+    const readerMain = document.getElementById("reader-main");
+    const readerSide = document.getElementById("reader-side");
+    const readerCloseBtn = document.getElementById("reader-close");
+    let readerOpen = false;
+
+    function escHtml(s) {
+      return String(s || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function highlightCodeLine(line, ft) {
+      const s = String(line || "");
+      const trim = s.trimStart();
+      // Comment line shortcut
+      if (
+        trim.startsWith("//") ||
+        trim.startsWith("--") ||
+        (trim.startsWith("#") && (ft === "python" || ft === "shell" || ft === "toml" || ft === "yaml" || ft === "make"))
+      ) {
+        return `<span class="tok-comment">${escHtml(s)}</span>`;
+      }
+      // Structured data (JSON / YAML / TOML)
+      if (ft === "json" || ft === "jsonl" || ft === "yaml" || ft === "toml") {
+        if (ft === "toml" && /^\s*\[+[^\]]+\]+/.test(s)) {
+          return `<span class="tok-title">${escHtml(s)}</span>`;
+        }
+        return escHtml(s)
+          .replace(/^(\s*)("[^"]+"|[A-Za-z0-9_.-]+)(\s*[:=])/g, '$1<span class="tok-key">$2</span>$3')
+          .replace(/(&quot;[^&]*&quot;)/g, '<span class="tok-string">$1</span>')
+          .replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-number">$1</span>')
+          .replace(/\b(true|false|null)\b/g, '<span class="tok-keyword">$1</span>');
+      }
+      // Code & Lean 4 lightweight token pass (Metabrowser syntax palette)
+      const tokens = [];
+      let out = escHtml(s);
+      // Protect strings first
+      out = out.replace(/(&quot;(?:\\.|[^&])*?&quot;)/g, (m) => {
+        tokens.push(`<span class="tok-string">${m}</span>`);
+        return `\x00T${tokens.length - 1}\x00`;
+      });
+      // Trailing line comments
+      out = out.replace(/(\/\/.*|--.*)$/, (m) => {
+        tokens.push(`<span class="tok-comment">${m}</span>`);
+        return `\x00T${tokens.length - 1}\x00`;
+      });
+      // Declaration keywords + identifier titles
+      out = out.replace(
+        /\b(pub|fn|struct|enum|trait|impl|mod|use|let|mut|const|type|where|match|if|else|for|while|return|async|await|def|class|import|from|export|function|interface|theorem|lemma|structure|inductive|namespace|open|variable|by|have|calc|exact|apply|simp|sorry)\b/g,
+        '<span class="tok-keyword">$1</span>'
+      );
+      out = out.replace(
+        /(<span class="tok-keyword">(?:fn|struct|enum|trait|def|class|function|interface|theorem|lemma|structure|inductive)<\/span>\s+)([A-Za-z_][A-Za-z0-9_]*)/g,
+        '$1<span class="tok-title">$2</span>'
+      );
+      out = out.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-number">$1</span>');
+      out = out.replace(/\x00T(\d+)\x00/g, (_, idx) => tokens[Number(idx)] || "");
+      return out;
+    }
+
+    function formatInlineMd(raw) {
+      return escHtml(raw)
+        .replace(/`([^`]+)`/g, "<code>$1</code>")
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<span style="color:var(--accent);text-decoration:underline;text-underline-offset:2px">$1</span>');
+    }
+
+    function renderDocReaderHtml(f) {
+      const parts = ['<article class="md-reader">'];
+      if (f.src && f.src.length > 0) {
+        let inCode = false;
+        let codeBuf = [];
+        let paraBuf = [];
+        const flushPara = () => {
+          if (paraBuf.length) {
+            parts.push(`<p>${formatInlineMd(paraBuf.join(" "))}</p>`);
+            paraBuf = [];
+          }
+        };
+        for (const [ln, raw] of f.src) {
+          const text = String(raw || "");
+          const t = text.trim();
+          if (t.startsWith("```")) {
+            flushPara();
+            if (!inCode) {
+              inCode = true;
+              codeBuf = [];
+            } else {
+              inCode = false;
+              parts.push(`<pre>${escHtml(codeBuf.join("\n"))}</pre>`);
+            }
+            continue;
+          }
+          if (inCode) {
+            codeBuf.push(text);
+            continue;
+          }
+          if (!t || t === "---") {
+            flushPara();
+            continue;
+          }
+          if (t.startsWith("# ")) {
+            flushPara();
+            parts.push(`<h1>${formatInlineMd(t.slice(2))}<span class="md-ln-tag">L${ln}</span></h1>`);
+          } else if (t.startsWith("## ")) {
+            flushPara();
+            parts.push(`<h2>${formatInlineMd(t.slice(3))}<span class="md-ln-tag">L${ln}</span></h2>`);
+          } else if (t.startsWith("### ")) {
+            flushPara();
+            parts.push(`<h3>${formatInlineMd(t.slice(4))}<span class="md-ln-tag">L${ln}</span></h3>`);
+          } else if (t.startsWith("- ") || t.startsWith("* ")) {
+            flushPara();
+            parts.push(`<p style="padding-left:14px">• ${formatInlineMd(t.slice(2))}</p>`);
+          } else {
+            paraBuf.push(t);
+          }
+        }
+        flushPara();
+        if (inCode && codeBuf.length) {
+          parts.push(`<pre>${escHtml(codeBuf.join("\n"))}</pre>`);
+        }
+      } else if (f.doc && f.doc.length > 0) {
+        for (const [bType, l0, l1, txt] of f.doc) {
+          if (bType === 0) parts.push(`<h1>${escHtml(txt || f.n)}<span class="md-ln-tag">L${l0}</span></h1>`);
+          else if (bType === 1) parts.push(`<h2>${escHtml(txt || "Section")}<span class="md-ln-tag">L${l0}</span></h2>`);
+          else if (bType === 2) parts.push(`<h3>${escHtml(txt || "Subsection")}<span class="md-ln-tag">L${l0}</span></h3>`);
+          else if (bType === 4) parts.push(`<pre>// Code fence (lines ${l0}–${l1}${txt ? ` · ${escHtml(txt)}` : ""})</pre>`);
+          else if (bType === 5) parts.push(`<p><em>Structured Markdown table (lines ${l0}–${l1})</em></p>`);
+          else parts.push(`<p style="color:var(--text-muted)">Prose / list block · lines ${l0}–${l1}</p>`);
+        }
+      } else {
+        parts.push(`<h1>${escHtml(f.n)}</h1><p>Document file (${f.loc.toLocaleString()} lines) located at <code>${escHtml(f.p)}</code>.</p>`);
+      }
+      parts.push("</article>");
+      return parts.join("");
+    }
+
+    function renderCodeOrDataReaderHtml(f, ds) {
+      let rows = f.src && f.src.length > 0 ? f.src : null;
+      if (!rows) {
+        // Synthesize crisp line-numbered outline from real extracted symbols or schema keys
+        rows = [];
+        if (f.syms && f.syms.length > 0) {
+          rows.push([1, `// Extracted symbol outline for ${f.p} (${f.loc} LOC, ${f.sc} ${ds.isDag ? "decls" : "symbols"})`]);
+          for (const [code, l0, l1, name] of f.syms.slice(0, 38)) {
+            const kw = ds.isDag
+              ? ["structure", "def", "lemma", "theorem", "sorry"][code] || "def"
+              : ["struct", "impl", "fn", "const", "fn"][code] || "fn";
+            rows.push([l0, `${kw} ${name || "item"}  // lines ${l0}–${l1}`]);
+          }
+        } else if (f.dat && f.dat.k && f.dat.k.length > 0) {
+          rows.push([1, `# Structured ${f.dat.t || f.ft} schema (${f.dat.r || f.loc} rows/lines)`]);
+          f.dat.k.forEach((k, idx) => rows.push([idx + 2, `"${k}": ...`]));
+        } else {
+          rows.push([1, `// ${f.p} — ${f.loc.toLocaleString()} lines (${f.ft || f.cat})`]);
+        }
+      }
+      const body = rows
+        .map(([ln, text]) => {
+          const isSorry = /\bsorry\b/.test(String(text || "")) && ds.isDag;
+          return `<tr${isSorry ? ' class="src-row-sorry"' : ""}><td class="src-ln">${ln}</td><td class="src-code">${highlightCodeLine(text, f.ft)}</td></tr>`;
+        })
+        .join("");
+      const truncatedNote =
+        f.loc > rows.length
+          ? `<div style="margin-top:8px;font-size:11.5px;color:var(--text-muted)">Showing ${rows.length} key lines from <code>${escHtml(f.p)}</code> (${f.loc.toLocaleString()} total lines).</div>`
+          : "";
+      return `<table class="src-table"><tbody>${body}</tbody></table>${truncatedNote}`;
+    }
+
+    function openFileReader(fileIdx) {
+      const ds = DATASETS[activeDsKey];
+      const f = ds?.files?.[fileIdx];
+      if (!f || !readerBg) return;
+
+      hideHoverNow();
+      const modeKey = isDark ? "dark" : "light";
+      const famEntry = ds.ftPalette?.[f.fam];
+      const famCol = famEntry ? famEntry[modeKey] : "#6d767e";
+      const famLbl = famEntry?.label || f.ft || f.cat;
+
+      readerFamPill.innerHTML = `<span class="dot" style="background:${famCol}"></span><span>${escHtml(famLbl)}</span>`;
+      readerFamPill.style.color = famCol;
+      readerTitle.textContent = f.n;
+      readerPath.textContent = `${f.p}  ·  ${ds.groups[f.g]?.label || f.g}  ·  Stratum L${f.l} (${f.sh})`;
+      readerStats.textContent = `${f.loc.toLocaleString()} LOC · ${f.sc} ${ds.isDag ? "decls" : "syms"} · ↓${f.in} ↑${f.out}`;
+
+      readerMain.innerHTML = f.cat === "doc" ? renderDocReaderHtml(f) : renderCodeOrDataReaderHtml(f, ds);
+      readerMain.scrollTop = 0;
+
+      // Build Right Sidebar: Symbol/Heading Landmarks + Clickable Inbound/Outbound Dependencies
+      const adj = global.AtlasViews._util.buildAdjacency(ds);
+      const kCols = (isDark && ds.kindColorsDark) ? ds.kindColorsDark : ds.kindColors;
+      const sideBlocks = [];
+
+      // 1. Landmarks (Symbols / Headings / Schema Keys)
+      if (f.syms && f.syms.length > 0) {
+        const items = f.syms
+          .slice(0, 14)
+          .map(([code, l0, _l1, nm]) => {
+            const c = kCols?.[code] || famCol;
+            return `<div style="display:flex;justify-content:space-between;gap:6px;padding:2px 0;font-family:var(--font-mono);font-size:11px"><span style="color:${c};font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(nm || ds.kindLabels?.[code] || "sym")}</span><span style="color:var(--text-muted);flex-shrink:0">L${l0}</span></div>`;
+          })
+          .join("");
+        sideBlocks.push(`<div class="reader-sec-block"><h4 class="reader-sec-hdr">Symbol Outline (${f.sc})</h4>${items}</div>`);
+      } else if (f.doc && f.doc.length > 0) {
+        const heads = f.doc.filter((b) => b[0] <= 2 && b[3]).slice(0, 14);
+        if (heads.length) {
+          const items = heads
+            .map(([bt, l0, _l1, txt]) => `<div style="padding:2px 0 2px ${bt * 8}px;font-weight:${bt === 0 ? 700 : 600};font-size:${bt === 0 ? 12 : 11}px;color:var(--text);display:flex;justify-content:space-between;gap:6px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(txt)}</span><span style="color:var(--text-muted);font-family:var(--font-mono);font-size:10px">L${l0}</span></div>`)
+            .join("");
+          sideBlocks.push(`<div class="reader-sec-block"><h4 class="reader-sec-hdr">Document Headings</h4>${items}</div>`);
+        }
+      } else if (f.dat && f.dat.k && f.dat.k.length > 0) {
+        const items = f.dat.k
+          .slice(0, 12)
+          .map((k) => `<div style="font-family:var(--font-mono);font-size:11px;padding:1px 0;color:var(--text-sec)">• ${escHtml(k)}</div>`)
+          .join("");
+        sideBlocks.push(`<div class="reader-sec-block"><h4 class="reader-sec-hdr">Schema Keys (${f.dat.n || f.dat.k.length})</h4>${items}</div>`);
+      }
+
+      // Helper for clickable neighbor lists
+      const depSection = (title, edges, isIn) => {
+        if (!edges || edges.length === 0) return "";
+        const seen = new Set();
+        const unique = [];
+        for (const e of edges) {
+          const oi = isIn ? e.f : e.t;
+          if (!seen.has(oi) && ds.files[oi]) {
+            seen.add(oi);
+            unique.push({ f: ds.files[oi], w: e.w || 1, cyc: !!e.cyc });
+          }
+        }
+        unique.sort((a, b) => (b.cyc ? 1000 : 0) + b.w - ((a.cyc ? 1000 : 0) + a.w));
+        const btns = unique
+          .slice(0, 12)
+          .map(({ f: of, cyc }) => {
+            const oEntry = ds.ftPalette?.[of.fam];
+            const oCol = oEntry ? oEntry[modeKey] : "#6d767e";
+            return `<button type="button" class="reader-dep-btn" data-open-file="${of.i}"><span style="display:inline-flex;align-items:center;gap:5px;min-width:0"><span class="dot" style="background:${oCol}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(of.n)}</span></span><span style="color:${cyc ? "var(--danger)" : "var(--text-muted)"};font-family:var(--font-mono);font-size:10px;flex-shrink:0">${cyc ? "↻ " : ""}${of.loc}L</span></button>`;
+          })
+          .join("");
+        return `<div class="reader-sec-block"><h4 class="reader-sec-hdr">${title} (${unique.length})</h4><div class="reader-dep-list">${btns}</div></div>`;
+      };
+
+      const inSec = depSection("Direct Callers (↓ In)", adj.inE[f.i], true);
+      const outSec = depSection("Direct Dependencies (↑ Out)", adj.outE[f.i], false);
+      if (inSec) sideBlocks.push(inSec);
+      if (outSec) sideBlocks.push(outSec);
+
+      if (f.wsi > 0 || f.wso > 0) {
+        sideBlocks.push(
+          `<div class="reader-sec-block"><h4 class="reader-sec-hdr">Transitive Watershed</h4>` +
+            `<div style="font-size:11.5px;color:var(--text-sec);line-height:1.5">Downstream blast radius: <b>${f.wsi}</b> files (${(f.wsl || 0).toLocaleString()} LOC)<br/>Upstream prerequisites: <b>${f.wso || 0}</b> files</div></div>`
+        );
+      }
+
+      readerSide.innerHTML = sideBlocks.join("") || `<div style="color:var(--text-muted)">Standalone file with no code edges.</div>`;
+      readerSide.scrollTop = 0;
+
+      readerOpen = true;
+      readerBg.classList.add("is-open");
+    }
+
+    function closeFileReader() {
+      if (!readerBg) return;
+      readerOpen = false;
+      readerBg.classList.remove("is-open");
+    }
+
+    if (readerCloseBtn) readerCloseBtn.addEventListener("click", closeFileReader);
+    if (readerBg) readerBg.addEventListener("click", (ev) => { if (ev.target === readerBg) closeFileReader(); });
+    if (readerSide) {
+      readerSide.addEventListener("click", (ev) => {
+        const btn = ev.target.closest("button[data-open-file]");
+        if (btn) openFileReader(Number(btn.dataset.openFile));
+      });
+    }
+
+    // ── Stable Item- & Enclosing-Region-Anchored Interactive Hover Panel ─────
+    // INVARIANT: Tooltips NEVER read ev.clientX / ev.clientY! They compute screen
+    // coordinates strictly from hit.enclosing (when compact) or hit.anchor, so
+    // pointer movement inside an item or enclosing region produces 0.00px jiggle.
+    // Users can glide onto the tooltip and hover (250ms intent, matching metabrowser)
+    // or click its Tall Long-Thumbnail to zoom straight into the actual source / doc!
+    const hoverPanel = document.getElementById("hover-panel");
+    const hoverThumbCol = document.getElementById("hover-thumb-col");
+    const hoverThumbCanvas = document.getElementById("hover-thumb-canvas");
+    const hoverThumbCap = document.getElementById("hover-thumb-cap");
+    const hoverTitle = document.getElementById("ht-title");
+    const hoverPath = document.getElementById("ht-path");
+    const hoverMeta = document.getElementById("ht-meta");
+    const hoverActions = document.getElementById("ht-actions");
+    const hoverZoomBtn = document.getElementById("ht-zoom-btn");
+
+    const ANCHOR_GAP = 10;
+    const VP_MARGIN = 10;
+    const THUMB_INTENT_MS = 250; // matches metabrowser link-previews.js INTENT_MS
+    let lastThumbKey = null;
+    let activeHitKey = null;
+    let activeAnchorKey = null;
+    let currentHoverFileIdx = null;
+    let panelHovered = false;
+    let lastPos = null;
+    let hideTimer = null;
+    let thumbIntentTimer = null;
+
+    function cancelThumbIntent() {
+      if (thumbIntentTimer != null) {
+        clearTimeout(thumbIntentTimer);
+        thumbIntentTimer = null;
+      }
+    }
+
+    hoverPanel.addEventListener("mouseenter", () => {
+      panelHovered = true;
+      if (hideTimer != null) { clearTimeout(hideTimer); hideTimer = null; }
+    });
+    hoverPanel.addEventListener("mouseleave", () => {
+      panelHovered = false;
+      cancelThumbIntent();
+      scheduleHideHover(120);
+    });
+
+    hoverThumbCol.addEventListener("mouseenter", () => {
+      cancelThumbIntent();
+      if (currentHoverFileIdx == null || readerOpen) return;
+      const targetIdx = currentHoverFileIdx;
+      thumbIntentTimer = setTimeout(() => {
+        thumbIntentTimer = null;
+        if (panelHovered && currentHoverFileIdx === targetIdx && !readerOpen) {
+          openFileReader(targetIdx);
+        }
+      }, THUMB_INTENT_MS);
+    });
+    hoverThumbCol.addEventListener("mouseleave", cancelThumbIntent);
+    hoverThumbCol.addEventListener("click", () => {
+      cancelThumbIntent();
+      if (currentHoverFileIdx != null) openFileReader(currentHoverFileIdx);
+    });
+    if (hoverZoomBtn) {
+      hoverZoomBtn.addEventListener("click", () => {
+        cancelThumbIntent();
+        if (currentHoverFileIdx != null) openFileReader(currentHoverFileIdx);
+      });
+    }
+
+    function computeAnchoredCoords(hit, canvasRect, panelW, panelH) {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const itemLocal = hit.anchor || { x: canvasRect.width * 0.5, y: canvasRect.height * 0.5, w: 12, h: 12 };
+      const encLocal = hit.enclosing || null;
+
+      // Decide whether to anchor to the enclosing box (if compact so it stays rock-solid
+      // across sibling items and never covers that region) or to the item itself.
+      const useCompactEnc =
+        encLocal &&
+        encLocal.w > 0 &&
+        encLocal.h > 0 &&
+        encLocal.w <= 430 &&
+        encLocal.h <= 520 &&
+        encLocal.w * encLocal.h <= canvasRect.width * canvasRect.height * 0.42;
+
+      const useStripEnc =
+        !useCompactEnc &&
+        encLocal &&
+        encLocal.w > 430 &&
+        encLocal.h > 0 &&
+        encLocal.h <= 72;
+
+      const toScreen = (r) => ({
+        left: canvasRect.left + r.x,
+        top: canvasRect.top + r.y,
+        right: canvasRect.left + r.x + r.w,
+        bottom: canvasRect.top + r.y + r.h,
+        width: r.w,
+        height: r.h,
+      });
+
+      const clampX = (x) => Math.round(Math.max(VP_MARGIN, Math.min(x, Math.max(VP_MARGIN, vw - panelW - VP_MARGIN))));
+      const clampY = (y) => Math.round(Math.max(VP_MARGIN, Math.min(y, Math.max(VP_MARGIN, vh - panelH - VP_MARGIN))));
+
+      if (useCompactEnc) {
+        const box = toScreen(encLocal);
+        const canRight = box.right + ANCHOR_GAP + panelW <= vw - VP_MARGIN;
+        const canLeft = box.left - ANCHOR_GAP - panelW >= VP_MARGIN;
+        let x, y;
+        if (canRight) {
+          x = box.right + ANCHOR_GAP;
+          y = clampY(box.top);
+        } else if (canLeft) {
+          x = box.left - ANCHOR_GAP - panelW;
+          y = clampY(box.top);
+        } else if (box.bottom + ANCHOR_GAP + panelH <= vh - VP_MARGIN) {
+          x = clampX(box.left + (box.width - panelW) / 2);
+          y = box.bottom + ANCHOR_GAP;
+        } else if (box.top - ANCHOR_GAP - panelH >= VP_MARGIN) {
+          x = clampX(box.left + (box.width - panelW) / 2);
+          y = box.top - ANCHOR_GAP - panelH;
+        } else {
+          // Last resort: place on whichever horizontal side has more space outside box center
+          x = vw - box.right >= box.left ? clampX(box.right + ANCHOR_GAP) : clampX(box.left - ANCHOR_GAP - panelW);
+          y = clampY(box.top);
+        }
+        return { x: Math.round(x), y: Math.round(y), anchorKey: `enc:${encLocal.id}` };
+      }
+
+      if (useStripEnc) {
+        const strip = toScreen(encLocal);
+        const item = toScreen(itemLocal);
+        const cx = item.left + item.width / 2;
+        const x = clampX(cx - panelW / 2);
+        const canBelow = strip.bottom + ANCHOR_GAP + panelH <= vh - VP_MARGIN;
+        const y = canBelow ? strip.bottom + ANCHOR_GAP : clampY(strip.top - ANCHOR_GAP - panelH);
+        return { x: Math.round(x), y: Math.round(y), anchorKey: `item:${hit.id}` };
+      }
+
+      // Direct item anchor: place cleanly beside the item (prefer right, flip left, else below/above)
+      const box = toScreen(itemLocal);
+      const pad = ANCHOR_GAP + 2;
+      const canRight = box.right + pad + panelW <= vw - VP_MARGIN;
+      const canLeft = box.left - pad - panelW >= VP_MARGIN;
+      let x, y;
+      if (canRight) {
+        x = box.right + pad;
+        y = clampY(box.top + box.height / 2 - panelH / 2);
+      } else if (canLeft) {
+        x = box.left - pad - panelW;
+        y = clampY(box.top + box.height / 2 - panelH / 2);
+      } else if (box.bottom + pad + panelH <= vh - VP_MARGIN) {
+        x = clampX(box.left + box.width / 2 - panelW / 2);
+        y = box.bottom + pad;
+      } else {
+        x = clampX(box.left + box.width / 2 - panelW / 2);
+        y = clampY(box.top - pad - panelH);
+      }
+      return { x: Math.round(x), y: Math.round(y), anchorKey: `item:${hit.id}` };
+    }
+
+    function hideHoverNow() {
+      if (hideTimer != null) { clearTimeout(hideTimer); hideTimer = null; }
+      cancelThumbIntent();
+      panelHovered = false;
+      hoverPanel.classList.remove("is-vis");
+      activeHitKey = null;
+      activeAnchorKey = null;
+      currentHoverFileIdx = null;
+      lastThumbKey = null;
+      lastPos = null;
+      delete hoverPanel.dataset.hitId;
+      delete hoverPanel.dataset.anchorKey;
+    }
+
+    function scheduleHideHover(delayMs) {
+      if (panelHovered) return;
+      if (hideTimer != null) return;
+      hideTimer = setTimeout(() => {
+        hideTimer = null;
+        if (!panelHovered) hideHoverNow();
+      }, delayMs || 260);
+    }
+
+    function showHover(hit, canvas, plateId) {
+      if (readerOpen) return;
+      if (!hit || !hit.tip || !canvas) {
+        scheduleHideHover(260);
+        return;
+      }
+      if (hideTimer != null) { clearTimeout(hideTimer); hideTimer = null; }
+
+      const hitKey = `${plateId}:${hit.id}`;
+      // Exact same hovered item: hold completely still!
+      if (hitKey === activeHitKey && hoverPanel.classList.contains("is-vis")) {
+        return;
+      }
+
+      const ds = DATASETS[activeDsKey];
+      hoverTitle.textContent = hit.tip.title || "";
+      hoverPath.textContent = hit.tip.path || "";
+      hoverMeta.innerHTML = hit.tip.html || "";
+
+      // Render Tall Long-Thumbnail Scroll-Strip whenever hovering a real file object!
+      const f = hit.idx != null ? ds.files[hit.idx] : null;
+      currentHoverFileIdx = f ? f.i : null;
+      if (hoverActions) hoverActions.classList.toggle("is-empty", !f);
+
+      if (f && global.AtlasViews.drawLongThumbnail) {
+        hoverThumbCol.classList.remove("is-empty");
+        const tKey = `${activeDsKey}:${f.i}:${isDark}`;
+        if (tKey !== lastThumbKey) {
+          lastThumbKey = tKey;
+          global.AtlasViews.drawLongThumbnail(hoverThumbCanvas, f, ds, getPalette(isDark));
+          hoverThumbCap.textContent =
+            f.cat === "doc"
+              ? `DOC PAGE · ${f.loc}L`
+              : f.cat === "data"
+                ? `DATA SCHEMA · ${f.loc}L`
+                : `${(f.ft || "CODE").toUpperCase()} OUTLINE · ${f.loc}L`;
+        }
+      } else {
+        hoverThumbCol.classList.add("is-empty");
+        lastThumbKey = null;
+      }
+
+      const wasVis = hoverPanel.classList.contains("is-vis");
+      const panelW = hoverPanel.offsetWidth || 380;
+      const panelH = hoverPanel.offsetHeight || 200;
+      const canvasRect = canvas.getBoundingClientRect();
+      const placed = computeAnchoredCoords(hit, canvasRect, panelW, panelH);
+      const fullAnchorKey = `${plateId}:${placed.anchorKey}`;
+
+      activeHitKey = hitKey;
+      hoverPanel.dataset.hitId = hitKey;
+      hoverPanel.dataset.anchorKey = fullAnchorKey;
+
+      // If staying within the SAME compact enclosing anchor while already visible,
+      // keep exact screen position locked (0px jiggle!) unless panel height would clip viewport bottom.
+      if (wasVis && fullAnchorKey === activeAnchorKey && lastPos) {
+        const clampedY = Math.round(Math.max(VP_MARGIN, Math.min(lastPos.y, Math.max(VP_MARGIN, window.innerHeight - panelH - VP_MARGIN))));
+        if (clampedY !== lastPos.y) {
+          lastPos = { x: lastPos.x, y: clampedY };
+          hoverPanel.style.transform = `translate3d(${lastPos.x}px, ${lastPos.y}px, 0)`;
+        }
+        return;
+      }
+
+      activeAnchorKey = fullAnchorKey;
+      lastPos = { x: placed.x, y: placed.y };
+
+      if (!wasVis) {
+        // Snap onto initial anchor immediately without flying in from (0, 0), then fade cleanly!
+        hoverPanel.classList.add("is-snap");
+        hoverPanel.style.transform = `translate3d(${placed.x}px, ${placed.y}px, 0)`;
+        void hoverPanel.offsetWidth; // commit initial transform before fade-in
+        hoverPanel.classList.remove("is-snap");
+        hoverPanel.classList.add("is-vis");
+      } else {
+        // Glide cleanly from previous anchor to new anchor via CSS transform transition!
+        hoverPanel.style.transform = `translate3d(${placed.x}px, ${placed.y}px, 0)`;
+      }
+    }
+
+    // Dismiss anchored tooltip cleanly on page scroll so it never detaches from its plate
+    window.addEventListener("scroll", hideHoverNow, { passive: true });
+
+    function syncSharedState(st) {
+      st.colorMode = colorMode;
+      st.activeCats = activeCats;
+      st.timeT = timeT;
+    }
+
+    // ── Canvas Binding with Live Vector Zoom/Pan (1× → 4×) & GPU Crossfade ──
+    function bindCanvas(canvas, plateId, st, zoomReadoutEl) {
+      const ctx = canvas.getContext("2d");
+      const prevBuf = document.createElement("canvas");
+      const nextBuf = document.createElement("canvas");
+      const prevCtx = prevBuf.getContext("2d");
+      const nextCtx = nextBuf.getContext("2d");
+      let lastCtrl = null;
+      let animRaf = null;
+      let hasPainted = false;
+      let viewZoom = 1;
+      let panX = 0;
+      let panY = 0;
+      let viewW = 300;
+      let viewH = 240;
+
+      function syncZoomUI() {
+        if (zoomReadoutEl) zoomReadoutEl.textContent = `${Math.round(viewZoom * 100)}%`;
+      }
+
+      function clampPan() {
+        if (viewZoom <= 1.001) {
+          viewZoom = 1;
+          panX = 0;
+          panY = 0;
+          return;
+        }
+        const minX = viewW - viewW * viewZoom;
+        const minY = viewH - viewH * viewZoom;
+        panX = Math.min(0, Math.max(minX, panX));
+        panY = Math.min(0, Math.max(minY, panY));
+      }
+
+      function zoomTo(nextZoom, pivotX, pivotY) {
+        const clamped = Math.max(1, Math.min(4, nextZoom));
+        const px = pivotX != null ? pivotX : viewW * 0.5;
+        const py = pivotY != null ? pivotY : viewH * 0.5;
+        const wx = (px - panX) / viewZoom;
+        const wy = (py - panY) / viewZoom;
+        viewZoom = clamped;
+        panX = px - wx * viewZoom;
+        panY = py - wy * viewZoom;
+        clampPan();
+        syncZoomUI();
+        hideHoverNow();
+        draw({ animate: false });
+      }
+
+      function resetZoom() {
+        viewZoom = 1;
+        panX = 0;
+        panY = 0;
+        syncZoomUI();
+        hideHoverNow();
+        draw({ animate: false });
+      }
+
+      function projectHitToViewport(hit) {
+        if (!hit || viewZoom <= 1.001) return hit;
+        const xf = (r) =>
+          r
+            ? {
+                ...r,
+                x: r.x * viewZoom + panX,
+                y: r.y * viewZoom + panY,
+                w: r.w * viewZoom,
+                h: r.h * viewZoom,
+              }
+            : null;
+        return {
+          ...hit,
+          anchor: xf(hit.anchor),
+          enclosing: xf(hit.enclosing),
+        };
+      }
+
+      function cancelAnim() {
+        if (animRaf != null) {
+          cancelAnimationFrame(animRaf);
+          animRaf = null;
+        }
+      }
+
+      function draw(opts) {
+        const animate = !!(opts && opts.animate) && hasPainted && !playing && !prefersReducedMotion();
+        const duration = (opts && opts.duration) || 155;
+        syncSharedState(st);
+
+        const rect = canvas.parentElement.getBoundingClientRect();
+        const w = Math.max(300, Math.round(rect.width));
+        const h = Math.max(240, Math.round(rect.height));
+        viewW = w;
+        viewH = h;
+        clampPan();
+
+        const dpr = Math.min(3, window.devicePixelRatio || 1);
+        const tw = Math.round(w * dpr);
+        const th = Math.round(h * dpr);
+        const resized = canvas.width !== tw || canvas.height !== th;
+        if (resized) {
+          canvas.width = tw;
+          canvas.height = th;
+        }
+
+        const fn = global.AtlasViews[plateId];
+        if (!fn) return;
+
+        cancelAnim();
+
+        if (!animate || resized) {
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, tw, th);
+          ctx.setTransform(dpr * viewZoom, 0, 0, dpr * viewZoom, panX * dpr, panY * dpr);
+          lastCtrl = fn(ctx, w, h, DATASETS[activeDsKey], st, getPalette(isDark));
+          hasPainted = true;
+          return;
+        }
+
+        // Snapshot current frame into prevBuf, render new frame ONCE into nextBuf, then GPU cross-dissolve!
+        if (prevBuf.width !== tw || prevBuf.height !== th) {
+          prevBuf.width = tw;
+          prevBuf.height = th;
+        }
+        if (nextBuf.width !== tw || nextBuf.height !== th) {
+          nextBuf.width = tw;
+          nextBuf.height = th;
+        }
+        prevCtx.setTransform(1, 0, 0, 1, 0, 0);
+        prevCtx.clearRect(0, 0, tw, th);
+        prevCtx.drawImage(canvas, 0, 0);
+
+        nextCtx.setTransform(1, 0, 0, 1, 0, 0);
+        nextCtx.clearRect(0, 0, tw, th);
+        nextCtx.setTransform(dpr * viewZoom, 0, 0, dpr * viewZoom, panX * dpr, panY * dpr);
+        lastCtrl = fn(nextCtx, w, h, DATASETS[activeDsKey], st, getPalette(isDark));
+        hasPainted = true;
+
+        const t0 = performance.now();
+        const step = (now) => {
+          const p = Math.min(1, (now - t0) / duration);
+          const a = easeOutCubic(p);
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, tw, th);
+          if (p < 1) {
+            ctx.globalAlpha = 1;
+            ctx.drawImage(prevBuf, 0, 0);
+            ctx.globalAlpha = a;
+            ctx.drawImage(nextBuf, 0, 0);
+            ctx.globalAlpha = 1;
+            animRaf = requestAnimationFrame(step);
+          } else {
+            ctx.globalAlpha = 1;
+            ctx.drawImage(nextBuf, 0, 0);
+            animRaf = null;
+          }
+        };
+        step(t0);
+      }
+
+      let draggingScrub = false;
+      let panning = false;
+      let panStartX = 0;
+      let panStartY = 0;
+      let panOrigX = 0;
+      let panOrigY = 0;
+      let dragDist = 0;
+
+      // Cmd/Ctrl + Wheel (or trackpad pinch) smoothly zooms canvas vector space around pointer!
+      canvas.addEventListener(
+        "wheel",
+        (ev) => {
+          if (!ev.ctrlKey && !ev.metaKey) return;
+          ev.preventDefault();
+          const rect = canvas.getBoundingClientRect();
+          const factor = ev.deltaY < 0 ? 1.25 : 0.8;
+          zoomTo(viewZoom * factor, ev.clientX - rect.left, ev.clientY - rect.top);
+        },
+        { passive: false }
+      );
+
+      canvas.addEventListener("mousedown", (ev) => {
+        const rect = canvas.getBoundingClientRect();
+        const sx = ev.clientX - rect.left;
+        const sy = ev.clientY - rect.top;
+        const wx = (sx - panX) / viewZoom;
+        const wy = (sy - panY) / viewZoom;
+        dragDist = 0;
+
+        if (lastCtrl && lastCtrl.onDrag) {
+          let inScrub = true;
+          if (lastCtrl.scrubRect) {
+            const sr = lastCtrl.scrubRect;
+            inScrub = wx >= sr.x && wx <= sr.x + sr.w && wy >= sr.y && wy <= sr.y + sr.h;
+          }
+          if (inScrub) {
+            draggingScrub = true;
+            const prevT = st.timeT;
+            if (lastCtrl.onDrag(wx, wy) && st.timeT !== prevT) {
+              stopPlay();
+              timeT = st.timeT;
+              syncTimeUI();
+              redrawAll(false);
+            }
+            return;
+          }
+        }
+
+        if (viewZoom > 1.01) {
+          panning = true;
+          panStartX = ev.clientX;
+          panStartY = ev.clientY;
+          panOrigX = panX;
+          panOrigY = panY;
+          canvas.style.cursor = "grabbing";
+          hideHoverNow();
+        }
+      });
+
+      window.addEventListener("mouseup", () => {
+        draggingScrub = false;
+        if (panning) {
+          panning = false;
+          canvas.style.cursor = viewZoom > 1.01 ? "grab" : "default";
+        }
+      });
+
+      canvas.addEventListener("mousemove", (ev) => {
+        const rect = canvas.getBoundingClientRect();
+        const sx = ev.clientX - rect.left;
+        const sy = ev.clientY - rect.top;
+
+        if (panning) {
+          const dx = ev.clientX - panStartX;
+          const dy = ev.clientY - panStartY;
+          dragDist = Math.hypot(dx, dy);
+          panX = panOrigX + dx;
+          panY = panOrigY + dy;
+          clampPan();
+          draw({ animate: false });
+          return;
+        }
+
+        const wx = (sx - panX) / viewZoom;
+        const wy = (sy - panY) / viewZoom;
+
+        if (draggingScrub && lastCtrl && lastCtrl.onDrag) {
+          const prevT = st.timeT;
+          if (lastCtrl.onDrag(wx, wy) && st.timeT !== prevT) {
+            stopPlay();
+            timeT = st.timeT;
+            syncTimeUI();
+            redrawAll(false);
+          }
+          return;
+        }
+        if (!lastCtrl || !lastCtrl.hitTest) return;
+        const hit = lastCtrl.hitTest(wx, wy);
+        const nextId = hit ? hit.id : null;
+        const nextIdx = hit && hit.idx != null ? hit.idx : null;
+        canvas.style.cursor = hit ? "pointer" : viewZoom > 1.01 ? "grab" : "default";
+
+        // Enforce strict zero-jiggle: if still over the exact same hit, do NOTHING!
+        if (nextId === st.hoverId && nextIdx === st.hoverIdx) {
+          if (hit) showHover(projectHitToViewport(hit), canvas, plateId);
+          return;
+        }
+        st.hoverId = nextId;
+        st.hoverIdx = nextIdx;
+        draw({ animate: true, duration: 150 });
+        showHover(projectHitToViewport(hit), canvas, plateId);
+      });
+
+      canvas.addEventListener("mouseleave", () => {
+        if (st.hoverId != null || st.hoverIdx != null) {
+          st.hoverId = null;
+          st.hoverIdx = null;
+          draw({ animate: true, duration: 150 });
+        }
+        showHover(null, canvas, plateId);
+      });
+
+      canvas.addEventListener("click", (ev) => {
+        if (dragDist > 4) {
+          dragDist = 0;
+          return;
+        }
+        if (!lastCtrl) return;
+        const rect = canvas.getBoundingClientRect();
+        const wx = (ev.clientX - rect.left - panX) / viewZoom;
+        const wy = (ev.clientY - rect.top - panY) / viewZoom;
+        const hit = lastCtrl.hitTest ? lastCtrl.hitTest(wx, wy) : null;
+        const prevT = st.timeT;
+        const consumed = lastCtrl.onClick ? lastCtrl.onClick(hit, wx, wy) : false;
+        if (consumed) {
+          if (st.timeT !== prevT) {
+            timeT = st.timeT;
+            syncTimeUI();
+            redrawAll(false);
+          } else {
+            hideHoverNow();
+            draw({ animate: true, duration: 180 });
+          }
+        } else if (hit && hit.idx != null) {
+          // Zoomability: clicking any file mark zooms directly into its actual source/doc/data!
+          openFileReader(hit.idx);
+        }
+      });
+
+      canvas.addEventListener("dblclick", (ev) => {
+        if (!lastCtrl || !lastCtrl.hitTest) return;
+        const rect = canvas.getBoundingClientRect();
+        const wx = (ev.clientX - rect.left - panX) / viewZoom;
+        const wy = (ev.clientY - rect.top - panY) / viewZoom;
+        const hit = lastCtrl.hitTest(wx, wy);
+        if (hit && hit.idx != null) openFileReader(hit.idx);
+      });
+
+      syncZoomUI();
+      return {
+        draw,
+        zoomIn: () => zoomTo(viewZoom * 1.5),
+        zoomOut: () => zoomTo(viewZoom / 1.5),
+        resetZoom,
+      };
+    }
+
+    // Build Jump Strip & Full-Width Plates
+    const jumpEl = document.getElementById("jump-strip");
+    const stackEl = document.getElementById("plates-stack");
+
+    jumpEl.innerHTML = PLATES.map(
+      (p) => `<a class="jump-link" href="#plate-${p.id}">${p.num}. ${p.title.split("(")[0].trim()}</a>`
+    ).join("");
+
+    for (const p of PLATES) {
+      const st = plateStates.get(p.id);
+      const sec = document.createElement("section");
+      sec.className = "plate";
+      sec.id = `plate-${p.id}`;
+      sec.dataset.id = p.id;
+
+      const toggleBtn = p.toggle
+        ? `<button type="button" class="btn${st.optA ? " is-on" : ""}" data-act="toggle">${st.optA ? p.toggle.on : p.toggle.off}</button>`
+        : "";
+
+      sec.innerHTML = `
+        <div class="plate-head">
+          <div>
+            <div class="plate-kicker">PLATE ${p.num} · ${p.kicker}</div>
+            <h2 class="plate-title">${p.title}</h2>
+            <p class="plate-sub">${p.sub}</p>
+          </div>
+          <div class="plate-badges">
+            ${p.badges.map((b, i) => `<span class="badge${i === 0 ? " is-accent" : i === 1 ? " is-lean" : ""}">${b}</span>`).join("")}
+          </div>
+        </div>
+        <div class="plate-toolbar">
+          <div class="plate-toolbar-left">
+            ${toggleBtn}
+            <span class="plate-hint">${p.hint}</span>
+          </div>
+          <div class="plate-toolbar-right">
+            <div class="zoom-ctl" role="group" aria-label="Canvas vector zoom">
+              <button type="button" class="zoom-btn" data-act="zoom-out" title="Zoom out">−</button>
+              <span class="zoom-pct" data-zoom-pct>100%</span>
+              <button type="button" class="zoom-btn" data-act="zoom-in" title="Zoom in (or Cmd/Ctrl + Wheel)">+</button>
+              <button type="button" class="zoom-btn" data-act="zoom-reset" title="Reset zoom">1:1</button>
+            </div>
+            <button type="button" class="btn" data-act="expand">⤢ Full-Screen Focus</button>
+          </div>
+        </div>
+        <div class="plate-stage"><canvas></canvas></div>
+        <div class="plate-notes">
+          <div class="note-box"><h4>Natural Detail Revealed</h4><p>${p.detail}</p></div>
+          <div class="note-box"><h4>Insight on fdu vs. Lean 4</h4><p>${p.insight}</p></div>
+          <div class="note-box"><h4>Active Revelation Axes</h4><p>${p.axes}</p></div>
+        </div>
+      `;
+
+      const canvas = sec.querySelector("canvas");
+      const zoomPctEl = sec.querySelector("[data-zoom-pct]");
+      const ctrl = bindCanvas(canvas, p.id, st, zoomPctEl);
+      plateCtrls.set(p.id, { ctrl, sec, p });
+
+      const tb = sec.querySelector('button[data-act="toggle"]');
+      if (tb && p.toggle) {
+        tb.addEventListener("click", () => {
+          st.optA = !st.optA;
+          tb.classList.toggle("is-on", st.optA);
+          tb.textContent = st.optA ? p.toggle.on : p.toggle.off;
+          hideHoverNow();
+          ctrl.draw({ animate: true, duration: 180 });
+        });
+      }
+
+      sec.querySelector('button[data-act="zoom-in"]').addEventListener("click", () => ctrl.zoomIn());
+      sec.querySelector('button[data-act="zoom-out"]').addEventListener("click", () => ctrl.zoomOut());
+      sec.querySelector('button[data-act="zoom-reset"]').addEventListener("click", () => ctrl.resetZoom());
+      sec.querySelector('button[data-act="expand"]').addEventListener("click", () => openModal(p));
+      stackEl.appendChild(sec);
+    }
+
+    // Modal Full-Screen Lightbox
+    const modalBg = document.getElementById("modal-bg");
+    const modalTitle = document.getElementById("modal-title");
+    const modalSub = document.getElementById("modal-sub");
+    const modalTools = document.getElementById("modal-tools");
+    const modalStage = document.getElementById("modal-stage");
+    let modalCtrl = null;
+    let modalPlate = null;
+
+    function openModal(p) {
+      hideHoverNow();
+      modalPlate = p;
+      const st = plateStates.get(p.id);
+      modalTitle.textContent = `Plate ${p.num} · ${p.title}`;
+      modalSub.textContent = `${DATASETS[activeDsKey].title} · ${p.hint}`;
+      modalTools.innerHTML = "";
+      if (p.toggle) {
+        const b = document.createElement("button");
+        b.className = "btn" + (st.optA ? " is-on" : "");
+        b.textContent = st.optA ? p.toggle.on : p.toggle.off;
+        b.addEventListener("click", () => {
+          st.optA = !st.optA;
+          b.classList.toggle("is-on", st.optA);
+          b.textContent = st.optA ? p.toggle.on : p.toggle.off;
+          modalCtrl?.draw({ animate: true, duration: 180 });
+          plateCtrls.get(p.id)?.ctrl.draw({ animate: false });
+        });
+        modalTools.appendChild(b);
+      }
+
+      const zWrap = document.createElement("div");
+      zWrap.className = "zoom-ctl";
+      zWrap.innerHTML = `
+        <button type="button" class="zoom-btn" data-m="out">−</button>
+        <span class="zoom-pct" data-m="pct">100%</span>
+        <button type="button" class="zoom-btn" data-m="in">+</button>
+        <button type="button" class="zoom-btn" data-m="reset">1:1</button>
+      `;
+      modalTools.appendChild(zWrap);
+
+      const cv = document.createElement("canvas");
+      modalStage.innerHTML = "";
+      modalStage.appendChild(cv);
+      modalCtrl = bindCanvas(cv, p.id, st, zWrap.querySelector('[data-m="pct"]'));
+      zWrap.querySelector('[data-m="in"]').addEventListener("click", () => modalCtrl?.zoomIn());
+      zWrap.querySelector('[data-m="out"]').addEventListener("click", () => modalCtrl?.zoomOut());
+      zWrap.querySelector('[data-m="reset"]').addEventListener("click", () => modalCtrl?.resetZoom());
+
+      modalBg.classList.add("is-open");
+      requestAnimationFrame(() => modalCtrl.draw({ animate: false }));
+    }
+
+    function closeModal() {
+      modalBg.classList.remove("is-open");
+      modalCtrl = null;
+      modalPlate = null;
+      hideHoverNow();
+    }
+
+    document.getElementById("modal-close").addEventListener("click", closeModal);
+    modalBg.addEventListener("click", (ev) => { if (ev.target === modalBg) closeModal(); });
+    window.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Escape") return;
+      if (readerOpen) { closeFileReader(); return; }
+      if (modalPlate) closeModal();
+    });
+
+    // Global Controls Wiring
+    const timeSlider = document.getElementById("time-slider");
+    const timeReadout = document.getElementById("time-readout");
+    const playBtn = document.getElementById("btn-play");
+
+    function syncTimeUI() {
+      timeSlider.value = String(Math.round(timeT * 100));
+      timeReadout.textContent = timeT >= 0.995 ? "All Time" : formatTs(DATASETS[activeDsKey], timeT);
+    }
+
+    function redrawAll(animate) {
+      renderDistBar();
+      const opts = { animate: !!animate, duration: 180 };
+      for (const { ctrl } of plateCtrls.values()) ctrl.draw(opts);
+      if (modalCtrl && modalPlate) {
+        modalSub.textContent = `${DATASETS[activeDsKey].title} · ${modalPlate.hint}`;
+        modalCtrl.draw(opts);
+      }
+    }
+
+    function stopPlay() {
+      playing = false;
+      playBtn.classList.remove("is-on");
+      playBtn.textContent = "▶ Play History";
+      if (playRaf != null) cancelAnimationFrame(playRaf);
+      playRaf = null;
+    }
+
+    playBtn.addEventListener("click", () => {
+      if (playing) { stopPlay(); return; }
+      hideHoverNow();
+      playing = true;
+      playBtn.classList.add("is-on");
+      playBtn.textContent = "❚❚ Pause";
+      if (timeT >= 0.98) timeT = 0.04;
+      let last = performance.now();
+      const step = (now) => {
+        if (!playing) return;
+        const dt = (now - last) / 1000;
+        last = now;
+        timeT = Math.min(1.0, timeT + dt * 0.14);
+        syncTimeUI();
+        redrawAll(false);
+        if (timeT >= 1.0) { stopPlay(); return; }
+        playRaf = requestAnimationFrame(step);
+      };
+      playRaf = requestAnimationFrame(step);
+    });
+
+    timeSlider.addEventListener("input", () => {
+      stopPlay();
+      timeT = Number(timeSlider.value) / 100;
+      syncTimeUI();
+      redrawAll(false);
+    });
+
+    document.querySelectorAll("button[data-ds]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const next = btn.dataset.ds;
+        if (next === activeDsKey) return;
+        stopPlay();
+        hideHoverNow();
+        closeFileReader();
+        activeDsKey = next;
+        document.querySelectorAll("button[data-ds]").forEach((b) => b.classList.toggle("is-active", b.dataset.ds === activeDsKey));
+        for (const st of plateStates.values()) {
+          st.hoverIdx = null;
+          st.hoverId = null;
+          st.selFile = null;
+          st.selGroup = null;
+          st.zoomZone = null;
+        }
+        for (const { ctrl } of plateCtrls.values()) ctrl.resetZoom();
+        syncTimeUI();
+        renderDistBar();
+        redrawAll(true);
+      });
+    });
+
+    document.getElementById("sel-color").addEventListener("change", (ev) => {
+      colorMode = ev.target.value;
+      redrawAll(true);
+    });
+
+    document.querySelectorAll("button[data-cat]").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        const c = pill.dataset.cat;
+        activeCats[c] = !activeCats[c];
+        pill.classList.toggle("is-on", activeCats[c]);
+        hideHoverNow();
+        redrawAll(true);
+      });
+    });
+
+    const themeBtn = document.getElementById("btn-theme");
+    themeBtn.addEventListener("click", () => {
+      isDark = !isDark;
+      document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
+      themeBtn.textContent = isDark ? "☀ Light" : "☾ Dark";
+      hideHoverNow();
+      renderDistBar();
+      redrawAll(true);
+    });
+
+    window.addEventListener("resize", () => { hideHoverNow(); redrawAll(false); });
+
+    syncTimeUI();
+    renderDistBar();
+    // Wait for bundled Source Sans 3 & PT Serif webfonts before first Canvas2D render!
+    const paintInitial = () => requestAnimationFrame(() => redrawAll(false));
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(paintInitial);
+    } else {
+      paintInitial();
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
+})(typeof window !== "undefined" ? window : globalThis);
