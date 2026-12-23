@@ -5,7 +5,7 @@ title: "Tier 2 Linux Cloud Execution: validate v0.8.0 -> post-Tier-1, refresh in
 kind: epic
 status: in_progress
 priority: 1
-version: 12
+version: 13
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
 delegate: claude-code@vm
 labels:
@@ -23,7 +23,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-23T19:01:53.079Z
-updated_at: 2026-12-23T20:52:50.530Z
+updated_at: 2026-12-23T20:53:04.363Z
 started_at: 2026-12-23T19:28:12.970Z
 ---
 Execute Performance Campaign 3 Tier 2 on a dedicated quiet Linux cloud instance (x86_64 or arm64, local ext4/xfs NVMe) following docs/project/guides/performance-tier-2-linux-handoff.md: Phase A paired validation (exp-249..exp-253), Phase B floor scoreboard (fdu-z2h6) + peer comparisons + Linux performance index (fdu-iwmq), Phase C Linux-only 1-hour blocks (H197/fdu-tzv3, H177, H170/fdu-lz25, conditional fdu-78q6, fdu-dmcv, fdu-pdne PGO), and Phase D public docs refresh (README.md#speed and docs/performance-measurements.md).
@@ -52,3 +52,4 @@ REPORTING (maintainer request, 2026-12-23): clear metrics on everything, the per
  - Before merge: exp-249+ recorded (all jobs, including flat and worse ones: wall, user and system CPU, peak RSS, 95% CI, trials, regime), ledger, performance-progress.md and index.html regenerated and drift-checked. The fixes PR carries a summary of all of Campaign 3: per block, before and after in absolute units and percent, macOS and Linux side by side, regime stated, what got no faster, the two regressions found and fixed, links to records. Never mix macOS uncontrolled and Linux quiet numbers in one figure, and never add percentages across blocks: use the direct v0.8.0 comparison for the total.
  - Then, quiet and one at a time: Linux floor scoreboard (fdu-z2h6), Linux peer comparison (fdu-pxb7), Linux performance index with v0.8.0 and the new build (fdu-iwmq). The committed Linux floor is 0.5.0-dev and the peer table pre-0.3.0. If they finish after the merge, deliver them as their own PR. The Linux subject set lacks a readable system-prefix tree, so check what ranking claims it can support before writing any.
 PATCH RELEASE (maintainer: "will probably want" one, performance only): PREPARE ONLY. Run make semver-check for a patch against v0.8.0, draft the changelog and release notes for 0.8.1 from recorded evidence, list the two fixed regressions only if they ever shipped (they did not: v0.8.0 lacks them). No version bump on main, tag, publish, or release approval without the maintainer's explicit go-ahead for that release.
+PUBLIC API (maintainer, 2026-12-23): treat it as fixed. "If there are strong reasons to change the API, we can consider it, but I don't think there should be." make semver-check must pass as a patch at the final head before any merge. A failure blocks the merge: restore the old surface, or bring the reason to the maintainer; never waive it.
