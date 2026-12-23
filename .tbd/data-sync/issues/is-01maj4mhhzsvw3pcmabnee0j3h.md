@@ -5,20 +5,24 @@ title: "Handoff: Campaign 3 Tier 2 Linux Cloud validation & optimization loop"
 kind: task
 status: open
 priority: 1
-version: 1
+version: 2
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
 definition:
   text: |
     # Performance Campaign 3 — Tier 2 Linux Cloud Handoff
 
-    Turnkey runbook for executing Tier 2 of Performance Campaign 3 (`fdu-mqii`, handoff bead
-    `fdu-8d8o`) on a dedicated Linux cloud instance (`x86_64` or `arm64`, ext4/xfs/NVMe).
+    Turnkey runbook for executing Tier 2 of Performance Campaign 3 (`fdu-mqii`, Tier 2
+    execution epic `fdu-plyw`, handoff bead `fdu-ywr9`, packaging bead `fdu-8d8o`) on a
+    dedicated Linux cloud instance (`x86_64` or `arm64`, ext4/xfs/NVMe).
     Tier 1 completed Blocks 0–6 on bare-metal macOS Apple Silicon (M1 Pro, internal APFS +
-    external HFS+) across stacked draft PRs `#496`–`#501` and `#503` (`exp-237`–`exp-248`,
-    `H203`–`H223`). Tier 2 validates those gains on quiet Linux hardware, closes the Linux
-    performance-index (`fdu-iwmq`) and floor-scoreboard (`fdu-z2h6`) gaps, executes
-    Linux-only optimization blocks (`H224`+), and prepares quote-grade numbers for a public
-    `README.md#speed` and `docs/performance-measurements.md` refresh.
+    external HFS+) across formal GitHub Stack `#505` (draft PRs `#496`–`#501`, `#503`,
+    `#504`; merge task `fdu-8cz0`, merge handoff `fdu-zph7`; `exp-237`–`exp-248`,
+    `H203`–`H223`). Tier 2 validates those gains on quiet Linux hardware (`fdu-39qp`),
+    closes the Linux floor-scoreboard (`fdu-z2h6`), peer-comparison (`fdu-pxb7`), and
+    performance-index (`fdu-iwmq`) gaps, executes Linux-only optimization blocks (`H224`+:
+    `fdu-tzv3`, `fdu-6kvv`, `fdu-lz25`, `fdu-78q6`, `fdu-dmcv`, `fdu-pdne`), and prepares
+    quote-grade numbers for a public `README.md#speed` and
+    `docs/performance-measurements.md` refresh (`fdu-qmnh`).
 
     Follow [the performance loop protocol](performance-loop.md) and
     [the unattended runbook](performance-loop-runbook.md) for every measurement, recording,
@@ -242,7 +246,7 @@ definition:
     done
     ```
 
-    ## 3. Phase A — Paired `v0.8.0` → Post-Tier-1 Linux Validation (`exp-249`+)
+    ## 3. Phase A — Paired `v0.8.0` → Post-Tier-1 Linux Validation (`fdu-39qp`, `exp-249`+)
 
     Measure the cumulative Tier 1 improvement end-to-end on quiet Linux against the `v0.8.0`
     engine before starting new Linux-only optimizations.
@@ -374,7 +378,7 @@ definition:
     make perf-evidence-check perf-ledger-check perf-report-check
     ```
 
-    ## 4. Phase B — Floor Scoreboard (`fdu-z2h6`), Peer Comparisons, & Linux Index (`fdu-iwmq`)
+    ## 4. Phase B — Floor Scoreboard (`fdu-z2h6`), Peer Comparisons (`fdu-pxb7`), & Linux Index (`fdu-iwmq`)
 
     ### B.1 — Fresh Linux Floor Scoreboard (`fdu-z2h6`)
 
@@ -397,7 +401,7 @@ definition:
     `make perf-report` so `performance-progress.md` updates from the stale `2026-10-10`
     table, and close `fdu-z2h6`.
 
-    ### B.2 — Peer Tool Comparisons (`make perf-compare-tools`)
+    ### B.2 — Peer Tool Comparisons (`fdu-pxb7`, `make perf-compare-tools`)
 
     Build immutable release CLI binaries for post-Tier-1 `fdu` (and `v0.8.0` if comparing
     releases side by side) outside the subject trees:
@@ -585,8 +589,8 @@ definition:
     | Priority | Item / Bead | Scope & mechanism | Pre-registration bar & cautions |
     | ---: | --- | --- | --- |
     | 1 | **`H197`** (`fdu-tzv3`) | **Parent-relative directory opens on glibc Linux (`openat(parent, name)`).** Already accepted on arithmetic in `exp-219` (`default-tree` −3.35% [−6.18%, −0.93%], `aggregate-summary` −5.06% [−6.10%, −1.76%] on `node-modules-dense`; prototype `d7cbfc71` on `claude/h197-relative-opens`). Port onto post-Tier-1 head. | **Must complete before shipping:** walk-level test that the fd budget (≤ ¼ soft `RLIMIT_NOFILE`, max 1,024) holds and falls back by path; test of a subtree renamed mid-walk; `make cross-lint` clean; re-measure quiet 20–100 pairs; write explicit complexity/unsafe review judgment (`403` lines, 3 `unsafe` blocks, held fds, rename semantics). |
-    | 2 | **`H177`** | **Per-listing name arena for Linux `getdents64` detached listings (`linux_dents.rs` / `scan.rs`).** Copy child names into one `Vec<u8>` + fixed-size child records `(offset, len, kind, attrs, position)` per listing (Linux counterpart to macOS Block 6’s `H221`), allocating owned names only for entries retained by the consumer. | Target `default-tree --no-controls` on `node-modules-dense` and `linux-v6.12` (predicted wall −5% to −8%, user CPU −15% to −20%); `aggregate-summary` non-inferior; bound scratch retention and trim after each directory (macOS `H221` proved oversized per-worker scratch causes +8–12% peak RSS regressions). |
-    | 3 | **`H170`** | **Per-worker tally folding on Linux transient summary (`scan.rs`).** Fold summary tallies inside each walker and emit control-relevant facts only, eliminating cross-thread owned path allocations on `--no-controls` `aggregate-summary`. | Target `--no-controls` `aggregate-summary` on `linux-v6.12` and `linux-balanced-1m` (wall −3%+ with 95% CI below zero, peak RSS non-inferior, exact compact-vs-indexed differential parity). |
+    | 2 | **`H177`** (`fdu-6kvv`) | **Per-listing name arena for Linux `getdents64` detached listings (`linux_dents.rs` / `scan.rs`).** Copy child names into one `Vec<u8>` + fixed-size child records `(offset, len, kind, attrs, position)` per listing (Linux counterpart to macOS Block 6’s `H221`), allocating owned names only for entries retained by the consumer. | Target `default-tree --no-controls` on `node-modules-dense` and `linux-v6.12` (predicted wall −5% to −8%, user CPU −15% to −20%); `aggregate-summary` non-inferior; bound scratch retention and trim after each directory (macOS `H221` proved oversized per-worker scratch causes +8–12% peak RSS regressions). |
+    | 3 | **`H170`** (`fdu-lz25`) | **Per-worker tally folding on Linux transient summary (`scan.rs`).** Fold summary tallies inside each walker and emit control-relevant facts only, eliminating cross-thread owned path allocations on `--no-controls` `aggregate-summary`. | Target `--no-controls` `aggregate-summary` on `linux-v6.12` and `linux-balanced-1m` (wall −3%+ with 95% CI below zero, peak RSS non-inferior, exact compact-vs-indexed differential parity). |
     | 4 | **`fdu-78q6`** (conditional) | **Layer-3 warm content sidecar layout/format (`H78`/`H92` class).** Only start if Phase A’s `FDU_COUNTERS=1` shows `sidecar parse + apply` still exceeds 10% of warm content wall time on Linux after Blocks 4 and 5. | Do **not** retry `H114`, `H115`, `H116`, or `H121`. Preserve atomic writes (`make atomic-writes`), CRC-32C fail-closed integrity, and exact cache identity checks. |
     | 5 | **`fdu-dmcv`** | **Pinned reads for concurrent `OpenedIndex` contention** ([the core efficiency & concurrency spec](../specs/active/plan-2026-11-30-fdu-core-efficiency-and-concurrency.md#1-reads-walk-a-pinned-version-not-the-lock); the standalone `plan-2026-11-30-fdu-pinned-reads.md` currently lives on unmerged branch `claude/fdu-read-guard`). Structurally shared 96-byte slot chunks so walking reports pin in O(entries/64) without holding the `RwLock` across commits. | Block 5 already shrunk `Slot` to 96 B and Block 6 (`H223`) eliminated `watch_session::Session::report`’s `Index::clone()`. Benchmark single-threaded overhead (non-inferior at +3%) alongside concurrent commit tail latency (`delta-apply-large` + concurrent report). |
     | 6 | **`fdu-pdne`** (`H93` / `H148`) | **Release-pipeline PGO adoption.** Already accepted on Linux in `exp-154` (`linux-v6.12` `cold-scan-index` −8.35%, `warm-revalidate` −8.15% wall). | Wire into release artifact pipeline only — not another exploratory screen. Changing release workflows requires explicit maintainer approval. |
@@ -604,7 +608,16 @@ definition:
     - `FxHash` on `ContentIndex::rollups` (`exp-104`) and 1-slot `derive_ext` memo
       (`exp-060`)
 
-    ## 6. Phase D — Public Docs Refresh & Handoff Protocol
+    ## 6. Phase D — Public Docs Refresh (`fdu-qmnh`) & Handoff Protocol
+
+    ### Companion macOS Follow-Ups
+
+    Tracked separately from Linux Tier 2 under `fdu-mqii`:
+
+    - **`fdu-bkj2`:** Quiet 20-round macOS performance-index refresh (`--stage discovery`,
+      including `v0.8.0` and `post-tier1`) to bring macOS history cells past `v0.3.0` and
+      upgrade from exploratory to quote-grade.
+    - **`fdu-9hdc`:** macOS `getattrlistbulk` floor scoreboard.
 
     ### Refreshing `README.md#speed` and `docs/performance-measurements.md`
 
@@ -638,11 +651,15 @@ definition:
     - **Full local gates before push:** Run `make check` and `make cross-lint` (plus
       `node --test scripts/check-admission-sites.test.mjs && node scripts/check-admission-sites.mjs`
       after any `scan.rs` change).
-    - **Draft PRs & independent review:** Open stacked PRs as `--draft`, never rebase or
-      force-push pushed branches (merge lower layers forward with `git merge`), run an
-      independent review (`tbd shortcut review-github-pr`) posted as a PR comment (not a
-      formal GitHub review), watch CI to 100% green, and update/close the relevant `tbd`
-      beads + `tbd sync`.
+    - **Draft PRs, formal stacks, & independent review:** Open PRs as `--draft`. For
+      dependent layers, link them as a formal GitHub stack via `gh stack link` (chained
+      `--base` branches alone are not a formal stack; verify via
+      `gh api repos/jlevy/fdu/stacks?pull_request=<N>`). Per `AGENTS.md`, bring lower layers
+      forward with `git merge` (never `gh stack sync`, `gh stack rebase`, or force-push) and
+      land layers with `gh stack merge <PR> --yes --merge`. Run per-layer independent
+      reviews plus one top-layer stack assessment (`tbd shortcut review-github-pr` /
+      `tbd shortcut stacked-prs`), posted as PR comments (not formal GitHub reviews), watch
+      CI to 100% green, and update/close the relevant `tbd` beads + `tbd sync`.
     - **Merge boundary:** Never merge to `main` without explicit maintainer confirmation in
       the conversation (`github-merge: confirm-session`).
 
@@ -658,6 +675,6 @@ labels:
 dependencies: []
 parent_id: is-01maj4g19tta17r73q5fysx3wk
 created_at: 2026-12-23T19:04:20.799Z
-updated_at: 2026-12-23T19:04:20.799Z
+updated_at: 2026-12-23T19:08:47.278Z
 ---
 Self-contained Linux cloud agent handoff for Campaign 3 Tier 2 (Phases A-D, epic fdu-plyw). Retrieve the complete turnkey runbook via tbd show <id> --definition or docs/project/guides/performance-tier-2-linux-handoff.md.
