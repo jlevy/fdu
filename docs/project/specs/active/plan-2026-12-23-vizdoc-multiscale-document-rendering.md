@@ -207,7 +207,7 @@ VizDocRegistry (shared across many documents)
 | **`L1: Card`** | `36–130 px` | Shared `CardAtlas` (`OffscreenCanvas` / `<canvas>`) | Discrete `MipStep`s (`1×`, `1.5×`, `2.25×`, `3.5×`); idle-budgeted raster (`<= 6 ms`/frame); `SurfaceBudget` cap `<= 64 MiB` | `~0.5–1.5 ms` blit for 200+ visible cards | Plate 02 contact sheet and zoomable architectural cards |
 | **`L2: FitStrip`** | `130–200 px` | Cached Offscreen Bitmap and `LineWindow` Overlay | Monotonic whole-doc fit of priority-merged `Band`s keyed by `(docId, w, h, lodHash, theme)`; LRU cap `<= 8 MiB` | `3–6 ms` cold raster; `< 0.4 ms` scroll overlay | Anchored hover preview and Reader overview rail |
 | **`L3: TileRibbon`** | `180–460 px` | Virtualized `512 px` `RetinaTile` Strip | Fixed `512 CSS px` tiles (`<= 1,536` device px at `3×` DPR); `TileCache` LRU `<= 16` tiles (`<= 24 MiB` VRAM); `1` overscan tile each side; geometric `ZoomBucket`s (`1.2×` step) | `2–5 ms` cold tile; `< 0.5 ms` cached scroll and zoom preview | Lossless scrollable, zoomable document ribbon (`0.15× -> 0.75×`) showing every heading, table, figure, and line |
-| **`L4: DomReader`** | `>= 520 px` | Native HTML DOM | Markdown grouped in `~128`-line `DomSection`s (`content-visibility: auto` + `contain-intrinsic-size`); code uses single gutter + `TextChunk`s (`<= 65,536` UTF-16 units) + uniform syntax-highlight ceiling | `< 50 ms` first paint; native 60 fps scroll | Full reading, `⌘F` find-in-page, selection, copy, and print |
+| **`L4: DomReader`** | `>= 520 px` | Native HTML DOM | Markdown grouped in `~128`-line `DomSection`s (`content-visibility: auto` and `contain-intrinsic-size`); code uses single gutter, `TextChunk`s (`<= 65,536` UTF-16 units), and a uniform syntax-highlight ceiling | `< 50 ms` first paint; native 60 fps scroll | Full reading, `⌘F` find-in-page, selection, copy, and print |
 
 ### `DisplayList` IR (`vizdoc-ir/1`)
 
@@ -223,8 +223,8 @@ arrives.
   - Common fields: `{ kind, l0, l1, weight, baseH }`.
   - Document kinds: `fm` (YAML frontmatter key-value strip), `h1`, `h2`, `h3`, `h4`,
     `para` (cleaned line array for lossless `TileRibbon` rendering), `list`, `quote`,
-    `table` (header cells, column count, and row cell arrays), `code_fence` (language +
-    raw lines), `diagram` / `image` (alt text, caption, or Mermaid kind), `hr`.
+    `table` (header cells, column count, and row cell arrays), `code_fence` (language
+    and raw lines), `diagram` / `image` (alt text, caption, or Mermaid kind), `hr`.
   - Code and data kinds: `code_run` (compact line slices carrying indentation offsets,
     semantic syntax tint codes, and landmark declaration flags for `struct`, `trait`,
     `enum`, `fn`, `class`, `theorem`, `axiom`, `sorry`), `data_section`, `data_kv`.
@@ -302,7 +302,7 @@ Phase 1 (self-contained in `explorations/code-viz-atlas/`):
   modules, or Node tests (`module.exports`) with zero dependency on `AtlasViews` or
   `fdu` schemas.
 - **`atlas_views_c.js`:** Thin host adapter routing Plate 02 (`blueprint_wall`) cards
-  through `CardAtlas` (progressive idle refill + fast mip blitting) and routing
+  through `CardAtlas` (progressive idle refill and fast mip blitting) and routing
   `drawLongThumbnail` through `FitStrip`.
 - **`atlas_app.js` and `atlas.css`:**
   - Upgrades the Reader’s left rail to support seamless switching and continuous zoom

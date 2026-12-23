@@ -44,13 +44,58 @@ def _categorize(file_type: str, is_test: bool, path: str) -> str:
     return "other"
 
 
+def _resolve_contained_path(repo_root: Path, rel: str) -> Path | None:
+    """Resolve a relative fixture path strictly inside repo_root, rejecting absolutes,
+    parent traversal, NUL bytes, and symlinks anywhere along the path."""
+    if not isinstance(rel, str) or not rel or "\x00" in rel:
+        return None
+    if rel.startswith(("/", "\\")) or (len(rel) >= 2 and rel[1] == ":"):
+        return None
+    rel_path = Path(rel)
+    if rel_path.is_absolute():
+        return None
+    try:
+        root_resolved = repo_root.resolve(strict=True)
+    except OSError:
+        return None
+    cur = root_resolved
+    for part in rel_path.parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            return None
+        cur = cur / part
+        if cur.is_symlink():
+            return None
+    try:
+        resolved = cur.resolve(strict=True)
+    except OSError:
+        return None
+    if not resolved.is_relative_to(root_resolved):
+        return None
+    return resolved
+
+
 def _collect_git_history(repo_root: Path = REPO_ROOT) -> dict[str, tuple[int, int, int]]:
     """Return {rel_path: (born_ts, mod_ts, commit_count)} from real git history of fdu."""
     if not (repo_root / ".git").exists():
         return {}
     try:
         out = subprocess.check_output(
-            ["git", "-C", str(repo_root), "log", "--format=COMMIT %ct", "--name-only"],
+            [
+                "git",
+                "--no-pager",
+                "-c", "core.fsmonitor=false",
+                "-c", "log.showSignature=false",
+                "-c", "diff.external=",
+                "-C", str(repo_root),
+                "log",
+                "--no-show-signature",
+                "--no-textconv",
+                "--no-ext-diff",
+                "--format=COMMIT %ct",
+                "--name-only",
+            ],
             text=True,
             stderr=subprocess.DEVNULL,
             timeout=15,
@@ -469,7 +514,10 @@ def build_content_archive(
             ck = f.get("ck") or f["p"]
             if ck in archive:
                 continue
-            txt = _read_full_text_for_archive(repo_root / ck, f.get("ft", ""), f.get("cat", ""))
+            abs_p = _resolve_contained_path(repo_root, ck)
+            if abs_p is None:
+                continue
+            txt = _read_full_text_for_archive(abs_p, f.get("ft", ""), f.get("cat", ""))
             if txt is not None:
                 archive[ck] = txt
 
@@ -865,7 +913,7 @@ def build_fdu_real_dataset(
         canonical_rel = f"crates/{rel}" if is_crates_only and not rel.startswith("crates/") else rel
         if canonical_rel != rel:
             rec["ck"] = canonical_rel
-        abs_p = repo_root / canonical_rel
+        abs_p = _resolve_contained_path(repo_root, canonical_rel)
         if i in code_detail and flist:
             step = max(1, len(flist) // 95)
             rec["syms"] = [
@@ -877,14 +925,14 @@ def build_fdu_real_dataset(
                 ]
                 for s in flist[::step][:100]
             ]
-        elif i in doc_detail:
+        elif i in doc_detail and abs_p is not None:
             dsk = _extract_doc_skeleton(abs_p)
             if dsk:
                 rec["doc"] = dsk
             lead = _extract_doc_lead(abs_p)
             if lead:
                 rec["lead"] = lead
-        elif i in data_detail:
+        elif i in data_detail and abs_p is not None:
             dat = _extract_data_skeleton(abs_p, ft)
             if dat:
                 rec["dat"] = dat

@@ -974,7 +974,7 @@
     const vizAtlas = A._vizRegistry && A._vizRegistry.getAtlas ? A._vizRegistry.getAtlas() : null;
     const viewZoom = (state && state.viewZoom) || 1;
     const mipStep = global.VizDoc ? global.VizDoc.selectMipStep(viewZoom) : 1;
-    if (vizAtlas) vizAtlas.beginFrame(mipStep);
+    if (vizAtlas) vizAtlas.beginFrame(mipStep, "stratigraphy");
 
     const pockets = new Map();
     for (const f of ds.files) {

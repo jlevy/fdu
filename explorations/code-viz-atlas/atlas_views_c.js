@@ -1048,7 +1048,7 @@
     const cardLodPolicy =
       (state && state.lodPolicy) ||
       (VZ ? VZ.createLodPolicy(state && state.lodMode ? state.lodMode : "retina", plateDpr) : null);
-    if (cardAtlas) cardAtlas.beginFrame(mipStep);
+    if (cardAtlas) cardAtlas.beginFrame(mipStep, "blueprint_wall");
 
     // Signal score for picking representative & highest-signal cards inside each bay
     function signalScore(f) {

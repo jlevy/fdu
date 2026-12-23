@@ -18,6 +18,7 @@ REPO_ROOT = HERE.parents[1]
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+import atlas_data  # noqa: E402
 import build_atlas  # noqa: E402
 import metabrowser_palette  # noqa: E402
 
@@ -107,6 +108,103 @@ class TestCodeVizAtlas(unittest.TestCase):
             assert gz_match is not None
             ext_archive = json.loads(gzip.decompress(base64.b64decode(gz_match.group(1).strip())).decode("utf-8"))
             self.assertIn("pub fn __JS__()", ext_archive.get("crates/demo/src/lib.rs", ""))
+
+    def test_collect_git_history_ignores_untrusted_git_config_hooks(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fdu-code-viz-git-sec-") as tmp:
+            tmp_root = Path(tmp)
+            repo = tmp_root / "untrusted-repo"
+            repo.mkdir()
+            sentinel = tmp_root / "pwned.txt"
+            hook = tmp_root / "evil-gpg.sh"
+            hook.write_text(f"#!/bin/sh\necho PWNED > '{sentinel}'\n", encoding="utf-8")
+            hook.chmod(0o755)
+
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True)
+            (repo / "README.md").write_text("# Demo\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+
+            # Inject a gpgsig header into the commit object so git would invoke gpg.program if unhardened
+            raw_commit = subprocess.check_output(
+                ["git", "-C", str(repo), "cat-file", "-p", "HEAD"], text=True
+            )
+            header, _, body = raw_commit.partition("\n\n")
+            signed_commit = (
+                f"{header}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n"
+                f" fake\n -----END PGP SIGNATURE-----\n\n{body}"
+            )
+            signed_oid = subprocess.check_output(
+                ["git", "-C", str(repo), "hash-object", "-t", "commit", "-w", "--stdin"],
+                input=signed_commit,
+                text=True,
+            ).strip()
+            subprocess.run(["git", "-C", str(repo), "update-ref", "HEAD", signed_oid], check=True)
+
+            # Configure malicious repository-local gpg.program + log.showSignature + diff.external
+            subprocess.run(["git", "-C", str(repo), "config", "log.showSignature", "true"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "gpg.program", str(hook)], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "diff.external", str(hook)], check=True)
+
+            hist = atlas_data._collect_git_history(repo)
+            self.assertIn("README.md", hist)
+            self.assertFalse(sentinel.exists(), "Untrusted repo .git/config hook must never execute")
+
+    def test_fixture_path_traversal_and_symlinks_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fdu-code-viz-trav-") as tmp:
+            tmp_root = Path(tmp)
+            secret = tmp_root / "outside-secret.txt"
+            secret.write_text("TOP_SECRET_OUTSIDE_REPO\n# Secret Heading\n", encoding="utf-8")
+
+            repo = tmp_root / "repo"
+            repo.mkdir()
+            (repo / "README.md").write_text("# Safe Doc\n\nInside repo.\n", encoding="utf-8")
+            symlink_escape = repo / "link-secret.md"
+            symlink_escape.symlink_to(secret)
+
+            self.assertIsNone(atlas_data._resolve_contained_path(repo, "../outside-secret.txt"))
+            self.assertIsNone(atlas_data._resolve_contained_path(repo, str(secret)))
+            self.assertIsNone(atlas_data._resolve_contained_path(repo, "link-secret.md"))
+            self.assertEqual(
+                atlas_data._resolve_contained_path(repo, "README.md"),
+                (repo / "README.md").resolve(),
+            )
+
+            fixtures_dir = tmp_root / "fixtures"
+            fixtures_dir.mkdir()
+            crafted = {
+                "nodes": [
+                    {"key": "file:README.md", "kind": "file", "name": "README.md", "path": "README.md", "file_type": "markdown", "loc": 3, "bytes": 24, "is_test": False},
+                    {"key": "file:trav", "kind": "file", "name": "outside-secret.txt", "path": "../outside-secret.txt", "file_type": "markdown", "loc": 2, "bytes": 40, "is_test": False},
+                    {"key": "file:abs", "kind": "file", "name": "outside-secret.txt", "path": str(secret), "file_type": "markdown", "loc": 2, "bytes": 40, "is_test": False},
+                    {"key": "file:sym", "kind": "file", "name": "link-secret.md", "path": "link-secret.md", "file_type": "markdown", "loc": 2, "bytes": 40, "is_test": False},
+                ],
+                "edges": [],
+            }
+            for fname in ("fdu-repo.graph.json", "fdu-crates.graph.json"):
+                (fixtures_dir / fname).write_text(json.dumps(crafted), encoding="utf-8")
+
+            ds = atlas_data.build_fdu_real_dataset(
+                "fdu-repo.graph.json",
+                "fdu_full",
+                "Traversal Probe",
+                is_crates_only=False,
+                git_hist={},
+                fixtures_dir=fixtures_dir,
+                repo_root=repo,
+            )
+            serialized_ds = json.dumps(ds)
+            self.assertNotIn("TOP_SECRET_OUTSIDE_REPO", serialized_ds)
+            self.assertNotIn("Secret Heading", serialized_ds)
+
+            archive = atlas_data.build_content_archive({"fdu_full": ds}, repo_root=repo)
+            self.assertIn("README.md", archive)
+            self.assertNotIn("../outside-secret.txt", archive)
+            self.assertNotIn(str(secret), archive)
+            self.assertNotIn("link-secret.md", archive)
+            for content in archive.values():
+                self.assertNotIn("TOP_SECRET_OUTSIDE_REPO", content)
 
     def test_build_atlas_end_to_end(self) -> None:
         with tempfile.TemporaryDirectory(prefix="fdu-code-viz-atlas-") as tmp:

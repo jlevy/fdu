@@ -548,18 +548,29 @@ test("CardAtlas isolates identical file indices across distinct ds.id datasets (
     assert.equal(regIso.telemetry.atlasMisses, 2, "distinct datasets with same file index must not collide in CardAtlas");
     assert.equal(regIso.telemetry.atlasHits, 0);
 
-    // Verify stale mip jobs are pruned on beginFrame(nextMipStep)
+    // Verify stale mip jobs are pruned per ownerId on beginFrame(nextMipStep, ownerId) (A8 + B1)
     const tightReg = VizDoc.createRegistry({
       atlasOpts: { pageSize: 256, frameBudgetMs: 0, surfaceFactory: createMockSurface },
     });
     const tightAtlas = tightReg.getAtlas();
-    tightAtlas.beginFrame(1.0);
-    for (let i = 0; i < 12; i++) {
-      tightAtlas.drawCard(dstCtx, 0, 0, 60, 80, `d:${i}`, 1.0, `d:${i}|m1`, 2, (c) => c.fillRect(0, 0, 60, 80));
+    tightAtlas.beginFrame(1.0, "plateA");
+    for (let i = 0; i < 8; i++) {
+      tightAtlas.drawCard(dstCtx, 0, 0, 60, 80, `a:${i}`, 1.0, `a:${i}|m1`, 2, (c) => c.fillRect(0, 0, 60, 80));
     }
-    assert.ok(tightAtlas.stats().pending > 0);
-    tightAtlas.beginFrame(2.25);
-    assert.equal(tightAtlas.stats().pending, 0, "stale mipStep pending jobs should be pruned on zoom change");
+    const pendingAfterA = tightAtlas.stats().pending;
+    assert.ok(pendingAfterA > 0);
+    // Another plate zooming to 2.25 must not discard plateA's pending queue
+    tightAtlas.beginFrame(2.25, "plateB");
+    assert.equal(tightAtlas.stats().pending, pendingAfterA, "other plate beginFrame must preserve plateA pending jobs");
+    for (let i = 0; i < 6; i++) {
+      tightAtlas.drawCard(dstCtx, 0, 0, 60, 80, `b:${i}`, 2.25, `b:${i}|m2`, 2, (c) => c.fillRect(0, 0, 60, 80));
+    }
+    const pendingWithBoth = tightAtlas.stats().pending;
+    assert.ok(pendingWithBoth > pendingAfterA, "plateB should enqueue its own pending jobs");
+    const pendingBOnly = pendingWithBoth - pendingAfterA;
+    // plateA zooming to 2.25 prunes only plateA's stale mip 1.0 jobs, keeping plateB's intact
+    tightAtlas.beginFrame(2.25, "plateA");
+    assert.equal(tightAtlas.stats().pending, pendingBOnly, "stale mipStep pending jobs for plateA should be pruned without touching plateB");
   } finally {
     globalThis.VizDoc = savedGlobal.VizDoc;
     if (savedGlobal.AtlasViews === undefined) delete globalThis.AtlasViews;

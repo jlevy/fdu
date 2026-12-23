@@ -473,7 +473,7 @@
         '<span class="tok-keyword">$1</span>'
       );
       out = out.replace(
-        /(<span class="tok-keyword">(?:fn|struct|enum|trait|def|class|function|interface|theorem|lemma|structure|inductive|instance|abbrev|axiom)<\/span>\s+)([A-Za-z_][A-Za-z0-9_']*)/g,
+        /(<span class="tok-keyword">(?:fn|struct|enum|trait|def|class|function|interface|theorem|lemma|structure|inductive|instance|abbrev|axiom)<\/span>\s+)([A-Za-z_](?:[A-Za-z0-9_]|&#39;)*)/g,
         '$1<span class="tok-title">$2</span>'
       );
       out = out.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-number">$1</span>');
@@ -1216,7 +1216,7 @@
       const famCol = famEntry ? famEntry[modeKey] : "#6d767e";
       const famLbl = famEntry?.label || f.ft || f.cat;
 
-      readerFamPill.innerHTML = `<span class="dot" style="background:${famCol}"></span><span>${escHtml(famLbl)}</span>`;
+      readerFamPill.innerHTML = `<span class="dot" style="background:${escHtml(famCol)}"></span><span>${escHtml(famLbl)}</span>`;
       readerFamPill.style.color = famCol;
       readerTitle.textContent = f.n;
       readerPath.textContent = `${f.p}  ·  ${ds.groups[f.g]?.label || f.g}  ·  Stratum L${f.l} (${f.sh})`;
@@ -1289,7 +1289,7 @@
         const items = f.syms
           .map(([code, l0, _l1, nm]) => {
             const c = kCols?.[code] || famCol;
-            return `<button type="button" class="reader-outline-btn is-mono" data-jump-id="L${l0}" data-jump-ln="${l0}"><span style="color:${c};font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(nm || ds.kindLabels?.[code] || "sym")}</span><span style="color:var(--text-muted);flex-shrink:0">L${l0}</span></button>`;
+            return `<button type="button" class="reader-outline-btn is-mono" data-jump-id="L${l0}" data-jump-ln="${l0}"><span style="color:${escHtml(c)};font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(nm || ds.kindLabels?.[code] || "sym")}</span><span style="color:var(--text-muted);flex-shrink:0">L${l0}</span></button>`;
           })
           .join("");
         sideBlocks.push(`<div class="reader-sec-block"><h4 class="reader-sec-hdr">Symbol Outline (${f.sc})</h4><div class="reader-outline-list">${items}</div></div>`);
@@ -1318,7 +1318,7 @@
           .map(({ f: of, cyc }) => {
             const oEntry = ds.ftPalette?.[of.fam];
             const oCol = oEntry ? oEntry[modeKey] : "#6d767e";
-            return `<button type="button" class="reader-dep-btn" data-open-file="${of.i}"><span style="display:inline-flex;align-items:center;gap:5px;min-width:0"><span class="dot" style="background:${oCol}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(of.n)}</span></span><span style="color:${cyc ? "var(--danger)" : "var(--text-muted)"};font-family:var(--font-mono);font-size:10px;flex-shrink:0">${cyc ? "↻ " : ""}${of.loc}L</span></button>`;
+            return `<button type="button" class="reader-dep-btn" data-open-file="${of.i}"><span style="display:inline-flex;align-items:center;gap:5px;min-width:0"><span class="dot" style="background:${escHtml(oCol)}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(of.n)}</span></span><span style="color:${cyc ? "var(--danger)" : "var(--text-muted)"};font-family:var(--font-mono);font-size:10px;flex-shrink:0">${cyc ? "↻ " : ""}${of.loc}L</span></button>`;
           })
           .join("");
         return `<div class="reader-sec-block"><h4 class="reader-sec-hdr">${title} (${unique.length})</h4><div class="reader-dep-list">${btns}</div></div>`;

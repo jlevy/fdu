@@ -1494,15 +1494,20 @@
       });
     }
 
+    let currentOwner = "default";
+
     return {
       pageSize,
 
-      beginFrame(activeMipStep) {
+      beginFrame(activeMipStep, ownerId) {
+        currentOwner = ownerId || "default";
         frameStartMs = nowMs();
         frameRastered = 0;
         if (typeof activeMipStep === "number" && pendingQueue.size > 0) {
           for (const [ck, job] of pendingQueue.entries()) {
-            if (job.mipStep !== activeMipStep) pendingQueue.delete(ck);
+            if (job.owner === currentOwner && job.mipStep !== activeMipStep) {
+              pendingQueue.delete(ck);
+            }
           }
         }
       },
@@ -1555,7 +1560,7 @@
             const oldestKey = pendingQueue.keys().next().value;
             pendingQueue.delete(oldestKey);
           }
-          pendingQueue.set(cacheKey, { docKey, cssW: destW, cssH: destH, mipStep, dpr, drawBaseFn, onDirty });
+          pendingQueue.set(cacheKey, { owner: currentOwner, docKey, cssW: destW, cssH: destH, mipStep, dpr, drawBaseFn, onDirty });
           schedulePump();
         }
         return false;
