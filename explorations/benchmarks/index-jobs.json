@@ -13,6 +13,7 @@
     "cold-scan-producer": "cold-cache",
     "cold-snapshot-save": "warm-metadata",
     "content-basic": "code",
+    "content-binary-gate": "code",
     "content-cache-hit": "warm-content-code",
     "content-disabled": "cold-cache",
     "content-query": "multi-view",
