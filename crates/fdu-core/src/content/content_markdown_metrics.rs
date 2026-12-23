@@ -135,6 +135,9 @@ impl MarkdownAccumulator {
 }
 
 /// Analyze one UTF-8-admitted Markdown source buffer.
+///
+/// Precondition: `source` must already have passed [`BasicAccumulator`] admission and
+/// therefore contain no NUL bytes (`0x00`), matching [`BasicAccumulator::push_admitted_str`].
 pub(crate) fn analyze_markdown(source: &str) -> MetricValues {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES

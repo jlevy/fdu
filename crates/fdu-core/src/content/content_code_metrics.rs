@@ -1034,8 +1034,9 @@ fn scan_piece<const LEAN: bool, const PYTHON: bool, S: ClassifierSink>(
         ..
     } = machine;
     let syntax = *syntax;
-    // Only the dispatch in `CodeMachine::scan` keeps these equal; a caller that
-    // paired them wrongly would run one language's file through another's lexer.
+    // Only the dispatch in `CodeMachine::scan` and `CodeMachine::scan_borrowed_final`
+    // keeps these equal; a caller that paired them wrongly would run one language's
+    // file through another's lexer.
     debug_assert_eq!(LEAN, syntax.language == Language::Lean);
     debug_assert_eq!(PYTHON, syntax.language == Language::Python);
     let mut index = 0;
@@ -3876,6 +3877,20 @@ it();
                         find_line_break(&buf),
                         Some(pos),
                         "len={len} pos={pos} target={target:#x}"
+                    );
+                }
+            }
+            // Multi-target same-lane pairs (CRLF, LFCR, and borrow-adjacent lanes).
+            for pos in 0..len.saturating_sub(1) {
+                for pair in [*b"\r\n", *b"\n\r", [0x0a, 0x0b], [0x0b, 0x0a], [0x0d, 0x0c]] {
+                    let mut buf = base.clone();
+                    buf[pos] = pair[0];
+                    buf[pos + 1] = pair[1];
+                    let expected = buf.iter().position(|b| matches!(b, b'\n' | b'\r'));
+                    assert_eq!(
+                        find_line_break(&buf),
+                        expected,
+                        "multi len={len} pos={pos} pair={pair:x?}"
                     );
                 }
             }

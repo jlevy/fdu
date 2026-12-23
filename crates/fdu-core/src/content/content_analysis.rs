@@ -256,23 +256,6 @@ struct Pass {
     batch: usize,
 }
 
-/// Read every candidate on the pass's workers, in one scope for the whole pass, and
-/// apply each result as it arrives.
-///
-/// The caller's thread does everything that touches the index. It walks the next batch
-/// once the last is queued, queues candidates as the workers take them, and applies
-/// results in between, so at most two batches of candidates are alive at once: the one
-/// queued and the one walked. The workers pull from the queue and never see the index.
-///
-/// One scope rather than one per batch (R164-6): a scope per batch joined every worker at
-/// each batch's end, so the workers that finished first waited for the slowest file of the
-/// batch, a multi-gigabyte file near a batch's end serialized the pool, and the next batch
-/// was walked only then.
-///
-/// The caller's thread waits for a result only while the queue is full, when a worker
-/// always has a candidate to read, so the pass cannot stall on itself. A worker that
-/// panics stops taking candidates; the others finish the queue, and the scope then
-/// re-raises the panic, as it did when each batch had its own scope.
 /// Reusable read and classification scratch owned by one analysis worker thread.
 ///
 /// Reusing these 80 KiB buffers across files eliminates per-file heap allocation and
@@ -291,6 +274,23 @@ impl WorkerScratch {
     }
 }
 
+/// Read every candidate on the pass's workers, in one scope for the whole pass, and
+/// apply each result as it arrives.
+///
+/// The caller's thread does everything that touches the index. It walks the next batch
+/// once the last is queued, queues candidates as the workers take them, and applies
+/// results in between, so at most two batches of candidates are alive at once: the one
+/// queued and the one walked. The workers pull from the queue and never see the index.
+///
+/// One scope rather than one per batch (R164-6): a scope per batch joined every worker at
+/// each batch's end, so the workers that finished first waited for the slowest file of the
+/// batch, a multi-gigabyte file near a batch's end serialized the pool, and the next batch
+/// was walked only then.
+///
+/// The caller's thread waits for a result only while the queue is full, when a worker
+/// always has a candidate to read, so the pass cannot stall on itself. A worker that
+/// panics stops taking candidates; the others finish the queue, and the scope then
+/// re-raises the panic, as it did when each batch had its own scope.
 fn analyze_candidates(
     index: &mut Index,
     types: &Arc<TypeRegistry>,
@@ -2180,14 +2180,20 @@ mod tests {
         invalid_payload[100] = 0xff;
         std::fs::write(dir.path().join("big_bad.txt"), &invalid_payload).expect("write invalid");
 
+        let mut unknown_shebang = b"#!/usr/bin/env python3\n".to_vec();
+        unknown_shebang.resize(READ_CHUNK_BYTES * 4, b'x');
+        // Place NUL after the 16 KiB classification prefix (still inside the first 64 KiB chunk)
+        // so prefix detection resolves Python while BasicAccumulator still early-exits on chunk 1.
+        unknown_shebang[CLASSIFICATION_PREFIX_BYTES + 100] = 0;
+        std::fs::write(dir.path().join("unknown_script"), &unknown_shebang)
+            .expect("write unknown shebang");
+
         let (mut index, _) =
             crate::scan::scan_into_index(dir.path(), &crate::ScanConfig::default()).expect("scan");
-        let report = analyze_index(
-            &mut index,
-            AnalysisRequest { profile: AnalysisSet::NONE.with_lines(), workers: 1 },
-        );
-        // Each file stops after a single 64 KiB read (<= 128 KiB total instead of 512 KiB).
-        assert_eq!(report.bytes_read, (READ_CHUNK_BYTES * 2) as u64);
+        let report =
+            analyze_index(&mut index, AnalysisRequest { profile: AnalysisSet::ALL, workers: 1 });
+        // Each file stops after a single 64 KiB read (192 KiB total instead of 768 KiB).
+        assert_eq!(report.bytes_read, (READ_CHUNK_BYTES * 3) as u64);
         let content = index.content().expect("content");
         let nul_record = content
             .records()
@@ -2199,7 +2205,15 @@ mod tests {
             .find(|(path, _)| *path == Path::new("big_bad.txt"))
             .expect("invalid record")
             .1;
+        let unknown_record = content
+            .records()
+            .find(|(path, _)| *path == Path::new("unknown_script"))
+            .expect("unknown record")
+            .1;
         assert_eq!(nul_record.lines, AnalyzerOutcome::unavailable(CoverageReason::Binary));
         assert_eq!(bad_record.lines, AnalyzerOutcome::unavailable(CoverageReason::InvalidUtf8));
+        assert_eq!(unknown_record.detection.file_type.as_str(), "python");
+        assert_eq!(unknown_record.lines, AnalyzerOutcome::unavailable(CoverageReason::Binary));
+        assert_eq!(unknown_record.code, Some(AnalyzerOutcome::unavailable(CoverageReason::Binary)));
     }
 }

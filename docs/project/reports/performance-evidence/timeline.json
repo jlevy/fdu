@@ -61080,7 +61080,7 @@
    "platform": "macOS",
    "primary_job": "markdown-prose",
    "primary_metric": "wall_ns",
-   "reason": "4/5 jobs ACCEPT/SUPERIOR on wall: markdown-prose -10.20% [-11.77%, -8.61%] (user CPU -46.55%), code-sloc -8.79% (user -21.37%), text-prose -7.72% (user -46.76%), content-binary-gate -6.84% (user -40.14%); content-basic user CPU -40.17% (wall noninferior); bytes allocated -91.7% to -95.2%; zero new deps or unsafe",
+   "reason": "All 3 distinct cold-content workloads improved cleanly on user CPU and allocations (5 probe jobs ran on one source tree, replicating basic_request and document_request): document_request wall -10.20% [-11.77%, -8.61%] (markdown-prose) and -7.72% [-9.67%, -2.68%] (text-prose), user CPU -46.6%/-46.8%; code-sloc wall -8.79% [-13.25%, -1.48%], user CPU -21.37%; basic_request replicates showed -40.17%/-40.14% user CPU with wall -0.69% (content-basic, noninferior) and -6.84% (content-binary-gate) under uncontrolled desktop load; allocated bytes -91.7% to -95.2%; zero new deps or unsafe",
    "reference_tools": [],
    "run_artifact": "docs/project/experiments/evidence/exp-240/run.json.gz",
    "subject": "be903b596cf8:32526:a9e16cdc6671",

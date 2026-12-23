@@ -632,7 +632,7 @@ experiment:
     primary_job: markdown-prose
     primary_metric: wall_ns
     change_pct: -10.201
-    reason: "4/5 jobs ACCEPT/SUPERIOR on wall: markdown-prose -10.20% [-11.77%, -8.61%] (user CPU -46.55%), code-sloc -8.79% (user -21.37%), text-prose -7.72% (user -46.76%), content-binary-gate -6.84% (user -40.14%); content-basic user CPU -40.17% (wall noninferior); bytes allocated -91.7% to -95.2%; zero new deps or unsafe"
+    reason: "All 3 distinct cold-content workloads improved cleanly on user CPU and allocations (5 probe jobs ran on one source tree, replicating basic_request and document_request): document_request wall -10.20% [-11.77%, -8.61%] (markdown-prose) and -7.72% [-9.67%, -2.68%] (text-prose), user CPU -46.6%/-46.8%; code-sloc wall -8.79% [-13.25%, -1.48%], user CPU -21.37%; basic_request replicates showed -40.17%/-40.14% user CPU with wall -0.69% (content-basic, noninferior) and -6.84% (content-binary-gate) under uncontrolled desktop load; allocated bytes -91.7% to -95.2%; zero new deps or unsafe"
     commit: 669402b3a
     kept: candidate
 ---
@@ -666,24 +666,40 @@ load (`cpu_busy_pct` 47.29% initial, `load_1m` 17.59 → 33.57, `battery`,
 `thermal_pressure: normal`). All 150 samples were valid with bit-for-bit identical
 `engine_digest` and `content_digest` across arms.
 
-- **`markdown-prose`:** wall `977.8 ms → 879.6 ms` (`−10.20%` `[−11.77%, −8.61%]`,
-  **ACCEPT / SUPERIOR**), component `−13.35%` `[−14.09%, −9.22%]`, user CPU `−46.55%`
-  `[−46.91%, −46.27%]`, total CPU `−10.78%` `[−13.85%, −6.20%]`.
+**Workload replication note:** In `perf_probe`, `content-basic` and
+`content-binary-gate` both run `basic_request()`, and `markdown-prose` and `text-prose`
+both run `document_request()`; those job names differ only when paired with distinct
+corpus trees. Because all five jobs ran on the single source tree
+`cargo-registry-src-frozen` (99% text/code; only 275 binary + 4 invalid-UTF-8 files out
+of 27,533), this experiment measures **three distinct cold-content workloads** (two
+replicated twice, plus `code-sloc`). Binary/invalid-UTF-8 early exit (`H206`) was
+verified by unit test rather than isolated on a binary-heavy corpus.
+
+- **`document_request()` replicates (`markdown-prose`, `text-prose`):**
+  - **`markdown-prose`:** wall `977.8 ms → 879.6 ms` (`−10.20%` `[−11.77%, −8.61%]`,
+    **ACCEPT / SUPERIOR**), component `−13.35%` `[−14.09%, −9.22%]`, user CPU `−46.55%`
+    `[−46.91%, −46.27%]`, total CPU `−10.78%` `[−13.85%, −6.20%]`.
+  - **`text-prose`:** wall `1,000.1 ms → 936.3 ms` (`−7.72%` `[−9.67%, −2.68%]`,
+    **ACCEPT / SUPERIOR**), component `−9.97%` `[−11.78%, −3.44%]`, user CPU `−46.76%`
+    `[−47.37%, −45.28%]`, total CPU `−12.92%` `[−18.58%, −3.77%]`.
 - **`code-sloc`:** wall `1,368.5 ms → 1,239.7 ms` (`−8.79%` `[−13.25%, −1.48%]`,
   **ACCEPT / SUPERIOR**), component `−10.81%` `[−14.77%, −3.33%]`, user CPU `−21.37%`
   `[−22.19%, −20.72%]`, total CPU `−11.23%` `[−13.63%, −8.86%]`.
-- **`text-prose`:** wall `1,000.1 ms → 936.3 ms` (`−7.72%` `[−9.67%, −2.68%]`, **ACCEPT
-  / SUPERIOR**), component `−9.97%` `[−11.78%, −3.44%]`, user CPU `−46.76%`
-  `[−47.37%, −45.28%]`, total CPU `−12.92%` `[−18.58%, −3.77%]`.
-- **`content-binary-gate`:** wall `971.0 ms → 912.7 ms` (`−6.84%` `[−8.27%, −4.14%]`,
-  **ACCEPT / SUPERIOR**), component `−8.52%` `[−9.82%, −5.65%]`, user CPU `−40.14%`
-  `[−40.69%, −37.75%]`, total CPU `−4.93%`.
-- **`content-basic`:** wall `958.2 ms → 963.9 ms` (`−0.69%` `[−4.19%, +1.38%]`,
-  **NONINFERIOR**), user CPU **`−40.17%` `[−40.82%, −38.93%]`**, total CPU `−1.80%`
-  (n.s.). System CPU rose `+8.09%` to `+16.14%` across the 10-worker pool because
-  halving user-space parsing time concentrates concurrent `open`/`fstat`/`read` VFS lock
-  contention on external HFS+; Linux Tier 2 validation should realize a larger wall gain
-  from the same −40% to −47% user-CPU reduction.
+- **`basic_request()` replicates (`content-basic`, `content-binary-gate`):**
+  - **`content-binary-gate`:** wall `971.0 ms → 912.7 ms` (`−6.84%` `[−8.27%, −4.14%]`,
+    **ACCEPT / SUPERIOR**), component `−8.52%` `[−9.82%, −5.65%]`, user CPU `−40.14%`
+    `[−40.69%, −37.75%]`, total CPU `−4.93%`.
+  - **`content-basic`:** wall `958.2 ms → 963.9 ms` (`−0.69%` `[−4.19%, +1.38%]`,
+    **NONINFERIOR**), user CPU **`−40.17%` `[−40.82%, −38.93%]`**, total CPU `−1.80%`
+    (n.s.). The ~6% wall spread between these two identical `basic_request()` replicates
+    (despite near-identical `−40.17%` / `−40.14%` user CPU) reflects the uncontrolled
+    desktop load variance (`load_1m` 17.59 → 33.57).
+- **System CPU:** rose `+8.09%` to `+16.14%` across the four statistically significant
+  jobs (`code-sloc` `+8.09%`, `content-binary-gate` `+13.01%`, `content-basic`
+  `+14.78%`, `markdown-prose` `+16.14%`; `text-prose` `+7.40%` `[−1.11%, +24.18%]`
+  n.s.). A plausible hypothesis — pending Linux Tier 2 validation — is that halving
+  user-space parsing time across 10 workers concentrates concurrent
+  `open`/`fstat`/`read` VFS lock contention on external HFS+.
 - **Separate `FDU_COUNTERS=1` diagnostic (`cargo-registry-src-frozen`):** process bytes
   allocated dropped `2.35 GB → 113 MB` (`−95.2%`, `content-basic`), `2.37 GB → 130 MB`
   (`−94.5%`, `code-sloc`), `2.44 GB → 203 MB` (`−91.7%`, `text-prose`), and

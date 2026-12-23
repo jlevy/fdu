@@ -7584,10 +7584,14 @@ Other jobs, wall time: `code-sloc` -8.8%, `content-basic` -0.7% (n.s.),
 
 Cost to carry: 734 lines; no new dependencies.
 
-**Accepted:** 4/5 jobs ACCEPT/SUPERIOR on wall: markdown-prose -10.20% [-11.77%, -8.61%]
-(user CPU -46.55%), code-sloc -8.79% (user -21.37%), text-prose -7.72% (user -46.76%),
-content-binary-gate -6.84% (user -40.14%); content-basic user CPU -40.17% (wall
-noninferior); bytes allocated -91.7% to -95.2%; zero new deps or unsafe.
+**Accepted:** All 3 distinct cold-content workloads improved cleanly on user CPU and
+allocations (5 probe jobs ran on one source tree, replicating basic_request and
+document_request): document_request wall -10.20% [-11.77%, -8.61%] (markdown-prose) and
+-7.72% [-9.67%, -2.68%] (text-prose), user CPU -46.6%/-46.8%; code-sloc wall -8.79%
+[-13.25%, -1.48%], user CPU -21.37%; basic_request replicates showed -40.17%/-40.14%
+user CPU with wall -0.69% (content-basic, noninferior) and -6.84% (content-binary-gate)
+under uncontrolled desktop load; allocated bytes -91.7% to -95.2%; zero new deps or
+unsafe.
 
 Full record:
 [`exp-240-block-2-h206-h208-worker-local-80-kib-scratch-binary-early-e.md`](../experiments/exp-240-block-2-h206-h208-worker-local-80-kib-scratch-binary-early-e.md)
