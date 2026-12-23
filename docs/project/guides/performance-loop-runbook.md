@@ -52,15 +52,18 @@ Work in focused 1-hour blocks, one hypothesis or tightly scoped composite per bl
 | Block 5 | `fdu-pekz` | **Done (`exp-245` / `exp-246`, `H216`–`H219`, `a2e154b00`):** Arena fitting (`fdu-5d6e`) + 96-byte arena `Slot` (`fdu-xp09`), lazy `InternedPartitionRollUp.unignored` (`160 → 96 B`) + zero-alloc direct file/dir roll-ups, sorted contiguous `ExtTallyMap` + compact `Sorted` bottom-up snapshot loader + stack-buffered `ext_bucket_with`, and Q13 retirement of write-only `recent_files` / `exact_name_by_directory` (`rustup-toolchains` `warm-snapshot-load` component −69.3% / wall −18.7% / peak RSS −48.3% `29.7 → 15.4 MiB`, `warm-revalidate` wall −10.0% / RSS −35.8%, `opened-discovery` RSS −22.9% `104.5 → 80.4 MiB`, `cold-scan-index` RSS −19.8% / −23.3%; `cargo-registry-src-frozen` `all-units-cache-hit` wall −7.2% / RSS −13.6%, `warm-snapshot-load` wall −10.9% / RSS −40.0%). |
 | Block 6 | `fdu-izwj` | **Done (`exp-247` / `exp-248`, `H220`–`H223`, `93bd69e5a`):** `EntryId`-keyed unfiltered row measures (`count_unfiltered_index` + `needed_dirs` pruning + `classify_type_and_family`), borrowed `macos_bulk::Listing` with bounded `8 KiB / 256`-entry scratch + `trim_scratch()`, shared bounded multi-root worker pool (`run_roots_parallel`, `fdu-ich9`) + inline single-worker walk (`walk_inline_with`), and zero-clone `watch_session::Session::report` (`fdu-xhge`) (`rustup-toolchains` `row-measures-type-mix` component −75.0% `100.7 → 25.2 ms` / wall −18.7% / peak RSS −43.4% `51.1 → 29.3 MiB`, `aggregate-summary` user CPU −16.9%, `default-tree` user CPU −13.2%, `cold-scan-index` total CPU −5.8% with flat RSS; `cargo-crates-520-frozen --child-roots` `roots-default-tree` wall −52.1% `327.9 → 152.3 ms` / invol. ctx switches −91.3%, `roots-summary` wall −54.7% `305.5 → 137.2 ms` / invol. ctx switches −93.4%). |
 
-### Tier 2 Queue — Linux Cloud Handoff (`fdu-8d8o`)
+### Tier 2 Queue — Linux Cloud Handoff (`fdu-plyw`, handoff `fdu-ywr9`)
 
-Follow [the Tier 2 Linux cloud handoff guide](performance-tier-2-linux-handoff.md) for
-exact baseline pins, toolchain provisioning, deciding subjects, and copy-pasteable
-commands on a dedicated Linux instance: paired `v0.8.0` → post-Tier-1 validation
-(`exp-249`+), Linux performance-index cells (`fdu-iwmq`), fresh Linux floor scoreboard
-(`fdu-z2h6`) and peer comparisons (`scc`/`tokei`/`pdu`/`diskus`), Linux-only candidates
-(`H197`/`fdu-tzv3`, `H177`, `H170`, `fdu-78q6`, `fdu-dmcv`, `fdu-pdne` PGO), and a final
-refresh of `README.md#speed` and `docs/performance-measurements.md`.
+Follow [the Tier 2 Linux cloud handoff guide](performance-tier-2-linux-handoff.md) (also
+embedded in bead `fdu-ywr9` via `tbd show fdu-ywr9 --definition`; Stack `#505` merge
+handoff in `fdu-zph7` / `fdu-8cz0`) for exact baseline pins, toolchain provisioning,
+deciding subjects, and copy-pasteable commands on a dedicated Linux instance: paired
+`v0.8.0` → post-Tier-1 validation (`fdu-39qp`, `exp-249`+), fresh Linux floor scoreboard
+(`fdu-z2h6`), peer comparisons (`fdu-pxb7`, `scc`/`tokei`/`pdu`/`diskus`), Linux
+performance-index cells (`fdu-iwmq`), Linux-only candidates (`H197`/`fdu-tzv3`,
+`H177`/`fdu-6kvv`, `H170`/`fdu-lz25`, conditional `fdu-78q6`, `fdu-dmcv`, `fdu-pdne`
+PGO), and a final quote-grade refresh of `README.md#speed` and
+`docs/performance-measurements.md` (`fdu-qmnh`).
 
 ### Proven Dead Ends (Do Not Repeat)
 
