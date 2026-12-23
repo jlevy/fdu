@@ -9,14 +9,14 @@
 //! never evicts another unit's set, and a change to one unit's analyzers or options misses
 //! that unit's set alone.
 
+#[cfg(not(unix))]
 use std::borrow::Cow;
-use std::collections::HashMap;
-#[cfg(unix)]
-use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::{Component, Path, PathBuf};
+#[cfg(any(test, not(unix)))]
+use std::path::Component;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::classify::{
@@ -28,9 +28,9 @@ use crate::stored_state::{
 use crate::{Error, Fingerprint, Index, Result};
 
 use super::{
-    AnalysisApplyOutcome, AnalysisRequest, AnalysisSet, AnalyzerId, AnalyzerOutcome,
-    AnalyzerVersion, BasicMetrics, CodeMetrics, ContentDetection, ContentUnit, ContentUnits,
-    CoverageReason, FileAnalysis, LogicalWordStats, RestoreCandidate, RestoreCandidates,
+    AnalysisRequest, AnalysisSet, AnalyzerId, AnalyzerOutcome, AnalyzerVersion, BasicMetrics,
+    CodeMetrics, ContentDetection, ContentUnit, ContentUnits, CoverageReason, FileAnalysis,
+    HasRelativePath, LogicalWordStats, PathSlotMap, RestoreCandidate, RestoreCandidates,
     WordMetrics,
 };
 
@@ -231,16 +231,39 @@ fn save_units_within(
     let mut saved_any = false;
     let mut over_bound = Vec::new();
     let mut lines_over_bound = false;
-    for unit in units {
-        match encode_unit(index, &identity.unit(unit), unit, &records, limits) {
-            Ok(Ok(image)) => {
-                match crate::snapshot::write_atomically(&paths.analysis(unit), &image) {
-                    Ok(()) => saved_any = true,
-                    Err(error) => {
-                        first_failure.get_or_insert(error);
-                    }
-                }
-            }
+    let write_one = |unit: ContentUnit| {
+        let encoded = encode_unit(index, &identity.unit(unit), unit, &records, limits);
+        match encoded {
+            Ok(Ok(image)) => match crate::snapshot::write_atomically(&paths.analysis(unit), &image)
+            {
+                Ok(()) => Ok(Ok(())),
+                Err(error) => Err(error),
+            },
+            Ok(Err(bound)) => Ok(Err(bound)),
+            Err(error) => Err(error),
+        }
+    };
+    let outcomes: Vec<(ContentUnit, Result<std::result::Result<(), String>>)> = if units.len() > 1 {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = units
+                .iter()
+                .copied()
+                .map(|unit| scope.spawn(move || (unit, write_one(unit))))
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| match handle.join() {
+                    Ok(result) => result,
+                    Err(panic) => std::panic::resume_unwind(panic),
+                })
+                .collect()
+        })
+    } else {
+        units.into_iter().map(|unit| (unit, write_one(unit))).collect()
+    };
+    for (unit, outcome) in outcomes {
+        match outcome {
+            Ok(Ok(())) => saved_any = true,
             Ok(Err(bound)) => {
                 lines_over_bound |= unit == ContentUnit::Lines;
                 over_bound.push(format!("{} {bound}", unit.label()));
@@ -469,6 +492,7 @@ pub fn load_content_cache(
         ..AnalysisRequest::default()
     });
     timed(&mut timings, false, || {
+        let mut batch: Vec<(PathBuf, FileAnalysis)> = Vec::with_capacity(slots.len());
         for slot in slots {
             let Some((candidate, record)) = slot.into_record() else { continue };
             if !record.matches_profile(wanted.analysis) {
@@ -480,21 +504,19 @@ pub fn load_content_cache(
             let coverage_exclusion = analysis_outcomes(&record).any(|outcome| {
                 !matches!(outcome, CoverageReason::Analyzed | CoverageReason::Binary)
             });
-            let bytes = record.bytes;
+            let record_bytes = record.bytes;
             let Some(record) = UnitAdmission::compose(&admitted, record) else { continue };
-            match index.apply_restored_analysis(candidate, record) {
-                AnalysisApplyOutcome::Applied => {
-                    loaded.hits = loaded.hits.saturating_add(1);
-                    loaded.bytes = loaded.bytes.saturating_add(bytes);
-                    loaded.coverage_exclusions =
-                        loaded.coverage_exclusions.saturating_add(u64::from(coverage_exclusion));
-                }
-                AnalysisApplyOutcome::Stale => {
-                    loaded.stale = loaded.stale.saturating_add(1);
-                }
+            if let Some(analysis) = index.admit_restored_candidate(&candidate, record) {
+                batch.push((candidate.relative_path, analysis));
+                loaded.hits = loaded.hits.saturating_add(1);
+                loaded.bytes = loaded.bytes.saturating_add(record_bytes);
+                loaded.coverage_exclusions =
+                    loaded.coverage_exclusions.saturating_add(u64::from(coverage_exclusion));
+            } else {
+                loaded.stale = loaded.stale.saturating_add(1);
             }
         }
-        index.rebuild_content_rollups();
+        index.commit_restored_batch_and_rebuild(batch);
     });
     if let Some(timings) = timings {
         timings.publish();
@@ -615,8 +637,11 @@ fn restore_unit(
         let slot = if named.is_some() {
             named
         } else {
-            let path = timed(timings, true, || record_path(bytes))?;
-            let slot = timed(timings, false, || join.by_path.get(path.as_ref()).copied());
+            let slot = match lookup_slot(bytes, join, timings) {
+                SlotLookup::Found(idx) => Some(idx),
+                SlotLookup::Missing => None,
+                SlotLookup::InvalidPath => return None,
+            };
             if recording {
                 join.first.push(slot);
             }
@@ -651,7 +676,7 @@ struct Join {
     /// Each live file, with the outcomes the sets restored for it so far.
     slots: Vec<Slot>,
     /// The position in `slots` of the file at each relative path.
-    by_path: HashMap<PathBuf, usize>,
+    by_path: PathSlotMap,
     /// The position in `slots` of the file each record of the first set restored named,
     /// in the set's order, or `None` where a record named no live file.
     ///
@@ -696,6 +721,12 @@ struct Slot {
     lines: Option<(u64, ContentDetection, AnalyzerOutcome<BasicMetrics>)>,
     code: Option<AnalyzerOutcome<CodeMetrics>>,
     words: Option<AnalyzerOutcome<WordMetrics>>,
+}
+
+impl HasRelativePath for Slot {
+    fn relative_path(&self) -> &Path {
+        &self.candidate.relative_path
+    }
 }
 
 impl Slot {
@@ -1165,12 +1196,13 @@ fn read_unit_record<'a>(
     let part = match stream.admission.unit() {
         ContentUnit::Lines => {
             let bytes = reader.u64()?;
-            let file_type = String::from_utf8(reader.bytes(MAX_TYPE_BYTES)?).ok()?;
+            let raw_type = reader.slice(MAX_TYPE_BYTES)?;
+            let file_type = std::str::from_utf8(raw_type).ok()?;
             if file_type.is_empty() {
                 return None;
             }
             let detection = ContentDetection {
-                file_type: FileTypeId::from_cache(file_type),
+                file_type: FileTypeId::from_cache_str(file_type),
                 family: read_family(reader.u8()?)?,
                 source: read_source(reader.u8()?)?,
                 confidence: read_confidence(reader.u8()?)?,
@@ -1185,17 +1217,62 @@ fn read_unit_record<'a>(
     Some((relative_path, fingerprint, part))
 }
 
+enum SlotLookup {
+    Found(usize),
+    Missing,
+    InvalidPath,
+}
+
+/// Validate that a sidecar record's encoded path bytes stay inside the root and look up
+/// its slot in `join`.
+///
+/// On Unix, validates relative non-ascending path bytes directly (`!starts_with(b'/')` and
+/// no `..` path component, which is identical to `Path::components()` admitting only
+/// `Normal` and `CurDir`) and probes [`PathSlotMap`] by raw normalized bytes without
+/// walking `Path::components()` or cloning `PathBuf`.
+#[cfg(unix)]
+fn lookup_slot(bytes: &[u8], join: &Join, timings: &mut Option<RestoreTimings>) -> SlotLookup {
+    let valid = timed(timings, true, || unix_path_bytes_stay_inside_root(bytes));
+    if !valid {
+        return SlotLookup::InvalidPath;
+    }
+    match timed(timings, false, || join.by_path.get_unix_bytes(&join.slots, bytes)) {
+        Some(idx) => SlotLookup::Found(idx),
+        None => SlotLookup::Missing,
+    }
+}
+
+#[cfg(unix)]
+fn unix_path_bytes_stay_inside_root(bytes: &[u8]) -> bool {
+    if bytes.first() == Some(&b'/') {
+        return false;
+    }
+    // Check whether any slash-delimited segment equals `..`. Only paths containing `..`
+    // can have a `Component::ParentDir`; checking the raw slice avoids constructing a
+    // `Components` iterator on every record.
+    for segment in bytes.split(|&b| b == b'/') {
+        if segment == b".." {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(not(unix))]
+fn lookup_slot(bytes: &[u8], join: &Join, timings: &mut Option<RestoreTimings>) -> SlotLookup {
+    let Some(path) = timed(timings, true, || record_path(bytes)) else {
+        return SlotLookup::InvalidPath;
+    };
+    match timed(timings, false, || join.by_path.get_path(&join.slots, path.as_ref())) {
+        Some(idx) => SlotLookup::Found(idx),
+        None => SlotLookup::Missing,
+    }
+}
+
 /// The relative path a record's encoded path bytes name, or `None` when they do not
 /// decode on this platform or name a path outside the root
 /// ([`record_path_stays_inside_root`]). Borrowed where the encoding is the platform's
 /// own bytes, as on Unix.
-#[cfg(unix)]
-fn record_path(bytes: &[u8]) -> Option<Cow<'_, Path>> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = Path::new(OsStr::from_bytes(bytes));
-    record_path_stays_inside_root(path).then_some(Cow::Borrowed(path))
-}
-
 #[cfg(not(unix))]
 fn record_path(bytes: &[u8]) -> Option<Cow<'_, Path>> {
     let path = PathBuf::from(decode_os_string(bytes)?);
@@ -1235,6 +1312,7 @@ fn encodes(bytes: &[u8], path: &Path) -> bool {
 ///
 /// Private and stated here rather than borrowed from the index, whose own path
 /// validation is free to change shape: this guard's contract is the untrusted image.
+#[cfg(any(test, not(unix)))]
 fn record_path_stays_inside_root(path: &Path) -> bool {
     path.components().all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
 }
@@ -1991,7 +2069,7 @@ mod tests {
         type Edit = fn(&mut FileAnalysis);
         let edits: [(&str, Edit); 2] = [
             ("detection", |record| {
-                record.detection.file_type = FileTypeId::from_cache("python".into());
+                record.detection.file_type = FileTypeId::from_cache_str("python");
             }),
             ("bytes", |record| record.bytes += 1),
         ];
@@ -3302,6 +3380,48 @@ mod tests {
                         if bytes == u64::try_from(payload.len()).expect("len fits u64")
                 ));
             }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_byte_root_containment_matches_path_components_reference() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let samples: &[&[u8]] = &[
+            b"",
+            b".",
+            b"..",
+            b"/",
+            b"/a",
+            b"/a/b",
+            b"a",
+            b"a/",
+            b"a/b",
+            b"a//b",
+            b"a/./b",
+            b"./a/b",
+            b"a/.",
+            b"../a",
+            b"a/..",
+            b"a/../b",
+            b"a/..b",
+            b"a/b..",
+            b"a/.../b",
+            b"..hidden/file.rs",
+            b"src/nested/file..rs",
+            b"a/\xff/b",
+            b"a/\xff/../b",
+        ];
+        for &raw in samples {
+            let path = Path::new(OsStr::from_bytes(raw));
+            assert_eq!(
+                unix_path_bytes_stay_inside_root(raw),
+                record_path_stays_inside_root(path),
+                "mismatch for {:?}",
+                String::from_utf8_lossy(raw)
+            );
         }
     }
 }

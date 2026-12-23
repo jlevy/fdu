@@ -92,7 +92,7 @@ impl ContentFamily {
 
 /// Stable identifier for a known or preserved unknown file type.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct FileTypeId(String);
+pub struct FileTypeId(Cow<'static, str>);
 
 impl FileTypeId {
     /// Borrow the stable machine label.
@@ -100,8 +100,12 @@ impl FileTypeId {
         &self.0
     }
 
-    pub(crate) fn from_cache(value: String) -> Self {
-        Self(value)
+    pub(crate) fn from_cache_str(value: &str) -> Self {
+        if let Some(&interned) = STATIC_TYPE_IDS.get(value) {
+            Self(Cow::Borrowed(interned))
+        } else {
+            Self(Cow::Owned(value.to_owned()))
+        }
     }
 }
 
@@ -238,6 +242,7 @@ fn family_from_name(name: &str) -> Option<ContentFamily> {
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct TypeRule {
     id: Arc<str>,
+    static_id: Option<&'static str>,
     family: ContentFamily,
     display_family: Option<Arc<str>>,
     display_group: Option<Arc<str>>,
@@ -390,6 +395,17 @@ pub struct TypeRegistry {
     fingerprint: u64,
 }
 
+/// O(1) lookup table from compiled rule identifiers (plus `"unknown"`) to their static
+/// `'static str` slices so cache restores and classification avoid per-file heap strings.
+static STATIC_TYPE_IDS: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
+    let mut table = HashMap::with_capacity(GENERATED_RULES.len() + 1);
+    table.insert("unknown", "unknown");
+    for rule in GENERATED_RULES {
+        table.insert(rule.id, rule.id);
+    }
+    table
+});
+
 /// The registry compiled from this repository's manifest.
 ///
 /// Built once, lazily, on first classification.
@@ -466,6 +482,7 @@ impl TypeRegistry {
                 .iter()
                 .map(|kind| TypeRule {
                     id: Arc::from(kind.id.as_str()),
+                    static_id: None,
                     family: family_from_name(&kind.content_family)
                         .expect("validated content family"),
                     display_family: (!kind.family.is_empty())
@@ -501,6 +518,7 @@ impl TypeRegistry {
             .iter()
             .map(|rule| TypeRule {
                 id: Arc::from(rule.id.as_str()),
+                static_id: None,
                 family: family_from_name(&rule.family).expect("validated family"),
                 display_family: None,
                 display_group: None,
@@ -521,6 +539,7 @@ impl TypeRegistry {
             .iter()
             .map(|rule| TypeRule {
                 id: Arc::from(rule.id),
+                static_id: Some(rule.id),
                 family: rule.family,
                 display_family: None,
                 display_group: None,
@@ -852,7 +871,7 @@ pub fn classify_with(
         file_type: FileTypeId(
             extension
                 .as_deref()
-                .map_or_else(|| "unknown".to_string(), |ext| format!("unknown:{ext}")),
+                .map_or(Cow::Borrowed("unknown"), |ext| Cow::Owned(format!("unknown:{ext}"))),
         ),
         family: ContentFamily::Unknown,
         source: DetectionSource::Unknown,
@@ -918,7 +937,9 @@ fn classified(
     confidence: DetectionConfidence,
 ) -> Classification {
     Classification {
-        file_type: FileTypeId(rule.id.to_string()),
+        file_type: FileTypeId(
+            rule.static_id.map_or_else(|| Cow::Owned(rule.id.to_string()), Cow::Borrowed),
+        ),
         family: rule.family,
         source,
         confidence,

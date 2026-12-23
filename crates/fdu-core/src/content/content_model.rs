@@ -1,7 +1,8 @@
 //! Versioned content-analysis contracts shared across the engine and report layers.
 
+#[cfg(not(unix))]
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::classify::{
     Classification, ClassificationFlags, ContentFamily, DetectionConfidence, DetectionSource,
@@ -923,6 +924,179 @@ pub(crate) struct RestoreCandidate {
     pub attrs: Attrs,
 }
 
+/// Trait exposing the relative path owned by each slot in [`RestoreCandidates`], allowing
+/// [`PathSlotMap`] to hash and compare slot paths without cloning every `PathBuf`.
+pub(crate) trait HasRelativePath {
+    fn relative_path(&self) -> &Path;
+}
+
+impl HasRelativePath for RestoreCandidate {
+    fn relative_path(&self) -> &Path {
+        &self.relative_path
+    }
+}
+
+/// Index from relative path to slot index in [`RestoreCandidates::slots`].
+///
+/// On Unix, stores a compact open-addressed table of `u32` slot indexes keyed by normalized
+/// path bytes so restoring 25k–500k files avoids cloning every `PathBuf` and avoids
+/// component-walking `Path::hash` / `Path::eq`. On non-Unix targets, delegates directly to
+/// `HashMap<PathBuf, usize>` to preserve platform path semantics verbatim.
+#[cfg(unix)]
+pub(crate) struct PathSlotMap {
+    buckets: Vec<u32>,
+    hasher: std::collections::hash_map::RandomState,
+    len: usize,
+}
+
+#[cfg(unix)]
+impl PathSlotMap {
+    const EMPTY: u32 = u32::MAX;
+
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        // Keep load factor <= 0.5 with power-of-two capacity for fast bitmask probing.
+        let min_buckets = capacity.saturating_mul(2).max(16);
+        let bucket_count = min_buckets.checked_next_power_of_two().unwrap_or(1 << 20);
+        Self {
+            buckets: vec![Self::EMPTY; bucket_count],
+            hasher: std::collections::hash_map::RandomState::new(),
+            len: 0,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn len(&self) -> usize {
+        self.len
+    }
+
+    fn hash_bytes(&self, bytes: &[u8]) -> usize {
+        use std::hash::BuildHasher as _;
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            self.hasher.hash_one(bytes) as usize
+        }
+    }
+
+    fn grow<T: HasRelativePath>(&mut self, slots: &[T]) {
+        let new_cap = (self.buckets.len().saturating_mul(2)).max(16);
+        let mask = new_cap - 1;
+        let mut new_buckets = vec![Self::EMPTY; new_cap];
+        for &entry in &self.buckets {
+            if entry == Self::EMPTY {
+                continue;
+            }
+            let key = super::content_index::normalized(slots[entry as usize].relative_path());
+            let mut idx = self.hash_bytes(key.as_os_str().as_encoded_bytes()) & mask;
+            while new_buckets[idx] != Self::EMPTY {
+                idx = (idx + 1) & mask;
+            }
+            new_buckets[idx] = entry;
+        }
+        self.buckets = new_buckets;
+    }
+
+    pub(crate) fn insert<T: HasRelativePath>(&mut self, slots: &[T], slot_idx: usize) {
+        let Ok(slot_u32) = u32::try_from(slot_idx) else {
+            return;
+        };
+        if slot_u32 == Self::EMPTY {
+            return;
+        }
+        if self.len.saturating_mul(10) >= self.buckets.len().saturating_mul(6) {
+            self.grow(slots);
+        }
+        let key = super::content_index::normalized(slots[slot_idx].relative_path());
+        let key_bytes = key.as_os_str().as_encoded_bytes();
+        let mask = self.buckets.len() - 1;
+        let mut idx = self.hash_bytes(key_bytes) & mask;
+        loop {
+            let entry = self.buckets[idx];
+            if entry == Self::EMPTY {
+                self.buckets[idx] = slot_u32;
+                self.len += 1;
+                return;
+            }
+            let existing = super::content_index::normalized(slots[entry as usize].relative_path());
+            if existing.as_os_str().as_encoded_bytes() == key_bytes {
+                // Preserve HashMap::insert overwrite semantics: last visited alias wins.
+                self.buckets[idx] = slot_u32;
+                return;
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
+    pub(crate) fn get_unix_bytes<T: HasRelativePath>(
+        &self,
+        slots: &[T],
+        raw: &[u8],
+    ) -> Option<usize> {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        if self.len == 0 {
+            return None;
+        }
+        let owned;
+        let key_bytes = if super::content_index::needs_normalization(raw) {
+            owned = super::content_index::normalized(Path::new(OsStr::from_bytes(raw)));
+            owned.as_os_str().as_encoded_bytes()
+        } else {
+            raw
+        };
+        let mask = self.buckets.len() - 1;
+        let mut idx = self.hash_bytes(key_bytes) & mask;
+        loop {
+            let entry = self.buckets[idx];
+            if entry == Self::EMPTY {
+                return None;
+            }
+            let existing_path = slots[entry as usize].relative_path();
+            let existing_raw = existing_path.as_os_str().as_encoded_bytes();
+            let matches = if super::content_index::needs_normalization(existing_raw) {
+                super::content_index::normalized(existing_path).as_os_str().as_encoded_bytes()
+                    == key_bytes
+            } else {
+                existing_raw == key_bytes
+            };
+            if matches {
+                return Some(entry as usize);
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn get_path<T: HasRelativePath>(&self, slots: &[T], path: &Path) -> Option<usize> {
+        self.get_unix_bytes(slots, path.as_os_str().as_encoded_bytes())
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) struct PathSlotMap {
+    map: HashMap<PathBuf, usize>,
+}
+
+#[cfg(not(unix))]
+impl PathSlotMap {
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self { map: HashMap::with_capacity(capacity) }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub(crate) fn insert<T: HasRelativePath>(&mut self, slots: &[T], slot_idx: usize) {
+        self.map.insert(slots[slot_idx].relative_path().to_path_buf(), slot_idx);
+    }
+
+    pub(crate) fn get_path<T: HasRelativePath>(&self, _slots: &[T], path: &Path) -> Option<usize> {
+        self.map.get(path).copied()
+    }
+}
+
 /// The files an analysis may read, as restore matches sidecar records against them
 /// ([`crate::Index::restore_analysis_candidates`]).
 pub(crate) struct RestoreCandidates<T> {
@@ -931,7 +1105,7 @@ pub(crate) struct RestoreCandidates<T> {
     /// The position in `slots` of the file at each relative path. Trailing-separator
     /// aliases collapse here: the file visited last holds the path, and an earlier one
     /// stays in `slots`, reachable from no path.
-    pub by_path: HashMap<PathBuf, usize>,
+    pub by_path: PathSlotMap,
     /// Files visited, aliases included.
     pub visited: u64,
 }

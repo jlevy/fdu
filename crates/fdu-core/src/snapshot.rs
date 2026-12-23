@@ -584,12 +584,88 @@ pub(crate) fn crc32c(bytes: &[u8]) -> u32 {
     !crc32c_update(u32::MAX, bytes)
 }
 
+/// Compute CRC-32C (Castagnoli) with runtime hardware dispatch (`aarch64` CRC32,
+/// `x86_64` SSE4.2) and a portable slicing-by-8 fallback.
+#[allow(unsafe_code)]
+fn crc32c_update(state: u32, bytes: &[u8]) -> u32 {
+    #[cfg(target_arch = "aarch64")]
+    {
+        if std::arch::is_aarch64_feature_detected!("crc") {
+            // SAFETY: runtime detection verified the ARMv8 CRC32 extension is available.
+            return unsafe { crc32c_update_aarch64(state, bytes) };
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::is_x86_feature_detected!("sse4.2") {
+            // SAFETY: runtime detection verified SSE4.2 CRC32 instructions are available.
+            return unsafe { crc32c_update_x86_64(state, bytes) };
+        }
+    }
+    crc32c_update_sw(state, bytes)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+#[target_feature(enable = "crc")]
+unsafe fn crc32c_update_aarch64(mut state: u32, bytes: &[u8]) -> u32 {
+    use core::arch::aarch64::{__crc32cb, __crc32cd, __crc32ch, __crc32cw};
+
+    let (chunks, mut rest) = bytes.as_chunks::<8>();
+    for &chunk in chunks {
+        state = __crc32cd(state, u64::from_le_bytes(chunk));
+    }
+    if let Some((head, tail)) = rest.split_first_chunk::<4>() {
+        state = __crc32cw(state, u32::from_le_bytes(*head));
+        rest = tail;
+    }
+    if let Some((head, tail)) = rest.split_first_chunk::<2>() {
+        state = __crc32ch(state, u16::from_le_bytes(*head));
+        rest = tail;
+    }
+    for &byte in rest {
+        state = __crc32cb(state, byte);
+    }
+    state
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+#[target_feature(enable = "sse4.2")]
+unsafe fn crc32c_update_x86_64(mut state: u32, bytes: &[u8]) -> u32 {
+    use core::arch::x86_64::{_mm_crc32_u8, _mm_crc32_u16, _mm_crc32_u32, _mm_crc32_u64};
+
+    let (chunks, mut rest) = bytes.as_chunks::<8>();
+    if !chunks.is_empty() {
+        let mut wide = u64::from(state);
+        for &chunk in chunks {
+            wide = _mm_crc32_u64(wide, u64::from_le_bytes(chunk));
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            state = wide as u32;
+        }
+    }
+    if let Some((head, tail)) = rest.split_first_chunk::<4>() {
+        state = _mm_crc32_u32(state, u32::from_le_bytes(*head));
+        rest = tail;
+    }
+    if let Some((head, tail)) = rest.split_first_chunk::<2>() {
+        state = _mm_crc32_u16(state, u16::from_le_bytes(*head));
+        rest = tail;
+    }
+    for &byte in rest {
+        state = _mm_crc32_u8(state, byte);
+    }
+    state
+}
+
 /// Slicing-by-8: fold eight input bytes per step through eight derived tables
 /// instead of one byte through one. Table 0 is the classic byte table, so the
 /// remainder loop and the 8-byte path share one source of truth; the digest is
 /// bit-identical to the byte-at-a-time form, which a test asserts over uneven
 /// lengths alongside the standard check value.
-fn crc32c_update(mut state: u32, bytes: &[u8]) -> u32 {
+fn crc32c_update_sw(mut state: u32, bytes: &[u8]) -> u32 {
     let (blocks, remainder) = bytes.as_chunks::<8>();
     for &[b0, b1, b2, b3, b4, b5, b6, b7] in blocks {
         let low = (state ^ u32::from_le_bytes([b0, b1, b2, b3])).to_le_bytes();
@@ -864,6 +940,9 @@ fn parse_stream(
     }
 
     let mut index = Index::new_with_scope_and_types(&root_path, scope, types);
+    // Reserve the validated entry arena up front so loading avoids geometric regrowth.
+    let expected_entries = usize::try_from(count).unwrap_or(0);
+    index.reserve_entries(expected_entries);
     // The facts below were verified by the pass that wrote them, not by this load.
     index.set_writing_pass_started_at_ns(writing_pass_started_at_ns);
     // Everything this loader inserts describes the tree as the snapshot found it, not
@@ -874,7 +953,7 @@ fn parse_stream(
     // The record count is validated against the bytes actually present above, so it is
     // safe to size from: reserving here removes the geometric regrowth of a 450k-element
     // vector without letting a corrupt count drive the allocation.
-    let mut ids: Vec<EntryId> = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
+    let mut ids: Vec<EntryId> = Vec::with_capacity(expected_entries);
     // Roll-ups are u64 totals and every record is merged into them as it lands, so an
     // image whose file sizes sum past u64 is corrupt however sound its checksum: it is
     // refused before the record that would carry a total out of range is inserted, and
@@ -2121,6 +2200,33 @@ mod tests {
             }
             assert_eq!(crc32c(&data), reference(&data), "length {length}");
         }
+    }
+
+    #[test]
+    fn crc32c_dispatched_matches_software_slicing_across_lengths_offsets_and_chunks() {
+        let mut buf = vec![0u8; 640];
+        let mut seed = 0x1234_5678u32;
+        for byte in &mut buf {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *byte = seed.to_le_bytes()[3];
+        }
+        // Every length 0..=128 at every sub-8-byte alignment offset exercises 8/4/2/1 tails.
+        for offset in 0..8 {
+            for len in 0..=128 {
+                let slice = &buf[offset..offset + len];
+                let expected = !crc32c_update_sw(u32::MAX, slice);
+                assert_eq!(crc32c(slice), expected, "offset={offset} len={len}");
+            }
+        }
+        // Incremental chunked updates must match single-shot and software reference.
+        let mut dispatched = u32::MAX;
+        let mut software = u32::MAX;
+        for chunk in buf.chunks(13) {
+            dispatched = crc32c_update(dispatched, chunk);
+            software = crc32c_update_sw(software, chunk);
+        }
+        assert_eq!(!dispatched, !software);
+        assert_eq!(!dispatched, crc32c(&buf));
     }
 
     #[test]

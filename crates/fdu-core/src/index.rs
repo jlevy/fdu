@@ -5350,19 +5350,20 @@ impl Index {
     /// set restores for it. Classification is omitted: cache-only restore commits the
     /// sidecar's stored classification, and the apply-path self-check cannot change that
     /// answer.
-    pub(crate) fn restore_analysis_candidates<T>(
+    pub(crate) fn restore_analysis_candidates<T: crate::content::HasRelativePath>(
         &self,
         profile: AnalysisSet,
         mut slot: impl FnMut(RestoreCandidate) -> T,
     ) -> RestoreCandidates<T> {
         let root_files = usize::try_from(self.entry(EntryId::ROOT).rollup().files).unwrap_or(0);
         let mut slots = Vec::with_capacity(root_files);
-        let mut by_path = HashMap::with_capacity(root_files);
+        let mut by_path = crate::content::PathSlotMap::with_capacity(root_files);
         let mut visited = 0_u64;
         self.for_each_analysis_file(profile, |id, revision, attrs, relative_path| {
             visited = visited.saturating_add(1);
-            by_path.insert(relative_path.clone(), slots.len());
+            let slot_idx = slots.len();
             slots.push(slot(RestoreCandidate { entry_id: id, revision, relative_path, attrs }));
+            by_path.insert(&slots, slot_idx);
         });
         RestoreCandidates { slots, by_path, visited }
     }
@@ -5557,38 +5558,39 @@ impl Index {
         self.apply_analysis_record(observation)
     }
 
-    /// Restore-path apply: insert the record and leave roll-ups for one rebuild.
-    ///
-    /// The caller must [`Self::rebuild_content_rollups`] before any query reads a
-    /// directory total; sidecar load does that after the apply loop.
-    pub(crate) fn apply_restored_analysis(
-        &mut self,
-        candidate: RestoreCandidate,
-        analysis: crate::stored_state::AdmittedRecord<'_>,
-    ) -> AnalysisApplyOutcome {
-        let Some(entry) = self.try_entry(candidate.entry_id) else {
-            return AnalysisApplyOutcome::Stale;
-        };
+    /// Check whether a restore candidate still refers to the same live file entry and
+    /// unwrap an admitted record against the prepared content tier's identity.
+    pub(crate) fn admit_restored_candidate(
+        &self,
+        candidate: &RestoreCandidate,
+        record: crate::stored_state::AdmittedRecord<'_>,
+    ) -> Option<crate::content::FileAnalysis> {
+        let entry = self.try_entry(candidate.entry_id)?;
         if entry.kind != EntryKind::File
             || entry.revision != candidate.revision
             || entry.attrs.fingerprint() != candidate.attrs.fingerprint()
         {
-            return AnalysisApplyOutcome::Stale;
+            return None;
         }
-        let Some(content) = self.content.as_mut() else {
-            return AnalysisApplyOutcome::Stale;
-        };
-        if content.commit_without_rollup(candidate.relative_path, analysis) {
-            AnalysisApplyOutcome::Applied
-        } else {
-            AnalysisApplyOutcome::Stale
+        let identity = self.content.as_ref()?.identity()?;
+        record.for_tier(identity)
+    }
+
+    /// Bulk-commit already-validated restored records into the prepared content tier and
+    /// rebuild directory rollups in one linear pass.
+    pub(crate) fn commit_restored_batch_and_rebuild(
+        &mut self,
+        records: Vec<(PathBuf, crate::content::FileAnalysis)>,
+    ) {
+        if let Some(content) = self.content.as_mut() {
+            content.commit_restored_batch(records);
+            content.rebuild_rollups();
         }
     }
 
-    pub(crate) fn rebuild_content_rollups(&mut self) {
-        if let Some(content) = self.content.as_mut() {
-            content.rebuild_rollups();
-        }
+    pub(crate) fn reserve_entries(&mut self, count: usize) {
+        let additional = count.saturating_sub(self.arena.len());
+        self.arena.reserve(additional);
     }
 
     /// Stage the outcomes some unit sets restored for `candidate`'s file, for the next
@@ -11258,7 +11260,10 @@ mod tests {
                 index.path_of(candidate.entry_id).as_deref(),
                 Some(candidate.relative_path.as_path())
             );
-            let position = restore.by_path[&candidate.relative_path];
+            let position = restore
+                .by_path
+                .get_path(&restore.slots, &candidate.relative_path)
+                .expect("candidate path present");
             let restored = &restore.slots[position];
             assert_eq!(restored.relative_path, candidate.relative_path);
             assert_eq!(restored.entry_id, candidate.entry_id);
