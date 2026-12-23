@@ -36,6 +36,14 @@ const MAX_RETAINED_SOURCE_BUFFER_BYTES: usize = 256 * 1024;
 /// Upper bound on buffered metadata entries within one parallel extraction window.
 const MAX_WINDOW_METADATA_ITEMS: usize = 1024;
 
+/// Stack of one extraction worker.
+///
+/// The JS/TS, Python, and Lean parsers recurse on the worker's own stack, and the lexical
+/// preflight admits nesting sized for the 8 MiB main thread they ran on before extraction
+/// was parallel. Rust's 2 MiB default overflows on nesting the preflight admits, and a
+/// stack overflow aborts the process: no panic guard can report it.
+const EXTRACTION_WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
 /// Configuration for [`PreparedCapture::write_graph`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -613,11 +621,11 @@ fn write_structure_capture(
 
         let limits = &options.limits;
         let visit_result: io::Result<()> = std::thread::scope(|scope| {
-            for _ in 0..workers {
+            for worker in 0..workers {
                 let work_rx = &work_rx;
                 let tx = result_tx.clone();
                 let abort = &abort;
-                scope.spawn(move || {
+                let extract = move || {
                     let _counter_guard = crate::counters::thread_flush_guard();
                     let mut source_buf = Vec::new();
                     #[cfg(feature = "structure")]
@@ -653,7 +661,17 @@ fn write_structure_capture(
                             break;
                         }
                     }
-                });
+                };
+                let spawned = std::thread::Builder::new()
+                    .name("fdu-graph-extract".to_owned())
+                    .stack_size(EXTRACTION_WORKER_STACK_BYTES)
+                    .spawn_scoped(scope, extract);
+                match spawned {
+                    Ok(_) => {}
+                    // Fewer workers extract the same graph; none extract nothing.
+                    Err(error) if worker == 0 => return Err(error),
+                    Err(_) => break,
+                }
             }
             drop(result_tx);
 
@@ -1089,6 +1107,83 @@ mod tests {
             );
             FileOutcome::Admitted(FileStructure::new(language, vec![entity], vec![rel]))
         }
+    }
+
+    /// Uses about 4 MiB of its caller's stack, as an admitted deeply nested source does.
+    struct DeepExtractor;
+
+    impl StructureExtractor for DeepExtractor {
+        fn id(&self) -> &'static str {
+            "deep-recursion"
+        }
+
+        fn version(&self) -> u16 {
+            1
+        }
+
+        fn languages(&self) -> &'static [StructureLanguage] {
+            &[StructureLanguage::Python]
+        }
+
+        fn extract(
+            &self,
+            language: StructureLanguage,
+            _source: &[u8],
+            _limits: &ExtractionLimits,
+        ) -> FileOutcome {
+            // Measured by address, so a debug build's larger frames use no more stack.
+            #[inline(never)]
+            fn descend(top: usize) -> usize {
+                let frame = std::hint::black_box([0_u8; 1024]);
+                let used = top.abs_diff(std::ptr::from_ref(&frame).addr());
+                if used >= 4 * 1024 * 1024 { used } else { descend(top) + usize::from(frame[0]) }
+            }
+            let top = 0_u8;
+            let used = descend(std::ptr::from_ref(&top).addr());
+            assert!(std::hint::black_box(used) >= 4 * 1024 * 1024);
+            FileOutcome::Admitted(FileStructure::new(language, Vec::new(), Vec::new()))
+        }
+    }
+
+    /// An extraction worker has the stack the preflight's nesting limits were sized for.
+    /// Without it this overflows a 2 MiB default stack, which aborts the test process.
+    #[test]
+    fn extraction_workers_have_stack_for_admitted_nesting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for name in ["a.py", "b.py", "c.py"] {
+            fs::write(dir.path().join(name), "x = 1\n").expect("write py");
+        }
+        let root = dir.path().to_path_buf();
+        // With one CPU, extraction runs on the caller's thread, so give that one room too.
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                let spec = crate::query::RequestSpec::new(&root);
+                let request = crate::query::Request::build(
+                    &spec,
+                    SystemTime::now(),
+                    &crate::query::AxisNames::FLAGS,
+                )
+                .expect("build request");
+                let delivery = crate::query::Delivery::new(CachePolicy::Off, None);
+                let roots = crate::query::RootsRequest::resolve(&[root], request, &delivery)
+                    .expect("resolve roots");
+                let capture = prepare_capture(&roots, &delivery).expect("capture");
+                let mut registry = StructureRegistry::new();
+                registry.register(Box::new(DeepExtractor));
+                let report = capture
+                    .write_graph_with_registry(
+                        &GraphExportOptions::structure(),
+                        &registry,
+                        GraphEncoding::Document,
+                        &mut Vec::new(),
+                    )
+                    .expect("write graph");
+                assert_eq!(report.coverage.admitted_files, 3);
+            })
+            .expect("spawn")
+            .join()
+            .expect("extraction completes");
     }
 
     #[test]
