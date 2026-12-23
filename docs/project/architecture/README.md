@@ -19,6 +19,7 @@ under the corresponding `docs/project` directories.
 | [Engine architecture](fdu-engine-architecture.md) | How `fdu-core` owns facts, commits, detached and opened lifecycles, persistence, observation, reads, paging, testing, and shutdown | Changing scanning, indexing, reconciliation, snapshots, live inventory, refresh, journals, continuations, or engine-side tests |
 | [Surface architecture](fdu-surface-architecture.md) | How the Rust engine, command line, Python package, parity harness, and application adapters fit together | Adding public capability, changing packaging, exposing a binding, or integrating an interactive client |
 | [Output design](fdu-output-design.md) | Human report layout, styling, omissions, diagnostics, and stream routing | Changing visible output or its interpretation |
+| [VizDoc architecture](vizdoc-architecture.md) | Standalone five-scale Retina document rendering (`vizdoc-ir/1`, physical-pixel `LodPolicy`, `SurfaceBudget`, `L0`–`L4` renderers, and `metabrowser` plugin contract) | Changing `vizdoc.js`, multi-scale document thumbnails or ribbons, cross-engine rendering ceilings, or standalone/plugin integration |
 
 Read the principles first.
 Then read the engine or surface document for the boundary being changed.

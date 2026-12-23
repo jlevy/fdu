@@ -391,12 +391,12 @@ for user visual review.
 Translate Phase 1’s validated visual choices and measured Chromium and WebKit telemetry
 into a formal architecture specification.
 
-- [ ] **2.1 Cross-Engine Measurements (Chromium and macOS WebKit):** Record comparative
+- [x] **2.1 Cross-Engine Measurements (Chromium and macOS WebKit):** Record comparative
   measurements on real hardware across Chromium and macOS WebKit (Safari / WKWebView)
   for `DisplayList` parse time, `CardAtlas` pan/zoom frame times, `TileRibbon` cold and
   cached tile rasterization, peak GPU VRAM, and `DomReader` first-paint and scroll costs
   on 5k–10k+ line files.
-- [ ] **2.2 Author `docs/project/architecture/vizdoc-architecture.md`:** Use
+- [x] **2.2 Author `docs/project/architecture/vizdoc-architecture.md`:** Use
   `tbd shortcut new-architecture-doc` to pin the `vizdoc-ir/1` schema, refined
   physical-pixel `LodPolicy` defaults, VRAM and DOM ceilings with their measurements,
   WebKit fallback rules, and clean standalone / `metabrowser`-plugin integration
@@ -407,15 +407,15 @@ into a formal architecture specification.
 Implement all visual, UX, and performance improvements identified by Phase 1 review and
 locked in Phase 2, then harden for standalone or plugin adoption.
 
-- [ ] **3.1 Visual and Ergonomic Refinements from Phase 1 Review:** Apply every
+- [x] **3.1 Visual and Ergonomic Refinements from Phase 1 Review:** Apply every
   threshold, typography, layout, interaction, and theme adjustment agreed during visual
   review and documented in Phase 2.
-- [ ] **3.2 Performance Hardening and Optional Off-Main-Thread Rasterization:** Evaluate
+- [x] **3.2 Performance Hardening and Optional Off-Main-Thread Rasterization:** Evaluate
   Phase 1 and 2 telemetry; if `DisplayList` parsing or cold `RetinaTile` rasterization
   exceeds `8 ms` on target hardware, add a bounded Web Worker / `OffscreenCanvas`
   pipeline with graceful main-thread fallback for WebKit font parity.
   Verify zero memory leaks across 100+ file open/close and zoom cycles.
-- [ ] **3.3 Comprehensive Contract Test Suite and Extraction / Plugin Boundary:** Lock
+- [x] **3.3 Comprehensive Contract Test Suite and Extraction / Plugin Boundary:** Lock
   deterministic structural tests (`DisplayList` coverage, `LodPolicy` monotonicity,
   `SurfaceBudget` enforcement, `LineWindow` sync accuracy, zero blank bands, WebKit
   bounded `TextChunk`s) and verify `vizdoc.js` and its CSS custom-property contract can
@@ -502,6 +502,7 @@ VizDoc lives under `explorations/`, ready to wire directly into CI upon promotio
 
 ## References
 
+- [VizDoc Architecture Specification](../../architecture/vizdoc-architecture.md)
 - [Visual Design Principles](../../../explorations/code-viz-atlas/design-principles.md)
 - [Deep Code and Lean Visualization Atlas README](../../../explorations/code-viz-atlas/README.md)
 - [fdu Design Principles](../../architecture/fdu-design-principles.md)

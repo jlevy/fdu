@@ -619,3 +619,192 @@ test("Tooltip builders escape HTML metacharacters in repository filenames and la
     else globalThis.AtlasViews = savedGlobal.AtlasViews;
   }
 });
+
+test("Lean 4 DisplayList parses module-system imports, modifiers, docstrings, attributes, and ignores commented sorry", () => {
+  const leanSrc = [
+    "module",
+    "public meta import Mathlib.Algebra.Ring.Basic",
+    "import all Mathlib.Init",
+    "/-! # Algebra Module Docstring -/",
+    "namespace Mathlib.Demo",
+    "@[simp]",
+    "private noncomputable def evalNorm (x : Nat) : Nat := x",
+    "protected class HasTower (α : Type*) where",
+    "  level : Nat",
+    "scoped instance : HasTower Nat := ⟨0⟩",
+    "-- note: avoid sorry in finished proofs",
+    "theorem primed_thm' (n : Nat) : n = n := by",
+    "  sorry",
+    "end Mathlib.Demo",
+  ].join("\n");
+
+  const dl = VizDoc.buildDisplayList(
+    { id: "Mathlib/Demo.lean", name: "Demo.lean", path: "Mathlib/Demo.lean", kind: "code", ft: "lean4" },
+    leanSrc
+  );
+  assert.equal(dl.schema, "vizdoc-ir/1");
+  assert.equal(dl.totalLines, 14);
+  const allLines = dl.blocks.flatMap((b) => b.lines || []);
+  assert.equal(allLines.length, 14);
+
+  // Line 1: module -> KEYWORD
+  assert.equal(allLines[0][1], VizDoc.TINT.KEYWORD);
+  // Line 2: public meta import -> KEYWORD
+  assert.equal(allLines[1][1], VizDoc.TINT.KEYWORD);
+  // Line 4: /-! docstring -> COMMENT
+  assert.equal(allLines[3][1], VizDoc.TINT.COMMENT);
+  // Line 6: @[simp] -> KEYWORD
+  assert.equal(allLines[5][1], VizDoc.TINT.KEYWORD);
+  // Line 7: private noncomputable def -> FN landmark
+  assert.equal(allLines[6][1], VizDoc.TINT.FN);
+  assert.equal(allLines[6][2], true);
+  // Line 8: protected class -> TYPE landmark
+  assert.equal(allLines[7][1], VizDoc.TINT.TYPE);
+  assert.equal(allLines[7][2], true);
+  // Line 10: scoped instance -> FN landmark
+  assert.equal(allLines[9][1], VizDoc.TINT.FN);
+  assert.equal(allLines[9][2], true);
+  // Line 11: comment mentioning sorry must NOT be ALERT
+  assert.equal(allLines[10][1], VizDoc.TINT.COMMENT);
+  assert.equal(allLines[10][2], false);
+  // Line 13: real sorry -> ALERT landmark
+  assert.equal(allLines[12][1], VizDoc.TINT.ALERT);
+  assert.equal(allLines[12][2], true);
+  assert.equal(dl.meta.stats.alerts, 1);
+});
+
+test("splitTextChunks keeps multi-codepoint grapheme clusters intact across chunk boundaries", () => {
+  const family = "👨‍👩‍👧‍👦"; // 11 UTF-16 code units (ZWJ cluster)
+  const accented = "e\u0301";   // 2 UTF-16 code units (base + combining acute)
+  // Place ZWJ emoji right across the 1024-code-unit boundary on a newline-free line
+  const text1 = "a".repeat(1020) + family + "b".repeat(50);
+  const chunks1 = VizDoc.splitTextChunks(text1, 1024);
+  assert.equal(chunks1.join(""), text1);
+  assert.equal(chunks1.length, 2);
+  assert.ok(!chunks1[0].endsWith("\u200d"), "must not split inside ZWJ cluster");
+  assert.ok(chunks1[1].startsWith(family), "entire ZWJ emoji cluster must stay intact in second chunk");
+
+  // Place combining diacritic right across boundary (e at 1023, \u0301 at 1024)
+  const text2 = "x".repeat(1023) + accented + "y".repeat(40);
+  const chunks2 = VizDoc.splitTextChunks(text2, 1024);
+  assert.equal(chunks2.join(""), text2);
+  assert.equal(chunks2.length, 2);
+  assert.ok(chunks2[1].startsWith(accented), "base + combining mark must stay together");
+});
+
+test("VizDocRegistry invalidates DisplayList on same-length content mutation and honors explicit contentStamp", () => {
+  const reg = VizDoc.createRegistry();
+  const dl1 = reg.getDisplayList({ id: "doc.md", name: "doc.md", kind: "doc", ft: "markdown" }, "# Alpha\n\nBody text one.\n");
+  const dl2 = reg.getDisplayList({ id: "doc.md", name: "doc.md", kind: "doc", ft: "markdown" }, "# Omega\n\nBody text two.\n");
+  assert.notEqual(dl1, dl2, "same-length mutated text must compile a fresh DisplayList");
+  assert.equal(dl1.blocks[0].text, "Alpha");
+  assert.equal(dl2.blocks[0].text, "Omega");
+
+  // Explicit contentStamp hit and invalidation
+  const dl3 = reg.getDisplayList({ id: "stamped.md", kind: "doc", ft: "markdown", contentStamp: "v1" }, "# Stamp One\n");
+  const dl3Hit = reg.getDisplayList({ id: "stamped.md", kind: "doc", ft: "markdown", contentStamp: "v1" }, "# Stamp One\n");
+  const dl4 = reg.getDisplayList({ id: "stamped.md", kind: "doc", ft: "markdown", contentStamp: "v2" }, "# Stamp Two\n");
+  assert.equal(dl3, dl3Hit);
+  assert.notEqual(dl3, dl4);
+});
+
+test("LodPolicy.toJSON() round-trips cleanly through createLodPolicy with identical hash", () => {
+  const original = VizDoc.createLodPolicy("retina", 2.5);
+  original.setRule("heading", { sketchPhysPx: 1.9, textPhysPx: 4.7 });
+  original.setRule("table", { sketchPhysPx: 2.2, textPhysPx: 5.1 });
+  const snap = original.toJSON();
+  const restored = VizDoc.createLodPolicy(snap);
+  assert.equal(restored.hash(), original.hash());
+  assert.equal(restored.dpr, 2.5);
+  assert.equal(restored.rules.heading.textPhysPx, 4.7);
+  assert.equal(restored.rules.table.textPhysPx, 5.1);
+});
+
+test("CardAtlas, SurfaceBudget, and VizDocRegistry expose idempotent cancelPending() and dispose()", () => {
+  const reg = VizDoc.createRegistry({
+    atlasOpts: { pageSize: 256, frameBudgetMs: 0, surfaceFactory: createMockSurface },
+  });
+  const atlas = reg.getAtlas();
+  const dst = createMockSurface(256, 256);
+  const ctx = dst.getContext("2d");
+
+  atlas.beginFrame(1.0, "plate02");
+  for (let i = 0; i < 10; i++) {
+    atlas.drawCard(ctx, 0, 0, 60, 80, `k:${i}`, 1.0, `k:${i}|m1`, 2, (c) => c.fillRect(0, 0, 60, 80));
+  }
+  assert.ok(atlas.stats().pending > 0);
+  atlas.cancelPending();
+  assert.equal(atlas.stats().pending, 0, "cancelPending clears pending queue");
+  assert.ok(atlas.stats().pages > 0, "cancelPending preserves already-rastered atlas pages");
+
+  // Double dispose must be completely idempotent and leave zero bytes allocated
+  reg.dispose();
+  reg.dispose();
+  const tel = reg.getTelemetry();
+  assert.equal(tel.displayListCount, 0);
+  assert.equal(tel.atlas.pages, 0);
+  assert.equal(tel.atlas.slots, 0);
+  assert.equal(tel.budget.totalBytes, 0);
+});
+
+test("ESM facade vizdoc.mjs exports identical standalone API surface", async () => {
+  const esm = await import(new URL("./vizdoc.mjs", import.meta.url).href);
+  assert.equal(esm.SCHEMA_VERSION, "vizdoc-ir/1");
+  assert.equal(esm.default, VizDoc);
+  for (const fn of [
+    "buildDisplayList",
+    "createLodPolicy",
+    "createSurfaceBudget",
+    "createRegistry",
+    "createCardAtlas",
+    "renderFitStrip",
+    "renderRetinaTile",
+    "mountTileRibbon",
+    "splitTextChunks",
+    "groupMarkdownSections",
+  ]) {
+    assert.equal(typeof esm[fn], "function", `ESM facade missing ${fn}`);
+  }
+});
+
+test("100-cycle soak test across Registry, CardAtlas, FitStrip, and TileCache leaves zero leaked VRAM", () => {
+  const reg = VizDoc.createRegistry({
+    budgetLimits: { atlasBytes: 4 * 1024 * 1024, tileBytes: 4 * 1024 * 1024, fitBytes: 2 * 1024 * 1024 },
+    atlasOpts: { pageSize: 256, frameBudgetMs: 100, surfaceFactory: createMockSurface },
+  });
+  const tileCache = VizDoc.createTileCache(reg, { maxTiles: 8, surfaceFactory: createMockSurface });
+  const lod = VizDoc.createLodPolicy("retina", 2);
+  const dst = createMockSurface(200, 300);
+  const dstCtx = dst.getContext("2d");
+
+  let peakTotalBytes = 0;
+  for (let cycle = 0; cycle < 100; cycle++) {
+    const md = `# Cycle ${cycle}\n\n## Section A\n\n` + "Body line of prose.\n".repeat(120);
+    const dl = reg.getDisplayList({ id: `soak-${cycle}.md`, name: `soak-${cycle}.md`, kind: "doc", ft: "markdown" }, md);
+    reg.getAtlas().beginFrame(1.0, "soak");
+    reg.getAtlas().drawCard(dstCtx, 0, 0, 64, 96, `soak-${cycle}`, 1.0, `soak-${cycle}|m1`, 2, (c) => c.fillRect(0, 0, 64, 96));
+    VizDoc.renderFitStrip(dst, dl, { isDark: cycle % 2 === 1 }, lod, {
+      width: 148,
+      height: 240,
+      dpr: 2,
+      registry: reg,
+      surfaceFactory: createMockSurface,
+    });
+    const zb = VizDoc.quantizeZoomBucket(0.25 + (cycle % 5) * 0.1);
+    tileCache.getTile(dl, 0, 260, zb, { isDark: false }, lod, { dpr: 2 });
+
+    const st = reg.budget.stats();
+    peakTotalBytes = Math.max(peakTotalBytes, st.totalBytes);
+    assert.ok(st.atlasBytes <= st.caps.atlas, `atlas cap exceeded on cycle ${cycle}`);
+    assert.ok(st.tileBytes <= st.caps.tile, `tile cap exceeded on cycle ${cycle}`);
+    assert.ok(st.fitBytes <= st.caps.fit, `fit cap exceeded on cycle ${cycle}`);
+    assert.ok(tileCache.activeCount() <= 8, `tile ceiling exceeded on cycle ${cycle}`);
+  }
+
+  assert.ok(peakTotalBytes > 0);
+  tileCache.clear();
+  reg.dispose();
+  assert.equal(tileCache.activeCount(), 0);
+  assert.equal(reg.budget.stats().totalBytes, 0, "all GPU VRAM bytes must be zero after dispose()");
+  assert.equal(reg.getTelemetry().displayListCount, 0);
+});

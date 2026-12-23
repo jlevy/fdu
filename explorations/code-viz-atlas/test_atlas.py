@@ -39,12 +39,19 @@ class TestCodeVizAtlas(unittest.TestCase):
         personal_re = re.compile(rf"{slash}(?:Users|home|Volumes){slash}")
         paths = [
             p
-            for p in sorted(HERE.iterdir())
-            if p.is_file() and p.suffix in {".py", ".js", ".mjs", ".css", ".md"}
+            for p in sorted(HERE.rglob("*"))
+            if p.is_file()
+            and "dist" not in p.parts
+            and "fixtures" not in p.parts
+            and p.suffix in {".py", ".js", ".mjs", ".ts", ".css", ".md", ".toml"}
         ]
-        spec = REPO_ROOT / "docs/project/specs/active/plan-2026-12-23-vizdoc-multiscale-document-rendering.md"
-        if spec.is_file():
-            paths.append(spec)
+        for doc_rel in (
+            "docs/project/specs/active/plan-2026-12-23-vizdoc-multiscale-document-rendering.md",
+            "docs/project/architecture/vizdoc-architecture.md",
+        ):
+            doc_p = REPO_ROOT / doc_rel
+            if doc_p.is_file():
+                paths.append(doc_p)
         for path in paths:
             text = path.read_text(encoding="utf-8")
             self.assertIsNone(
@@ -66,7 +73,7 @@ class TestCodeVizAtlas(unittest.TestCase):
         m = re.search(r"pass\s+(\d+)", res.stdout)
         self.assertIsNotNone(m, f"Expected pass count in node --test output:\n{res.stdout}")
         assert m is not None
-        self.assertGreaterEqual(int(m.group(1)), 15)
+        self.assertGreaterEqual(int(m.group(1)), 22)
 
     def test_build_atlas_external_repo_with_placeholder_and_xss_filename(self) -> None:
         with tempfile.TemporaryDirectory(prefix="fdu-code-viz-ext-") as tmp:

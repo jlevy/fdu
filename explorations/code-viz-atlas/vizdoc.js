@@ -160,7 +160,11 @@
     }
 
     const base = LOD_PRESETS[presetKey];
-    const dpr = resolveDevicePixelRatio(explicitDpr);
+    const optDpr =
+      presetOrOpt && typeof presetOrOpt === "object" && typeof presetOrOpt.dpr === "number"
+        ? presetOrOpt.dpr
+        : undefined;
+    const dpr = resolveDevicePixelRatio(explicitDpr != null ? explicitDpr : optDpr);
     const rampPhysPx = rampOverride != null ? rampOverride : base.rampPhysPx;
     const minLinePitchPx = pitchOverride != null ? pitchOverride : base.minLinePitchPx;
 
@@ -236,6 +240,21 @@
           },
           patch && patch.dpr != null ? patch.dpr : policy.dpr
         );
+      },
+
+      toJSON() {
+        const rulesCopy = {};
+        for (let i = 0; i < ELEMENT_CLASSES.length; i++) {
+          const k = ELEMENT_CLASSES[i];
+          rulesCopy[k] = { sketchPhysPx: rules[k].sketchPhysPx, textPhysPx: rules[k].textPhysPx };
+        }
+        return {
+          preset: presetKey,
+          dpr: policy.dpr,
+          rampPhysPx: policy.rampPhysPx,
+          minLinePitchPx: policy.minLinePitchPx,
+          rules: rulesCopy,
+        };
       },
 
       hash() {
@@ -473,6 +492,10 @@
         this.clearPool("fit");
       },
 
+      dispose() {
+        this.clearAll();
+      },
+
       stats() {
         return {
           atlasBytes: pools.atlas.bytes,
@@ -531,15 +554,35 @@
     const trimmed = raw.trimStart();
     if (!trimmed) return [0, TINT.PLAIN, false, ""];
     const indent = raw.length - trimmed.length;
+    const lang = String(ft || "").toLowerCase();
+    const isLean = lang === "lean" || lang === "lean4";
     if (
       trimmed.startsWith("//") ||
       trimmed.startsWith("--") ||
-      (trimmed.startsWith("#") && (ft === "python" || ft === "shell" || ft === "toml" || ft === "yaml" || ft === "make"))
+      (isLean && (trimmed.startsWith("/-!") || trimmed.startsWith("/--") || trimmed.startsWith("/-"))) ||
+      (trimmed.startsWith("#") && (lang === "python" || lang === "shell" || lang === "toml" || lang === "yaml" || lang === "make"))
     ) {
       return [indent, TINT.COMMENT, false, trimmed];
     }
-    if (ft === "lean" && /\bsorry\b/.test(trimmed)) {
-      return [indent, TINT.ALERT, true, trimmed];
+    if (isLean) {
+      // Strip inline -- comment before scanning for active sorry/admit proof gaps
+      const codePart = trimmed.replace(/--.*$/, "");
+      if (/\b(?:sorry|admit)\b/.test(codePart)) {
+        return [indent, TINT.ALERT, true, trimmed];
+      }
+      if (/^@\[/.test(trimmed)) {
+        return [indent, TINT.KEYWORD, false, trimmed];
+      }
+      if (/^(?:(?:private|protected|noncomputable|unsafe|partial|scoped|local|meta|public)\s+)*(?:structure|inductive|class|abbrev|opaque)\b/.test(trimmed)) {
+        return [indent, TINT.TYPE, true, trimmed];
+      }
+      if (/^(?:(?:private|protected|noncomputable|unsafe|partial|scoped|local|meta|public)\s+)*(?:theorem|lemma|def|instance|axiom|macro|syntax|elab|simproc)\b/.test(trimmed)) {
+        return [indent, TINT.FN, true, trimmed];
+      }
+      if (/^(?:(?:public|meta)\s+)*import(?:\s+all)?\b|^module\b|^(?:namespace|section|end|open|variable|universe|set_option)\b/.test(trimmed)) {
+        return [indent, TINT.KEYWORD, false, trimmed];
+      }
+      return [indent, TINT.PLAIN, false, trimmed];
     }
     if (/^(pub(\([^)]*\))?\s+)?(struct|enum|trait|class|interface|type|structure|inductive)\b/.test(trimmed)) {
       return [indent, TINT.TYPE, true, trimmed];
@@ -550,10 +593,10 @@
     if (/^(impl|mod|use|import|from|export|namespace)\b/.test(trimmed)) {
       return [indent, TINT.KEYWORD, false, trimmed];
     }
-    if (ft === "toml" && /^\[+[^\]]+\]+/.test(trimmed)) {
+    if (lang === "toml" && /^\[+[^\]]+\]+/.test(trimmed)) {
       return [indent, TINT.TYPE, true, trimmed];
     }
-    if ((ft === "json" || ft === "jsonl" || ft === "yaml" || ft === "toml") && /^("[^"]+"|[A-Za-z0-9_.-]+)\s*[:=]/.test(trimmed)) {
+    if ((lang === "json" || lang === "jsonl" || lang === "yaml" || lang === "toml") && /^("[^"]+"|[A-Za-z0-9_.-]+)\s*[:=]/.test(trimmed)) {
       return [indent, TINT.KEY, false, trimmed];
     }
     return [indent, TINT.PLAIN, false, trimmed];
@@ -1188,13 +1231,30 @@
     return MIP_STEPS[MIP_STEPS.length - 1];
   }
 
+  let sharedGraphemeSegmenter = null;
+  function getGraphemeSegmenter() {
+    if (sharedGraphemeSegmenter !== null) return sharedGraphemeSegmenter;
+    if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+      try {
+        sharedGraphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+        return sharedGraphemeSegmenter;
+      } catch (_err) {
+        sharedGraphemeSegmenter = false;
+        return false;
+      }
+    }
+    sharedGraphemeSegmenter = false;
+    return false;
+  }
+
   // Split text into WebKit-safe UTF-16 bounded chunks (<= 65,536 code units),
-  // preferring newline boundaries and never splitting a UTF-16 surrogate pair.
+  // preferring newline boundaries and keeping grapheme clusters & UTF-16 surrogate pairs intact.
   function splitTextChunks(text, maxCodeUnits) {
     const s = String(text || "");
     const maxLen = Math.max(1024, maxCodeUnits || TEXT_NODE_MAX_LENGTH);
     if (s.length <= maxLen) return [s];
 
+    const segmenter = getGraphemeSegmenter();
     const out = [];
     let pos = 0;
     while (pos < s.length) {
@@ -1204,8 +1264,23 @@
         const nl = s.lastIndexOf("\n", end - 1);
         if (nl >= pos) {
           end = nl + 1;
+        } else if (segmenter) {
+          // O(1) boundary window: never split a multi-codepoint grapheme cluster (ZWJ emoji, combining marks)
+          const winStart = Math.max(pos, end - 64);
+          const winEnd = Math.min(s.length, end + 64);
+          const slice = s.slice(winStart, winEnd);
+          let safeEnd = end;
+          for (const seg of segmenter.segment(slice)) {
+            const gStart = winStart + seg.index;
+            const gEnd = gStart + seg.segment.length;
+            if (gStart < end && gEnd > end) {
+              if (gStart > pos) safeEnd = gStart;
+              break;
+            }
+          }
+          end = safeEnd;
         } else {
-          // Avoid splitting a UTF-16 high/low surrogate pair
+          // Fallback: avoid splitting a UTF-16 high/low surrogate pair
           const prevCode = s.charCodeAt(end - 1);
           if (prevCode >= 0xd800 && prevCode <= 0xdbff && end < s.length) {
             end -= 1;
@@ -1356,6 +1431,7 @@
     let frameStartMs = 0;
     let frameRastered = 0;
     let pumpScheduled = false;
+    let pumpRafId = null;
 
     function nowMs() {
       return typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
@@ -1476,7 +1552,8 @@
       const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : null;
       if (!raf) return;
       pumpScheduled = true;
-      raf(() => {
+      pumpRafId = raf(() => {
+        pumpRafId = null;
         pumpScheduled = false;
         const start = nowMs();
         const dirtyCallbacks = new Set();
@@ -1566,13 +1643,26 @@
         return false;
       },
 
-      invalidate() {
+      cancelPending() {
         pendingQueue.clear();
+        if (pumpRafId != null && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(pumpRafId);
+        }
+        pumpRafId = null;
+        pumpScheduled = false;
+      },
+
+      invalidate() {
+        this.cancelPending();
         budget.clearPool("atlas");
         pages.clear();
         slots.clear();
         docFallbacks.clear();
         activePageKey = null;
+      },
+
+      dispose() {
+        this.invalidate();
       },
 
       stats() {
@@ -2899,6 +2989,7 @@
     let userScrollingUntil = 0;
     let dragging = false;
     let prefetchRaf = null;
+    let disposed = false;
     let lastVisibleTiles = 0;
     let lastCompositeMs = 0;
 
@@ -3169,11 +3260,18 @@
         };
       },
 
-      destroy() {
+      cancelPending() {
         if (prefetchRaf != null) {
           cancelAnimationFrame(prefetchRaf);
           prefetchRaf = null;
         }
+        dragging = false;
+      },
+
+      dispose() {
+        if (disposed) return;
+        disposed = true;
+        this.cancelPending();
         scroller.removeEventListener("scroll", onScroll);
         scroller.removeEventListener("wheel", onWheel);
         scroller.removeEventListener("mousedown", onMouseDown);
@@ -3184,6 +3282,10 @@
         releaseCanvasBackingStore(canvas);
         displayList = null;
         container.innerHTML = "";
+      },
+
+      destroy() {
+        this.dispose();
       },
     };
   }
@@ -3212,10 +3314,31 @@
     };
     const atlas = createCardAtlas(budget, telemetry, opts && opts.atlasOpts);
 
+    function fastTextStamp(text) {
+      const len = text.length;
+      let h = 2166136261 >>> 0;
+      const sample = (start, count) => {
+        const end = Math.min(len, start + count);
+        for (let i = start; i < end; i++) {
+          h ^= text.charCodeAt(i);
+          h = Math.imul(h, 16777619) >>> 0;
+        }
+      };
+      sample(0, 256);
+      if (len > 512) sample(len >> 1, 256);
+      if (len > 256) sample(Math.max(0, len - 256), 256);
+      return `${len}:${h.toString(36)}`;
+    }
+
     function getDisplayList(docDesc, rawText) {
       const id = docDesc && docDesc.id != null ? String(docDesc.id) : String((docDesc && (docDesc.p || docDesc.path || docDesc.n || docDesc.name)) || "doc");
       const hasRaw = typeof rawText === "string" && rawText.length > 0;
-      const stamp = hasRaw ? `full:${rawText.length}` : `coarse:${(docDesc && docDesc.loc) || 0}`;
+      const explicitStamp = docDesc && docDesc.contentStamp != null ? String(docDesc.contentStamp) : null;
+      const stamp = explicitStamp
+        ? `${hasRaw ? "full" : "coarse"}:${explicitStamp}`
+        : hasRaw
+          ? `full:${fastTextStamp(rawText)}`
+          : `coarse:${(docDesc && docDesc.loc) || 0}`;
       const key = `${id}|${stamp}`;
 
       const cached = displayLists.get(key);
@@ -3263,6 +3386,13 @@
         fitGeoms.clear();
         atlas.invalidate();
         budget.clearAll();
+      },
+
+      dispose() {
+        atlas.dispose();
+        displayLists.clear();
+        fitGeoms.clear();
+        budget.dispose();
       },
     };
   }
