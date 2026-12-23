@@ -5,7 +5,7 @@ title: "Tier 2 Linux Cloud Execution: validate v0.8.0 -> post-Tier-1, refresh in
 kind: epic
 status: in_progress
 priority: 1
-version: 14
+version: 15
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
 delegate: claude-code@vm
 labels:
@@ -23,7 +23,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-23T19:01:53.079Z
-updated_at: 2026-12-23T20:56:28.839Z
+updated_at: 2026-12-23T21:08:49.461Z
 started_at: 2026-12-23T19:28:12.970Z
 ---
 Execute Performance Campaign 3 Tier 2 on a dedicated quiet Linux cloud instance (x86_64 or arm64, local ext4/xfs NVMe) following docs/project/guides/performance-tier-2-linux-handoff.md: Phase A paired validation (exp-249..exp-253), Phase B floor scoreboard (fdu-z2h6) + peer comparisons + Linux performance index (fdu-iwmq), Phase C Linux-only 1-hour blocks (H197/fdu-tzv3, H177, H170/fdu-lz25, conditional fdu-78q6, fdu-dmcv, fdu-pdne PGO), and Phase D public docs refresh (README.md#speed and docs/performance-measurements.md).
@@ -56,3 +56,5 @@ PUBLIC API (maintainer, 2026-12-23): treat it as fixed. "If there are strong rea
 GATE RESULT at eabdadd93 (2026-12-23, logs in /var/tmp/fdu-gate): cross-lint, candidate, QA harness, peers 24/24, pty 38/38, terminal, correctness (30/30, 30/30, 90/90, both breaks caught), path-independence-full 23,804 cases, and `make -k check -o supply-chain` (5,826 Rust tests, 0 failed) passed; only npm-audit signatures failed there (blocked host, same on main).
 UNMET: 5 of 7 automount tests SKIP here, identically on main: this kernel is built without autofs, and CI skips them too (not root). The stack refactors the walk code that carries the automount flag, so this is a real gap against linux-host-gate.md step 3. Condition (a) is therefore NOT met on this machine and this blocks the merge until either the tests run as root on a machine with autofs, with 0 skipped at the final head, or the maintainer explicitly accepts the gap in the conversation. Do not decide it for them. Adding a CI workflow for it needs their approval too.
 path-independence-full needs `make parity-venv` first in a fresh checkout.
+AUTOMOUNT GAP ACCEPTED by the maintainer in the conversation on 2026-12-23 ("Accept the gap"), for the merge of Stack #505 and the fixes PR only. Scope: the 5 volumes_automount tests that skip because this kernel lacks autofs. No CI job is to be added. Still rerun the other 2 tests as root at the final head: they must pass, with exactly those same 5 skips and no others. The gate comment and the PR must say plainly that the 5 tests were not run and that the maintainer accepted it. This does not extend to the 0.8.1 release, whose own gate decides separately. Conditions (b), (c), (d) and the rest of (a) are unchanged.
+SEMVER: make semver-check passed as a patch against v0.8.0 at 9538a5bf (both crates, with and without build features, 196 pass 0 fail). Rerun at the final head once fdu-ngqy is in.
