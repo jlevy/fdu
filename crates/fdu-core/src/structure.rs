@@ -85,23 +85,46 @@ impl StructureLanguage {
         }
     }
 
+    /// Infer the structure dialect from the file extension alone without allocating or
+    /// consulting the type registry. Returns `None` for extensionless or unrecognized paths.
+    pub(crate) fn from_path_extension(path: &Path) -> Option<Self> {
+        let ext = path.extension().and_then(|e| e.to_str())?;
+        if ext.len() > 5 {
+            return None;
+        }
+        if ext.eq_ignore_ascii_case("rs") {
+            Some(Self::Rust)
+        } else if ext.eq_ignore_ascii_case("py") || ext.eq_ignore_ascii_case("pyi") {
+            Some(Self::Python)
+        } else if ext.eq_ignore_ascii_case("js")
+            || ext.eq_ignore_ascii_case("mjs")
+            || ext.eq_ignore_ascii_case("cjs")
+        {
+            Some(Self::JavaScript)
+        } else if ext.eq_ignore_ascii_case("jsx") {
+            Some(Self::Jsx)
+        } else if ext.eq_ignore_ascii_case("ts")
+            || ext.eq_ignore_ascii_case("mts")
+            || ext.eq_ignore_ascii_case("cts")
+        {
+            Some(Self::TypeScript)
+        } else if ext.eq_ignore_ascii_case("tsx") {
+            Some(Self::Tsx)
+        } else if ext.eq_ignore_ascii_case("lean") || ext.eq_ignore_ascii_case("hlean") {
+            Some(Self::Lean)
+        } else {
+            None
+        }
+    }
+
     /// Infer the structure dialect from a file path and its classified `file_type`.
     ///
     /// Uses the final extension first so dialect distinctions (`.jsx` vs `.js`, `.tsx` vs
     /// `.ts`, `.pyi` vs `.py`) are preserved faithfully, falling back to `file_type` for
     /// extensionless files such as shebang scripts.
     pub fn from_path_and_type(path: &Path, file_type: &str) -> Option<Self> {
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            match ext.to_ascii_lowercase().as_str() {
-                "py" | "pyi" => return Some(Self::Python),
-                "js" | "mjs" | "cjs" => return Some(Self::JavaScript),
-                "jsx" => return Some(Self::Jsx),
-                "ts" | "mts" | "cts" => return Some(Self::TypeScript),
-                "tsx" => return Some(Self::Tsx),
-                "rs" => return Some(Self::Rust),
-                "lean" | "hlean" => return Some(Self::Lean),
-                _ => {}
-            }
+        if let Some(lang) = Self::from_path_extension(path) {
+            return Some(lang);
         }
         match file_type {
             "python" => Some(Self::Python),
@@ -455,12 +478,30 @@ pub trait StructureExtractor: Send + Sync {
     ) -> FileOutcome;
 }
 
+/// Identifies built-in extractors that can reuse worker-local parser state (recycled
+/// 8 MiB Rust parser threads or resettable `oxc` arenas) while still honoring any custom
+/// extractor registered later for the same language.
+#[cfg(feature = "structure")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BuiltinExtractor {
+    Rust,
+    JsTs,
+}
+
+#[cfg(feature = "structure")]
+pub(crate) use structure_js_ts::JsTsWorker;
+#[cfg(feature = "structure")]
+pub(crate) use structure_rust::RustParserWorker;
+
 /// Registry mapping [`StructureLanguage`] values to their active [`StructureExtractor`].
 #[derive(Default)]
 pub struct StructureRegistry {
     extractors: Vec<Box<dyn StructureExtractor>>,
+    #[cfg(feature = "structure")]
+    builtin_kinds: Vec<Option<BuiltinExtractor>>,
 }
 
+#[allow(clippy::missing_fields_in_debug)] // builtin_kinds mirrors extractors for fast dispatch
 impl fmt::Debug for StructureRegistry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let ids: Vec<&str> = self.extractors.iter().map(|e| e.id()).collect();
@@ -471,7 +512,11 @@ impl fmt::Debug for StructureRegistry {
 impl StructureRegistry {
     /// Create an empty registry with no extractors.
     pub fn new() -> Self {
-        Self { extractors: Vec::new() }
+        Self {
+            extractors: Vec::new(),
+            #[cfg(feature = "structure")]
+            builtin_kinds: Vec::new(),
+        }
     }
 
     /// Create a registry populated with all compiled-in extractors.
@@ -483,18 +528,36 @@ impl StructureRegistry {
         let mut registry = Self::new();
         #[cfg(feature = "structure")]
         {
-            registry.register(Box::new(structure_python::PythonExtractor));
-            registry.register(Box::new(structure_js_ts::JsTsExtractor));
-            registry.register(Box::new(structure_rust::RustExtractor));
-            registry.register(Box::new(structure_lean::LeanExtractor));
+            registry.register_internal(Box::new(structure_python::PythonExtractor), None);
+            registry.register_internal(
+                Box::new(structure_js_ts::JsTsExtractor),
+                Some(BuiltinExtractor::JsTs),
+            );
+            registry.register_internal(
+                Box::new(structure_rust::RustExtractor),
+                Some(BuiltinExtractor::Rust),
+            );
+            registry.register_internal(Box::new(structure_lean::LeanExtractor), None);
         }
         registry
+    }
+
+    #[cfg(feature = "structure")]
+    fn register_internal(
+        &mut self,
+        extractor: Box<dyn StructureExtractor>,
+        builtin: Option<BuiltinExtractor>,
+    ) {
+        self.extractors.push(extractor);
+        self.builtin_kinds.push(builtin);
     }
 
     /// Register a structure extractor. Later registrations override earlier ones for
     /// overlapping languages.
     pub fn register(&mut self, extractor: Box<dyn StructureExtractor>) {
         self.extractors.push(extractor);
+        #[cfg(feature = "structure")]
+        self.builtin_kinds.push(None);
     }
 
     /// Look up the extractor registered for `language`.
@@ -504,6 +567,21 @@ impl StructureRegistry {
             .rev()
             .find(|ext| ext.languages().contains(&language))
             .map(AsRef::as_ref)
+    }
+
+    /// Look up both the active extractor and whether it is a built-in extractor that can
+    /// reuse worker-local parser state. Any custom override registered later returns `None`.
+    #[cfg(feature = "structure")]
+    pub(crate) fn extractor_with_builtin_for(
+        &self,
+        language: StructureLanguage,
+    ) -> Option<(&dyn StructureExtractor, Option<BuiltinExtractor>)> {
+        self.extractors
+            .iter()
+            .zip(self.builtin_kinds.iter().copied())
+            .rev()
+            .find(|(ext, _)| ext.languages().contains(&language))
+            .map(|(ext, kind)| (ext.as_ref(), kind))
     }
 
     /// Return all unique languages supported by registered extractors in canonical order.
@@ -530,25 +608,17 @@ pub struct LineIndex {
 impl LineIndex {
     /// Build a line index over raw source bytes (handles LF, CRLF, and lone CR).
     pub fn new(source: &[u8]) -> Self {
-        let mut line_starts = vec![0usize];
-        let mut i = 0;
-        while i < source.len() {
-            match source[i] {
-                b'\n' => {
-                    line_starts.push(i + 1);
-                    i += 1;
-                }
-                b'\r' => {
-                    if source.get(i + 1) == Some(&b'\n') {
-                        line_starts.push(i + 2);
-                        i += 2;
-                    } else {
-                        line_starts.push(i + 1);
-                        i += 1;
-                    }
-                }
-                _ => i += 1,
+        let mut line_starts = Vec::with_capacity((source.len() / 32).max(16));
+        line_starts.push(0);
+        let mut offset = 0usize;
+        while let Some(rel) = crate::content::find_line_break(&source[offset..]) {
+            let pos = offset + rel;
+            if source[pos] == b'\r' && source.get(pos + 1) == Some(&b'\n') {
+                offset = pos + 2;
+            } else {
+                offset = pos + 1;
             }
+            line_starts.push(offset);
         }
         Self { line_starts }
     }
@@ -659,7 +729,7 @@ mod tests {
         }
         #[cfg(not(feature = "structure"))]
         {
-            assert!(reg.supported_languages().is_empty());
+            assert_eq!(reg.supported_languages(), [] as [StructureLanguage; 0]);
         }
     }
 }

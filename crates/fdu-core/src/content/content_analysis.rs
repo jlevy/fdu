@@ -653,35 +653,122 @@ pub(crate) enum VerifiedSourceRefusal {
     Unavailable(CoverageReason),
 }
 
-/// An explicit graph read, independent of content-tier readiness or metric scheduling.
-/// The ordinary metric reader keeps its existing compile-time capture-off call sites.
-pub(crate) fn read_verified_source<T>(
+/// Read one retained file's exact verified UTF-8 source bytes directly into `buf` for
+/// code-structure extraction, without running `BasicAccumulator` or allocating per-file
+/// scratch buffers.
+///
+/// Preserves the full security and TOCTOU contract of the capture reader:
+/// `O_NONBLOCK | O_NOFOLLOW` / `FILE_FLAG_OPEN_REPARSE_POINT` open, regular-file check,
+/// before/after handle fingerprint equality, exact `before.size + 1` growth probe,
+/// unsupported BOM rejection, NUL binary rejection, and UTF-8 validation.
+pub(crate) fn read_verified_source_into(
     types: &TypeRegistry,
     candidate: &AnalysisCandidate,
     limit: usize,
-    parse: impl FnOnce(&[u8]) -> T,
-) -> (Result<T, VerifiedSourceRefusal>, u64) {
+    buf: &mut Vec<u8>,
+) -> (Result<(), VerifiedSourceRefusal>, u64) {
+    buf.clear();
     if candidate.attrs.size > u64::try_from(limit).unwrap_or(u64::MAX) {
         return (Err(VerifiedSourceRefusal::ByteLimit), 0);
     }
-    let mut staged = None;
-    let mut scratch = WorkerScratch::new();
-    let request = AnalysisRequest { profile: super::AnalysisSet::LINES_ONLY, workers: 1 };
-    let (analysis, bytes_read) = analyze_open_file::<true, _>(
-        types,
-        candidate,
-        request,
-        AnalysisLimits::default(),
-        &mut scratch,
-        SourceCapture { limit, cancelled: None, parse, staged: &mut staged },
-    );
-    let result = match staged {
-        Some(Ok(value)) => Ok(value),
-        Some(Err(CaptureUnavailable::ByteLimit)) => Err(VerifiedSourceRefusal::ByteLimit),
-        Some(Err(CaptureUnavailable::AllocationFailed)) => Err(VerifiedSourceRefusal::Allocation),
-        None => Err(VerifiedSourceRefusal::Unavailable(analysis.lines.coverage())),
+    crate::counters::bump(|c| c.file_opens += 1);
+    let Ok(mut file) = open_capture_file(&candidate.absolute_path) else {
+        return (Err(VerifiedSourceRefusal::Unavailable(CoverageReason::IoError)), 0);
     };
-    (result, bytes_read)
+    let Ok((before, regular)) = file.observation::<true>() else {
+        return (Err(VerifiedSourceRefusal::Unavailable(CoverageReason::IoError)), 0);
+    };
+    if before != candidate.attrs.fingerprint() || !regular {
+        return (Err(VerifiedSourceRefusal::Unavailable(CoverageReason::ChangedDuringRead)), 0);
+    }
+    let Ok(expected) = usize::try_from(before.size) else {
+        return (Err(VerifiedSourceRefusal::ByteLimit), 0);
+    };
+    if expected > limit {
+        return (Err(VerifiedSourceRefusal::ByteLimit), 0);
+    }
+    let Some(probe_len) = expected.checked_add(1) else {
+        return (Err(VerifiedSourceRefusal::ByteLimit), 0);
+    };
+    if buf.capacity() < probe_len && buf.try_reserve_exact(probe_len).is_err() {
+        return (Err(VerifiedSourceRefusal::Allocation), 0);
+    }
+    buf.resize(probe_len, 0);
+
+    let mut filled = 0_usize;
+    let mut read_error = false;
+    while filled < probe_len {
+        crate::counters::bump(|c| c.file_reads += 1);
+        match file.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(count) => {
+                crate::counters::bump(|c| c.bytes_read += count as u64);
+                filled = filled.saturating_add(count);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => {
+                read_error = true;
+                break;
+            }
+        }
+    }
+    let bytes_read = u64::try_from(filled).unwrap_or(u64::MAX);
+    if filled > expected {
+        buf.clear();
+        return (
+            Err(VerifiedSourceRefusal::Unavailable(CoverageReason::ChangedDuringRead)),
+            bytes_read,
+        );
+    }
+    buf.truncate(filled);
+
+    let Ok((after, regular)) = file.observation::<true>() else {
+        buf.clear();
+        return (Err(VerifiedSourceRefusal::Unavailable(CoverageReason::IoError)), bytes_read);
+    };
+    if before != after || !regular {
+        buf.clear();
+        return (
+            Err(VerifiedSourceRefusal::Unavailable(CoverageReason::ChangedDuringRead)),
+            bytes_read,
+        );
+    }
+    if read_error {
+        buf.clear();
+        return (Err(VerifiedSourceRefusal::Unavailable(CoverageReason::IoError)), bytes_read);
+    }
+    if has_unsupported_encoding_bom(buf) {
+        buf.clear();
+        return (
+            Err(VerifiedSourceRefusal::Unavailable(CoverageReason::UnsupportedEncoding)),
+            bytes_read,
+        );
+    }
+    if super::has_nul_byte(buf) {
+        buf.clear();
+        return (Err(VerifiedSourceRefusal::Unavailable(CoverageReason::Binary)), bytes_read);
+    }
+    if candidate.classification.family == ContentFamily::Unknown {
+        let prefix = &buf[..buf.len().min(CLASSIFICATION_PREFIX_BYTES)];
+        if classify_with(types, &candidate.relative_path, Some(prefix)).family
+            == ContentFamily::Binary
+        {
+            buf.clear();
+            return (Err(VerifiedSourceRefusal::Unavailable(CoverageReason::Binary)), bytes_read);
+        }
+    }
+    if std::str::from_utf8(buf).is_err() {
+        buf.clear();
+        return (Err(VerifiedSourceRefusal::Unavailable(CoverageReason::InvalidUtf8)), bytes_read);
+    }
+    if filled != expected {
+        buf.clear();
+        return (
+            Err(VerifiedSourceRefusal::Unavailable(CoverageReason::ChangedDuringRead)),
+            bytes_read,
+        );
+    }
+    (Ok(()), bytes_read)
 }
 
 fn analyze_open_file<const CAPTURE: bool, Output>(

@@ -237,17 +237,13 @@ fn lex_lean(text: &str) -> Result<Vec<Token>, FileOutcome> {
             continue;
         }
 
-        // Line comment `-- ...`.
+        // Line comment `-- ...` — jump directly to the next line break (col resets on newline).
         if b == b'-' && bytes.get(pos + 1) == Some(&b'-') {
             first_non_ws_col.get_or_insert(col);
             pos += 2;
-            col += 2;
-            while pos < len && !matches!(bytes[pos], b'\n' | b'\r') {
-                let Some(ch) = next_char(text, pos) else {
-                    break;
-                };
-                pos += ch.len_utf8();
-                col += 1;
+            match crate::content::find_line_break(&bytes[pos..]) {
+                Some(rel) => pos += rel,
+                None => pos = len,
             }
             continue;
         }
@@ -265,24 +261,28 @@ fn lex_lean(text: &str) -> Result<Vec<Token>, FileOutcome> {
                         "unclosed Lean block comment starting at byte {open_pos}"
                     )));
                 }
-                if bytes[pos] == b'/' && bytes.get(pos + 1) == Some(&b'-') {
+                let cb = bytes[pos];
+                if cb == b'/' && bytes.get(pos + 1) == Some(&b'-') {
                     depth += 1;
                     pos += 2;
                     col += 2;
-                } else if bytes[pos] == b'-' && bytes.get(pos + 1) == Some(&b'/') {
+                } else if cb == b'-' && bytes.get(pos + 1) == Some(&b'/') {
                     depth -= 1;
                     pos += 2;
                     col += 2;
-                } else if bytes[pos] == b'\n' {
+                } else if cb == b'\n' {
                     pos += 1;
                     col = 0;
                     seen_token_on_line = false;
                     first_non_ws_col = None;
-                } else if bytes[pos] == b'\r' {
+                } else if cb == b'\r' {
                     pos += if bytes.get(pos + 1) == Some(&b'\n') { 2 } else { 1 };
                     col = 0;
                     seen_token_on_line = false;
                     first_non_ws_col = None;
+                } else if cb < 0x80 {
+                    pos += 1;
+                    col += 1;
                 } else if let Some(ch) = next_char(text, pos) {
                     pos += ch.len_utf8();
                     col += 1;
