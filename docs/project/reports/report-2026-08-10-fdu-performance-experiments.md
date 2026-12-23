@@ -74,7 +74,7 @@ without it, is in [the platform tuning guide](../guides/platform-tuning.md).
 | Linux 6.18.44-fc-v114, ext4 | virtualized | warm-steady | 7 |
 | Linux 6.18.44-fc-v50, ext4 | virtualized | warm-steady | 7 |
 | Linux 6.18.5-fc-v20 | unrecorded | warm-steady | 7 |
-| Darwin 25.5.0, hfs | bare-metal | warm-steady | 2 |
+| Darwin 25.5.0, hfs | bare-metal | warm-steady | 4 |
 | Linux 6.18.44-fc-v21 | unrecorded | warm-steady | 2 |
 | Linux 6.18.44-fc-v22, ext4 | virtualized | warm-steady | 1 |
 | Linux 6.18.44-fc-v24, ext4 | virtualized | warm-steady | 1 |
@@ -312,6 +312,8 @@ dead end.
 | 238 | [Campaign 3 v0.8.0 macOS baseline on fdu-v0.8.0-source (graph-extract, content, alternating units)](#exp-238--campaign-3-v080-macos-baseline-on-fdu-v080-source-graph-extract-content-alternating-units) | — | `graph-extract` | — | 📏 baseline |
 | 239 | [Block 1 (H203-H205): zero-alloc flat/JSON/YAML rendering, direct TreeFold file folding, and snapshot stream optimizations](#exp-239--block-1-h203-h205-zero-alloc-flatjsonyaml-rendering-direct-treefold-file-folding-and-snapshot-stream-optimizations) | H203, H204, H205 | `render-paths` | -23.3% | ✅ accepted |
 | 240 | [Block 2 (H206-H208): worker-local 80 KiB scratch, binary early exit, SWAR BasicAccumulator & CodeMachine](#exp-240--block-2-h206-h208-worker-local-80-kib-scratch-binary-early-exit-swar-basicaccumulator--codemachine) | H206, H207, H208 | `markdown-prose` | -10.2% | ✅ accepted |
+| 241 | [Block 3 (H209-H211): parallel sliding-window graph extraction, recycled 2 MiB Rust workers, resettable oxc allocators, and direct verified source reads (fdu-v0.8.0-source)](#exp-241--block-3-h209-h211-parallel-sliding-window-graph-extraction-recycled-2-mib-rust-workers-resettable-oxc-allocators-and-direct-verified-source-reads-fdu-v080-source) | H209, H210, H211 | `graph-extract` | -76.6% | ✅ accepted |
+| 242 | [Block 3 (H209-H211): large-scale 16,724-file graph extraction validation (cargo-registry-src-frozen)](#exp-242--block-3-h209-h211-large-scale-16724-file-graph-extraction-validation-cargo-registry-src-frozen) | H209, H210, H211 | `graph-extract` | -73.1% | ✅ accepted |
 
 ## The experiments
 
@@ -7596,6 +7598,77 @@ unsafe.
 Full record:
 [`exp-240-block-2-h206-h208-worker-local-80-kib-scratch-binary-early-e.md`](../experiments/exp-240-block-2-h206-h208-worker-local-80-kib-scratch-binary-early-e.md)
 
+### exp-241 — Block 3 (H209-H211): parallel sliding-window graph extraction, recycled 2 MiB Rust workers, resettable oxc allocators, and direct verified source reads (fdu-v0.8.0-source)
+
+✅ accepted · 2026-12-23 · H209, H210, H211 · commit `dd7b440ba`
+
+Control: Block 2 engine + graph-extract operational-error probe fix (d0ae84431)
+
+Candidate: Block 3 parallel sliding-window graph export + recycled parsers +
+read_verified_source_into (dd7b440ba)
+
+**`graph-extract`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 861.2 | 201.9 | -76.64% | [-77.15%, -75.85%] |
+| component (ms) | 846.4 | 185.7 | -78.00% | [-78.67%, -77.36%] |
+| cpu (ms) | 875.3 | 1046.5 | +19.40% (regression) | [+18.94%, +20.74%] |
+| user (ms) | 803.7 | 946.3 | +17.54% (regression) | [+16.98%, +18.31%] |
+| system (ms) | 71.5 | 100.8 | +42.80% (regression) | [+33.24%, +47.32%] |
+| peak rss (MiB) | 48.7 | 131.8 | +168.80% (regression) | [+165.88%, +175.21%] |
+
+Other jobs, wall time: `graph-metadata` -1.3% (n.s.).
+
+Cost to carry: 1438 lines; no new dependencies.
+
+1438 lines changed in engine commit dd7b440ba (plus 15 lines in probe fix d0ae84431);
+zero new deps, zero unsafe
+
+**Accepted:** graph-extract wall -76.64% [-77.15%, -75.85%] (861.2 -> 201.9 ms, 4.27x;
+component -78.00%, 4.56x) with exact canonical parity and noninferior graph-metadata
+(-1.30%); 8-worker concurrency increases peak RSS 48.7 -> 131.8 MiB (+168.8%); zero new
+deps or unsafe.
+
+Full record:
+[`exp-241-block-3-h209-h211-parallel-sliding-window-graph-extraction-r.md`](../experiments/exp-241-block-3-h209-h211-parallel-sliding-window-graph-extraction-r.md)
+
+### exp-242 — Block 3 (H209-H211): large-scale 16,724-file graph extraction validation (cargo-registry-src-frozen)
+
+✅ accepted · 2026-12-23 · H209, H210, H211 · commit `dd7b440ba`
+
+Control: Block 2 engine + graph-extract operational-error probe fix (d0ae84431)
+
+Candidate: Block 3 parallel sliding-window graph export + recycled parsers +
+read_verified_source_into (dd7b440ba)
+
+**`graph-extract`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 32316.2 | 8944.0 | -73.09% | [-79.12%, -71.59%] |
+| component (ms) | 32080.8 | 8717.1 | -73.57% | [-79.55%, -72.12%] |
+| cpu (ms) | 31678.6 | 31989.3 | +1.03% (n.s.) | [-6.49%, +1.78%] |
+| user (ms) | 28842.2 | 29351.9 | +1.77% (n.s.) | [-2.98%, +2.08%] |
+| system (ms) | 2778.8 | 2618.0 | -7.21% (n.s.) | [-33.47%, +0.45%] |
+| peak rss (MiB) | 325.0 | 508.7 | +55.96% (regression) | [+50.20%, +67.46%] |
+
+Other jobs, wall time: `graph-metadata` -2.6% (n.s.).
+
+Cost to carry: 1438 lines; no new dependencies.
+
+Scale validation of commit dd7b440ba on 32,526 entries / 16,724 source files; 2 MiB Rust
+helper recycling caps RSS at 508.7 MiB (down >540 MiB from 16 MiB unrecycled prototype)
+
+**Accepted:** 16,724-source-file graph-extract wall -73.09% [-79.12%, -71.59%] (32,316
+-> 8,944 ms, 3.61x; component -73.57%, 3.68x), total CPU flat (+1.03% noninferior),
+minor page faults -39.33% [-42.01%, -37.51%], peak RSS bounded at 508.7 MiB (+55.96% vs
+325.0 MiB single-threaded); exact bit-for-bit coverage and digest parity across all 28
+samples.
+
+Full record:
+[`exp-242-block-3-h209-h211-large-scale-16-724-file-graph-extraction-v.md`](../experiments/exp-242-block-3-h209-h211-large-scale-16-724-file-graph-extraction-v.md)
+
 ## Absolute timings
 
 What each experiment’s primary job actually cost, in milliseconds, for the runs above.
@@ -7918,12 +7991,26 @@ state rather than a change.
 | 149 | Linux default /usr aggregate --threads 8 regresses; do not lower unlock | `aggregate-summary` | 464.5 | 484.3 | +7.1% | ✅ accepted |
 | 153 | Linux H72 d_type skip clears 3% on symlink-heavy /usr | `aggregate-summary` | 86.3 | 78.6 | -9.0% | ✅ accepted |
 
+### cargo-registry-src-frozen (32,526 entries) — Darwin 25.5.0, hfs, bare-metal, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 240 | Block 2 (H206-H208): worker-local 80 KiB scratch, binary early exit, SWAR BasicAccumulator & CodeMachine | `markdown-prose` | 977.8 | 879.6 | -10.2% | ✅ accepted |
+| 242 | Block 3 (H209-H211): large-scale 16,724-file graph extraction validation (cargo-registry-src-frozen) | `graph-extract` | 32,316.2 | 8,944.0 | -73.1% | ✅ accepted |
+
 ### fdu-6973c3e4 (1,533 entries) — Darwin 25.5.0, apfs, bare-metal, warm-steady
 
 | # | experiment | job | before | after | change | verdict |
 | --- | --- | --- | ---: | ---: | ---: | --- |
 | 235 | macOS empty token sink timing inconclusive on the re-registered tree | `default-tree-first` | 10.2 | 10.2 | -0.5% | ⛔ blocked |
 | 236 | macOS empty token sink blocked by CPU pressure on the stable corpus | `default-tree-first` | 10.4 | 10.2 | -1.0% | ⛔ blocked |
+
+### fdu-v0.8.0-source (1,567 entries) — Darwin 25.5.0, hfs, bare-metal, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 238 | Campaign 3 v0.8.0 macOS baseline on fdu-v0.8.0-source (graph-extract, content, alternating units) | `graph-extract` | 1,323.3 | — | — | 📏 baseline |
+| 241 | Block 3 (H209-H211): parallel sliding-window graph extraction, recycled 2 MiB Rust workers, resettable oxc allocators, and direct verified source reads (fdu-v0.8.0-source) | `graph-extract` | 861.2 | 201.9 | -76.6% | ✅ accepted |
 
 ### generated-markdown-2000 (2,001 entries) — Darwin 25.5.0, apfs, unrecorded, warm-steady
 
@@ -8014,12 +8101,6 @@ state rather than a change.
 | --- | --- | --- | ---: | ---: | ---: | --- |
 | 216 | macOS: H196 several roots pay about 2.4 ms a root, 625 small roots seven times one walk of their parent | `roots-default-tree` | 234.5 | 1,719.5 | +570.2% | ❌ rejected |
 
-### cargo-registry-src-frozen (32,526 entries) — Darwin 25.5.0, hfs, bare-metal, warm-steady
-
-| # | experiment | job | before | after | change | verdict |
-| --- | --- | --- | ---: | ---: | ---: | --- |
-| 240 | Block 2 (H206-H208): worker-local 80 KiB scratch, binary early exit, SWAR BasicAccumulator & CodeMachine | `markdown-prose` | 977.8 | 879.6 | -10.2% | ✅ accepted |
-
 ### cargo-registry-src-linux (17,089 entries) — Linux 6.18.44-fc-v114, ext4, virtualized, warm-steady
 
 | # | experiment | job | before | after | change | verdict |
@@ -8037,12 +8118,6 @@ state rather than a change.
 | # | experiment | job | before | after | change | verdict |
 | --- | --- | --- | ---: | ---: | ---: | --- |
 | 048 | Reject prose collector gating for SLOC | `code-sloc` | 20.2 | 19.9 | +1.5% | ❌ rejected |
-
-### fdu-v0.8.0-source (1,567 entries) — Darwin 25.5.0, hfs, bare-metal, warm-steady
-
-| # | experiment | job | before | after | change | verdict |
-| --- | --- | --- | ---: | ---: | ---: | --- |
-| 238 | Campaign 3 v0.8.0 macOS baseline on fdu-v0.8.0-source (graph-extract, content, alternating units) | `graph-extract` | 1,323.3 | — | — | 📏 baseline |
 
 ### h62-self-contained-901k (901,963 entries) — Darwin 25.5.0, apfs, unrecorded, warm-steady
 
