@@ -5,7 +5,7 @@ title: "[epic] Performance Campaign 3: v0.8.0 loop overhaul, M1 Tier 1 wins, and
 kind: epic
 status: in_progress
 priority: 1
-version: 11
+version: 15
 delegate: antigravity-69bbc30a@spud10.local
 labels: []
 dependencies: []
@@ -18,13 +18,16 @@ child_order_hints:
   - is-01mah6pry5wx3vw0p2dmzkba3h
   - is-01mah6psnv4byh7wqsn2k7nv3m
   - is-01mah6ptd7m2rsxdhh9x0atn09
+  - is-01maj4fz26s5fnxt9k64qvjw8a
+  - is-01maj4g19tta17r73q5fysx3wk
+  - is-01maj4jswet1mm8tfc609f0a8z
 hold: null
 hold_until: null
 created_at: 2026-12-23T10:21:11.119Z
-updated_at: 2026-12-23T18:47:41.084Z
+updated_at: 2026-12-23T19:04:23.342Z
 started_at: 2026-12-23T10:21:19.270Z
 ---
 
 ## Notes
 
-Tier 1 (macOS Apple Silicon M1 Pro, Blocks 0-6) and Tier 2 Linux Cloud Handoff packaging complete across 8 stacked draft PRs (#496, #497, #498, #499, #500, #501, #503, #504) — all 8 independently reviewed and 21/21 CI green. Awaiting maintainer confirmation to merge stack to main and execute Tier 2 on a dedicated Linux cloud instance via docs/project/guides/performance-tier-2-linux-handoff.md.
+Tier 1 (macOS M1 Pro, Blocks 0-6) and Tier 2 handoff guide complete in formal GitHub Stack #505 (PRs #496, #497, #498, #499, #500, #501, #503, #504 — all 8 draft, independently reviewed, 21/21 CI green). Handoff beads: Stack #505 merge handoff fdu-zph7 (task fdu-8cz0); Tier 2 Linux Cloud epic fdu-plyw (handoff fdu-ywr9 -> Phase A fdu-39qp -> Phase B fdu-z2h6 / fdu-pxb7 / fdu-iwmq -> Phase C fdu-tzv3 / fdu-6kvv / fdu-lz25 / fdu-78q6 / fdu-dmcv / fdu-pdne -> Phase D fdu-qmnh; warm sidecar closeout fdu-j5jh; macOS follow-ups fdu-bkj2, fdu-9hdc).
