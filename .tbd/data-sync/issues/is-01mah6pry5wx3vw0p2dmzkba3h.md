@@ -3,16 +3,21 @@ type: is
 id: is-01mah6pry5wx3vw0p2dmzkba3h
 title: "Block 5: FullIndex and warm-content RSS contraction (compact u32 links, name slab, lazy unignored rollup, retire recent_files)"
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 2
+version: 3
 delegate: antigravity-69bbc30a@spud10.local
 labels: []
 dependencies: []
 parent_id: is-01mah6pkjhjrpks61d78xfdtrg
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-23T10:21:16.611Z
-updated_at: 2026-12-23T15:47:28.036Z
+updated_at: 2026-12-23T16:53:30.204Z
 started_at: 2026-12-23T15:47:28.035Z
+closed_at: 2026-12-23T16:53:30.204Z
+close_reason: "PR #501 (60cbbf736): H216-H219 (96-byte Slot, arena fit, lazy unignored, sorted ExtTallyMap, compact snapshot load, Q13 dead-serving retirement); exp-245 & exp-246 archived/published; independent review 8b09a129 APPROVE + all P2/nits resolved; 21/21 GitHub CI green."
+resolution: null
+duplicate_of: null
 ---
