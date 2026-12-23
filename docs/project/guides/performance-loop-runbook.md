@@ -54,10 +54,12 @@ Work in focused 1-hour blocks, one hypothesis or tightly scoped composite per bl
 
 ### Tier 2 Queue — Linux Cloud Handoff (`fdu-8d8o`)
 
-After Tier 1 lands, run Tier 2 on a dedicated Linux instance: paired `v0.8.0` →
-post-Tier-1 validation, Linux performance-index cells (`fdu-iwmq`), fresh Linux floor
-scoreboard (`fdu-z2h6`) and peer comparisons (`scc`/`tokei`/`pdu`/`diskus`), Linux-only
-candidates (`H197`, `H177`, `H170`, `fdu-78q6`, `fdu-dmcv`, `fdu-pdne` PGO), and a final
+Follow [the Tier 2 Linux cloud handoff guide](performance-tier-2-linux-handoff.md) for
+exact baseline pins, toolchain provisioning, deciding subjects, and copy-pasteable
+commands on a dedicated Linux instance: paired `v0.8.0` → post-Tier-1 validation
+(`exp-249`+), Linux performance-index cells (`fdu-iwmq`), fresh Linux floor scoreboard
+(`fdu-z2h6`) and peer comparisons (`scc`/`tokei`/`pdu`/`diskus`), Linux-only candidates
+(`H197`/`fdu-tzv3`, `H177`, `H170`, `fdu-78q6`, `fdu-dmcv`, `fdu-pdne` PGO), and a final
 refresh of `README.md#speed` and `docs/performance-measurements.md`.
 
 ### Proven Dead Ends (Do Not Repeat)
