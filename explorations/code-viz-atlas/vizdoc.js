@@ -557,6 +557,7 @@
     let depth = leanState ? leanState.blockCommentDepth : 0;
     let inStr = false;
     let escaped = false;
+    let sawCodeToken = false;
     let codeOut = "";
 
     for (let i = 0; i < trimmed.length; i++) {
@@ -590,23 +591,41 @@
         i++;
         continue;
       }
+      // Skip Lean character literals ('a', '\n', '"') so '"' does not enter string mode
+      if (ch === "'" && (i === 0 || !/[A-Za-z0-9_']/.test(trimmed[i - 1]))) {
+        if (next === "\\" && i + 3 < trimmed.length && trimmed[i + 3] === "'") {
+          sawCodeToken = true;
+          codeOut += " ";
+          i += 3;
+          continue;
+        }
+        if (next !== "'" && i + 2 < trimmed.length && trimmed[i + 2] === "'") {
+          sawCodeToken = true;
+          codeOut += " ";
+          i += 2;
+          continue;
+        }
+      }
       if (ch === '"') {
         inStr = true;
+        sawCodeToken = true;
         codeOut += " ";
         continue;
       }
+      if (ch !== " " && ch !== "\t") sawCodeToken = true;
       codeOut += ch;
     }
 
     if (leanState) leanState.blockCommentDepth = depth;
     const codeTrim = codeOut.trim();
     if (!codeTrim) {
-      return [indent, TINT.COMMENT, false, trimmed];
+      return [indent, sawCodeToken ? TINT.PLAIN : TINT.COMMENT, false, trimmed];
     }
     if (/(?<![A-Za-z0-9_'])(?:sorry|admit)(?![A-Za-z0-9_'])/.test(codeTrim)) {
       return [indent, TINT.ALERT, true, trimmed];
     }
     let declHead = codeTrim;
+    let unclosedAttr = false;
     while (declHead.startsWith("@[")) {
       let bDepth = 0;
       let endIdx = -1;
@@ -620,10 +639,13 @@
           }
         }
       }
-      if (endIdx < 0) break;
+      if (endIdx < 0) {
+        unclosedAttr = true;
+        break;
+      }
       declHead = declHead.slice(endIdx + 1).trimStart();
     }
-    if (!declHead && codeTrim.startsWith("@[")) {
+    if (unclosedAttr || (!declHead && codeTrim.startsWith("@["))) {
       return [indent, TINT.KEYWORD, false, trimmed];
     }
     if (/^(?:(?:private|protected|noncomputable|unsafe|partial|scoped|local|meta|public)\s+)*(?:structure|inductive|class|abbrev|opaque)\b/.test(declHead)) {
@@ -1175,13 +1197,13 @@
     return `full:${len}:${h.toString(36)}`;
   }
 
-  function buildDisplayList(docDesc, rawText) {
+  function buildDisplayList(docDesc, rawText, precomputedStamp) {
     const t0 = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
     const desc = docDesc || {};
     const kind = inferDocKind(desc);
     const ft = String(desc.ft || (kind === "doc" ? "markdown" : kind)).toLowerCase();
     const hasRaw = typeof rawText === "string" && rawText.length > 0;
-    const contentStamp = computeContentStamp(desc, rawText);
+    const contentStamp = precomputedStamp != null ? String(precomputedStamp) : computeContentStamp(desc, rawText);
 
     let parsed;
     let totalLines;
@@ -3225,10 +3247,10 @@
 
       // Schedule 1 overscan tile above and below on next idle frame
       if (allowPrefetch && typeof requestAnimationFrame === "function") {
-        if (prefetchRaf != null) cancelAnimationFrame(prefetchRaf);
+        if (prefetchRaf != null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(prefetchRaf);
         prefetchRaf = requestAnimationFrame(() => {
           prefetchRaf = null;
-          if (!displayList) return;
+          if (disposed || !displayList) return;
           if (firstTile > 0) {
             tileCache.getTile(displayList, firstTile - 1, viewW, bucket, theme, lodPolicy, { dpr, accentColor });
           }
@@ -3386,10 +3408,10 @@
       },
 
       cancelPending() {
-        if (prefetchRaf != null) {
+        if (prefetchRaf != null && typeof cancelAnimationFrame === "function") {
           cancelAnimationFrame(prefetchRaf);
-          prefetchRaf = null;
         }
+        prefetchRaf = null;
         dragging = false;
       },
 
@@ -3453,7 +3475,7 @@
         return cached;
       }
 
-      const dl = buildDisplayList(docDesc, rawText);
+      const dl = buildDisplayList(docDesc, rawText, stamp);
       telemetry.displayListMisses++;
       telemetry.lastParseMs = dl.parseMs;
 

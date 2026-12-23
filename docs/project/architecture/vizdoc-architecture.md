@@ -137,8 +137,8 @@ GPU surfaces promptly.
 | --- | --- | --- | --- | --- |
 | **`L0: Mark`** | `< 28 px` | Host Canvas2D | Stateless; `0` bytes | Whole-repo glyphs, strata bricks, scatter points |
 | **`L1: Card`** | `36–130 px` | `CardAtlas` (`1024×1024` pages) | `(docId, complete, mipStep, w, h, lodHash, themeKey, accent)`; `<= 64 MiB` | Contact-sheet cards (Plate 02) and stratigraphic bricks (Plate 05) |
-| **`L2: FitStrip`** | `130–200 px` | Offscreen bitmap and `LineWindow` overlay | `(docId, complete, w, h, dpr, lodHash, themeKey, accent)`; `<= 8 MiB` | Anchored hover thumbnails and Reader overview rail |
-| **`L3: TileRibbon`** | `180–460 px` (`15%–85%`) | Sticky viewport `<canvas>` over virtual spacer blitting `512 CSS px` `RetinaTile`s | `(docId, complete, tileCssW, zoomBucket, tileIdx, lodHash, themeKey, accent)`; `<= 16` tiles, `<= 24 MiB` | Lossless scrollable, zoomable intermediate document view |
+| **`L2: FitStrip`** | `130–200 px` | Offscreen bitmap and `LineWindow` overlay | `(docId, complete, contentStamp, w, h, dpr, lodHash, themeKey, accent)`; `<= 8 MiB` | Anchored hover thumbnails and Reader overview rail |
+| **`L3: TileRibbon`** | `180–460 px` (`15%–85%`) | Sticky viewport `<canvas>` over virtual spacer blitting `512 CSS px` `RetinaTile`s | `(scopePrefix, docId, complete, contentStamp, tileCssW, zoomBucket, tileIdx, lodHash, themeKey, accent)`; `<= 16` tiles, `<= 24 MiB` | Lossless scrollable, zoomable intermediate document view |
 | **`L4: DomReader`** | `>= 520 px` | Native HTML DOM | `~128`-line `DomSection`s (`content-visibility: auto`); `TextChunk`s `<= 65,536` UTF-16 units; `SYNTAX_HIGHLIGHT_MAX_BYTES = 256 KiB` | Full reading, `⌘F` find-in-page, selection, copy, print |
 
 ### Data Flow
@@ -161,6 +161,8 @@ rawText (or coarse summary)
 - `schema`: `"vizdoc-ir/1"`
 - `complete`: `boolean` (`true` when built from full text, `false` when synthesized from
   summary metadata)
+- `contentStamp`: full-content FNV-1a fingerprint (or explicit `docDesc.contentStamp`)
+  propagated into `DisplayList`, `FitStrip`, and `TileCache` keys
 - `docId`, `kind` (`"doc" | "code" | "data"`), `ft`, `totalLines`, `totalBaseH`,
   `parseMs`
 - `meta`: `{ name, path, kind, ft, totalLines, byteLen, fields: MetaField[], stats }`

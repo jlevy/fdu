@@ -494,9 +494,9 @@ cross-engine measurements (detailed in
    `0.3–1.1 ms` in macOS WebKit and `2.7–6.7 ms` in headless software Chrome; pure
    `buildDisplayList` remains Worker-compatible for future >50k-line files.
 4. **Standalone and `metabrowser` plugin boundary:** Delivered as zero-dependency
-   `vizdoc.js` + Node ESM facade (`vizdoc.mjs`) + `vizdoc.d.ts` + JavaScript-only
-   `metabrowser-plugin-example/` implementing staged-handoff `cancelPending()` and
-   `dispose()`.
+   `vizdoc.js`, Node ESM facade (`vizdoc.mjs`), TypeScript definitions (`vizdoc.d.ts`),
+   and JavaScript-only `metabrowser-plugin-example/` implementing staged-handoff
+   `cancelPending()` and `dispose()`.
 
 ## References
 
