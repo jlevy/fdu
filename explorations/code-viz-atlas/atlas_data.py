@@ -78,13 +78,19 @@ def _collect_git_history(repo_root: Path = REPO_ROOT) -> dict[str, tuple[int, in
     return {p: (born[p], mod[p], cnt[p]) for p in cnt}
 
 
-def _extract_doc_skeleton(abs_path: Path, max_blocks: int = 38) -> list | None:
+def _clean_md_snippet(raw: str, limit: int = 58) -> str:
+    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", raw.strip())
+    s = s.replace("`", "").replace("**", "").replace("*", "")
+    return s[:limit].strip()
+
+
+def _extract_doc_skeleton(abs_path: Path, max_blocks: int = 54) -> list | None:
     """Extract real visual page rhythm from a Markdown/text file:
     [[blockType, lineStart, lineEnd, shortText], ...]
-      0=H1, 1=H2, 2=H3, 3=paragraph, 4=codeFence, 5=table, 6=list
+      0=H1, 1=H2, 2=H3, 3=paragraph, 4=codeFence, 5=table, 6=list, 7=image/diagram, 8=frontmatter
     """
     try:
-        if not abs_path.is_file() or abs_path.stat().st_size > 260_000:
+        if not abs_path.is_file() or abs_path.stat().st_size > 650_000:
             return None
         lines = abs_path.read_text(encoding="utf-8", errors="ignore").splitlines()
     except Exception:
@@ -93,32 +99,59 @@ def _extract_doc_skeleton(abs_path: Path, max_blocks: int = 38) -> list | None:
         return None
 
     blocks: list[list] = []
+    start_idx = 1
+    # Detect YAML frontmatter cleanly and capture important metadata keys for thumbnail header
+    if lines[0].strip() == "---":
+        fm_end = None
+        fm_pairs: list[str] = []
+        pri_keys = ("status", "verdict", "outcome", "date", "type", "bead", "regime")
+        for j in range(1, min(len(lines), 80)):
+            sj = lines[j].strip()
+            if sj == "---":
+                fm_end = j + 1
+                break
+            m = re.match(r"^([A-Za-z0-9_-]+):\s*(.+)$", sj)
+            if m and m.group(1).lower() in pri_keys:
+                val = m.group(2).strip().strip("'\"")[:22]
+                if val:
+                    fm_pairs.append(f"{m.group(1)}: {val}")
+        if fm_end is not None:
+            blocks.append([8, 1, fm_end, " · ".join(fm_pairs[:3]) or "frontmatter"])
+            start_idx = fm_end + 1
+
     in_code = False
-    code_start = 1
+    code_start = start_idx
+    code_lang = "code"
     para_start = None
+    para_txt = ""
     table_start = None
+    table_hdr = ""
     list_start = None
+    list_txt = ""
 
     def flush_para(end_ln: int):
-        nonlocal para_start
+        nonlocal para_start, para_txt
         if para_start is not None:
-            blocks.append([3, para_start, end_ln, ""])
+            blocks.append([3, para_start, end_ln, para_txt])
             para_start = None
+            para_txt = ""
 
     def flush_table(end_ln: int):
-        nonlocal table_start
+        nonlocal table_start, table_hdr
         if table_start is not None:
-            blocks.append([5, table_start, end_ln, "table"])
+            blocks.append([5, table_start, end_ln, table_hdr or "table"])
             table_start = None
+            table_hdr = ""
 
     def flush_list(end_ln: int):
-        nonlocal list_start
+        nonlocal list_start, list_txt
         if list_start is not None:
-            blocks.append([6, list_start, end_ln, "list"])
+            blocks.append([6, list_start, end_ln, list_txt or "list"])
             list_start = None
+            list_txt = ""
 
-    for idx, raw in enumerate(lines, start=1):
-        s = raw.strip()
+    for idx in range(start_idx, len(lines) + 1):
+        s = lines[idx - 1].strip()
         if s.startswith("```"):
             flush_para(idx - 1)
             flush_table(idx - 1)
@@ -126,51 +159,64 @@ def _extract_doc_skeleton(abs_path: Path, max_blocks: int = 38) -> list | None:
             if not in_code:
                 in_code = True
                 code_start = idx
+                code_lang = s[3:18].strip().lower() or "code"
             else:
                 in_code = False
-                blocks.append([4, code_start, idx, s[3:18] or "code"])
+                if code_lang == "mermaid":
+                    blocks.append([7, code_start, idx, "mermaid diagram"])
+                else:
+                    blocks.append([4, code_start, idx, code_lang])
             continue
         if in_code:
             continue
-        if not s:
+        if not s or (s.startswith("<!--") and s.endswith("-->")):
             flush_para(idx - 1)
             flush_table(idx - 1)
             flush_list(idx - 1)
             continue
-        if s.startswith("# "):
+        if s.startswith("!["):
             flush_para(idx - 1); flush_table(idx - 1); flush_list(idx - 1)
-            blocks.append([0, idx, idx, s[2:46].strip()])
+            m_img = re.match(r"!\[([^\]]*)\]", s)
+            blocks.append([7, idx, idx, (m_img.group(1)[:42] if m_img and m_img.group(1) else "image")])
+        elif s.startswith("# "):
+            flush_para(idx - 1); flush_table(idx - 1); flush_list(idx - 1)
+            blocks.append([0, idx, idx, _clean_md_snippet(s[2:], 52)])
         elif s.startswith("## "):
             flush_para(idx - 1); flush_table(idx - 1); flush_list(idx - 1)
-            blocks.append([1, idx, idx, s[3:46].strip()])
+            blocks.append([1, idx, idx, _clean_md_snippet(s[3:], 52)])
         elif s.startswith("### "):
             flush_para(idx - 1); flush_table(idx - 1); flush_list(idx - 1)
-            blocks.append([2, idx, idx, s[4:46].strip()])
+            blocks.append([2, idx, idx, _clean_md_snippet(s[4:], 52)])
         elif s.startswith("|") and "|" in s[1:]:
             flush_para(idx - 1); flush_list(idx - 1)
             if table_start is None:
                 table_start = idx
+                cells = [c.strip() for c in s.strip("|").split("|") if c.strip()]
+                table_hdr = " | ".join(cells[:4])[:56]
         elif s.startswith(("- ", "* ", "1. ", "2. ")):
             flush_para(idx - 1); flush_table(idx - 1)
             if list_start is None:
                 list_start = idx
+                list_txt = _clean_md_snippet(re.sub(r"^([-*]|\d+\.)\s+", "", s), 56)
         else:
             flush_table(idx - 1); flush_list(idx - 1)
             if para_start is None:
                 para_start = idx
+                para_txt = _clean_md_snippet(s, 58)
 
     n_ln = len(lines)
     flush_para(n_ln); flush_table(n_ln); flush_list(n_ln)
     if in_code:
-        blocks.append([4, code_start, n_ln, "code"])
+        blocks.append([7 if code_lang == "mermaid" else 4, code_start, n_ln, code_lang])
 
     if len(blocks) > max_blocks:
-        # Preserve ALL H1/H2 headings and evenly sample body blocks
-        heads = [b for b in blocks if b[0] in (0, 1)]
-        rest = [b for b in blocks if b[0] not in (0, 1)]
-        budget = max(8, max_blocks - len(heads[:18]))
+        # Preserve frontmatter + H1/H2 headings + tables/images and evenly sample prose blocks
+        pri = [b for b in blocks if b[0] in (0, 1, 8)]
+        rest = [b for b in blocks if b[0] not in (0, 1, 8)]
+        keep_pri = pri[:24]
+        budget = max(12, max_blocks - len(keep_pri))
         step = max(1, len(rest) // budget)
-        blocks = sorted(heads[:18] + rest[::step][:budget], key=lambda b: b[1])
+        blocks = sorted(keep_pri + rest[::step][:budget], key=lambda b: b[1])
     return blocks
 
 

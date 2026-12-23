@@ -75,18 +75,34 @@
       if (f.ax & 4) axNames.push("Quot.sound");
       if (f.ax & 8) axNames.push("sorryAx");
     }
+    const statusChip =
+      f.st === "sorry"
+        ? `<span class="ht-status-chip is-danger">★ Open sorry</span>`
+        : f.cyc
+          ? `<span class="ht-status-chip is-danger">↻ SCC Cycle</span>`
+          : ds.isDag && f.st
+            ? `<span class="ht-status-chip">${f.st}</span>`
+            : `<span class="ht-status-chip">L${f.l} · ${f.sh}</span>`;
+
     return {
       title: f.n,
       path: `${f.p}  ·  ${g}`,
       html:
-        `<span style="display:inline-flex;align-items:center;gap:4px;font-weight:700;color:${famCol}"><span style="width:7px;height:7px;border-radius:50%;background:${famCol};display:inline-block"></span>${famLabel}</span> · ` +
-        `<b>${f.loc.toLocaleString()} LOC</b> · <b>${f.sc}</b> ${ds.isDag ? "decls" : "symbols"} · ` +
-        `Stratum <b>L${f.l}</b> · Shell: <b>${f.sh}</b>` +
-        (f.cyc ? ` · <span style="color:var(--danger);font-weight:700">in SCC cycle</span>` : "") +
-        (ds.isDag ? ` · Status: <b>${f.st}</b>` : "") +
-        `<br/>Direct: <b>↓${f.in}</b> in · <b>↑${f.out}</b> out · Watershed: <b>${f.wsi}</b> transitive dependents (${fmtK(f.wsl)} LOC)` +
+        `<div class="ht-fam-row">` +
+        `<span style="display:inline-flex;align-items:center;gap:5px;font-weight:700;font-size:12px;color:${famCol}"><span style="width:8px;height:8px;border-radius:50%;background:${famCol};display:inline-block"></span>${famLabel}</span>` +
+        statusChip +
+        `</div>` +
+        `<div class="ht-kpis">` +
+        `<div class="ht-kpi"><strong>${fmtK(f.loc)}</strong><span>Lines</span></div>` +
+        `<div class="ht-kpi"><strong>${f.sc > 0 ? fmtK(f.sc) : "—"}</strong><span>${ds.isDag ? "Decls" : "Syms"}</span></div>` +
+        `<div class="ht-kpi"><strong>↓${f.in} ↑${f.out}</strong><span>Direct</span></div>` +
+        `<div class="ht-kpi"><strong>${f.wsi > 0 ? `${f.wsi}f` : "0"}</strong><span>Blast</span></div>` +
+        `</div>` +
+        `<div class="ht-secondary">` +
+        (f.wsi > 0 ? `Watershed: <b>${f.wsi}</b> transitive dependents (${fmtK(f.wsl)} LOC)` : `Standalone / leaf in Stratum <b>L${f.l}</b> (${f.sh})`) +
         (kLines ? `<br/>Anatomy: ${kLines}` : "") +
-        (axNames.length ? `<br/>Axioms: <span style="font-family:var(--font-mono)">${axNames.join(", ")}</span>` : ""),
+        (axNames.length ? `<br/>Axioms: <span style="font-family:var(--font-mono)">${axNames.join(", ")}</span>` : "") +
+        `</div>`,
     };
   }
 

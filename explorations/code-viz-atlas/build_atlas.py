@@ -141,6 +141,12 @@ __CSS__
         <option value="time">Git Recency (Metabrowser File Age)</option>
         <option value="status">Cycles / Sorry Status</option>
       </select>
+      <span class="ctl-lbl">Text LOD</span>
+      <select class="select" id="sel-lod" title="Customize resolution threshold for rendering micro-text vs sketch lines on thumbnails and minimaps">
+        <option value="retina" selected>Retina Text</option>
+        <option value="ultra">Ultra Micro</option>
+        <option value="sketch">Editorial Sketch</option>
+      </select>
       <button type="button" class="btn" id="btn-theme">☾ Dark</button>
     </div>
   </div>
@@ -240,7 +246,14 @@ __CSS__
     </div>
     <div class="reader-body">
       <div class="reader-minimap-col" id="reader-minimap-col" title="Click or drag anywhere on the document minimap to scroll">
-        <div class="reader-minimap-hdr">MAP</div>
+        <div class="reader-minimap-bar">
+          <span class="reader-minimap-hdr">MAP</span>
+          <select class="minimap-lod-sel" id="reader-lod-sel" aria-label="Minimap text resolution">
+            <option value="retina">Retina</option>
+            <option value="ultra">Ultra</option>
+            <option value="sketch">Sketch</option>
+          </select>
+        </div>
         <div class="reader-minimap-wrap" id="reader-minimap-wrap">
           <canvas id="reader-minimap-canvas"></canvas>
           <div class="reader-minimap-vp" id="reader-minimap-vp"></div>

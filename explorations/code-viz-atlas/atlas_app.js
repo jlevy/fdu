@@ -268,6 +268,7 @@
     let activeDsKey = "fdu_full";
     let isDark = false;
     let colorMode = "group";
+    let lodMode = "retina";
     let timeT = 1.0;
     let playing = false;
     let playRaf = null;
@@ -330,13 +331,15 @@
 
     // ── Lazy Full-Document Content Provider (Gzipped Offline Archive / Live Hook) ─
     let contentArchivePromise = null;
+    let contentArchiveCache = null;
 
     async function loadContentArchive() {
+      if (contentArchiveCache) return contentArchiveCache;
       if (contentArchivePromise) return contentArchivePromise;
       contentArchivePromise = (async () => {
         const el = document.getElementById("atlas-content-gz");
         const b64 = (el && el.textContent || "").trim();
-        if (!b64) return {};
+        if (!b64) { contentArchiveCache = {}; return contentArchiveCache; }
         try {
           const bin = atob(b64);
           const bytes = new Uint8Array(bin.length);
@@ -347,14 +350,24 @@
             writer.write(bytes);
             writer.close();
             const txt = await new Response(dsStream.readable).text();
-            return JSON.parse(txt);
+            contentArchiveCache = JSON.parse(txt);
+            return contentArchiveCache;
           }
         } catch (err) {
           console.warn("Failed to decompress embedded full-content archive:", err);
         }
-        return {};
+        contentArchiveCache = {};
+        return contentArchiveCache;
       })();
       return contentArchivePromise;
+    }
+
+    function getCachedFullFileText(f) {
+      if (!contentArchiveCache || !f) return null;
+      const ck = f.ck || f.p;
+      if (typeof contentArchiveCache[ck] === "string") return contentArchiveCache[ck];
+      if (typeof contentArchiveCache[f.p] === "string") return contentArchiveCache[f.p];
+      return null;
     }
 
     async function loadFullFileText(f, ds) {
@@ -385,8 +398,11 @@
     let readerOpen = false;
     let readerOpenSeq = 0;
     let readerActiveFile = null;
+    let readerActiveRawText = null;
     let readerLastOrigin = null;
     let activeCodePager = null;
+    let minimapGeom = null;
+    let readerDocBlocks = [];
 
     function escHtml(s) {
       return String(s || "")
@@ -452,58 +468,93 @@
       return out.replace(/\x00C(\d+)\x00/g, (_, idx) => codeSlots[Number(idx)] || "");
     }
 
+    function renderFrontmatterHtml(fmLines, endLn) {
+      const important = ["status", "verdict", "outcome", "date", "type", "bead", "issue", "regime", "target", "delta", "effect", "author"];
+      const kv = [];
+      for (const ln of fmLines) {
+        const m = ln.match(/^([A-Za-z0-9_-]+):\s*(.+)$/);
+        if (!m) continue;
+        const k = m[1].trim();
+        const kl = k.toLowerCase();
+        const v = m[2].trim().replace(/^['"]|['"]$/g, "");
+        if (v && important.includes(kl)) kv.push({ k, kl, v });
+      }
+      const clsFor = (kl, v) => {
+        const vl = v.toLowerCase();
+        if (kl === "status" || kl === "verdict" || kl === "outcome") {
+          if (/kept|pass|active|proved|complete|done|accept/.test(vl)) return " is-ok";
+          if (/reject|fail|block|regress|sorry|error/.test(vl)) return " is-danger";
+          if (/draft|pending|inconclusive|partial|warn/.test(vl)) return " is-warn";
+          return " is-accent";
+        }
+        if (kl === "bead" || kl === "issue") return " is-accent";
+        return "";
+      };
+      const strip = kv.length
+        ? `<div class="md-meta-strip">${kv.map((x) => `<span class="md-meta-item"><span class="md-meta-key">${escHtml(x.k)}</span><span class="md-meta-val${clsFor(x.kl, x.v)}">${escHtml(x.v)}</span></span>`).join("")}</div>`
+        : "";
+      return `<details class="md-fm" data-ln-start="1" data-ln-end="${endLn}">${strip}<summary>Full YAML Frontmatter (${fmLines.length} lines)</summary><pre>${escHtml(fmLines.join("\n"))}</pre></details>`;
+    }
+
     function renderFullMarkdownHtml(rawText, f) {
       const parts = ['<article class="md-reader">'];
       const headings = [];
+      let totalLines = Math.max(1, f.loc || 1);
       if (typeof rawText === "string" && rawText.length > 0) {
         const lines = rawText.replace(/\r\n/g, "\n").split("\n");
+        totalLines = Math.max(1, lines.length);
         let idx = 0;
 
-        // Collapsible YAML frontmatter block so H1 title stays immediately prominent!
         if (lines[0] && lines[0].trim() === "---") {
           let fmEnd = -1;
           for (let j = 1; j < Math.min(lines.length, 80); j++) {
             if (lines[j].trim() === "---") { fmEnd = j; break; }
           }
           if (fmEnd > 0) {
-            const fmBody = lines.slice(1, fmEnd).join("\n");
-            parts.push(`<details class="md-fm"><summary>Frontmatter (${fmEnd - 1} lines)</summary><pre>${escHtml(fmBody)}</pre></details>`);
+            parts.push(renderFrontmatterHtml(lines.slice(1, fmEnd), fmEnd + 1));
             idx = fmEnd + 1;
           }
         }
 
         let inCode = false;
         let codeLang = "";
+        let codeStartLn = 1;
         let codeBuf = [];
+        let paraStartLn = 1;
         let paraBuf = [];
         let listType = null;
+        let listStartLn = 1;
+        let listItems = [];
+        let quoteStartLn = 1;
         let quoteBuf = [];
+        let tableStartLn = 1;
         let tableBuf = [];
 
-        const flushPara = () => {
+        const flushPara = (endLn) => {
           if (paraBuf.length) {
-            parts.push(`<p>${formatInlineMd(paraBuf.join(" "))}</p>`);
+            parts.push(`<p data-ln-start="${paraStartLn}" data-ln-end="${endLn}">${formatInlineMd(paraBuf.join(" "))}</p>`);
             paraBuf = [];
           }
         };
-        const flushList = () => {
-          if (listType) {
-            parts.push(`</${listType}>`);
+        const flushList = (endLn) => {
+          if (listType && listItems.length) {
+            parts.push(`<${listType} data-ln-start="${listStartLn}" data-ln-end="${endLn}">${listItems.join("")}</${listType}>`);
             listType = null;
+            listItems = [];
           }
         };
-        const flushQuote = () => {
+        const flushQuote = (endLn) => {
           if (quoteBuf.length) {
-            parts.push(`<blockquote><p>${formatInlineMd(quoteBuf.join(" "))}</p></blockquote>`);
+            parts.push(`<blockquote data-ln-start="${quoteStartLn}" data-ln-end="${endLn}"><p>${formatInlineMd(quoteBuf.join(" "))}</p></blockquote>`);
             quoteBuf = [];
           }
         };
-        const flushTable = () => {
+        const flushTable = (endLn) => {
           if (!tableBuf.length) return;
           const parseRow = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
           const rows = tableBuf.map(parseRow);
           let hasSep = rows.length >= 2 && rows[1].every((c) => /^:?-{2,}:?$/.test(c));
-          parts.push("<table>");
+          parts.push(`<table data-ln-start="${tableStartLn}" data-ln-end="${endLn}">`);
           if (hasSep) {
             parts.push("<thead><tr>" + rows[0].map((c) => `<th>${formatInlineMd(c)}</th>`).join("") + "</tr></thead>");
             parts.push("<tbody>");
@@ -521,7 +572,7 @@
           parts.push("</table>");
           tableBuf = [];
         };
-        const flushAll = () => { flushPara(); flushList(); flushQuote(); flushTable(); };
+        const flushAll = (endLn) => { flushPara(endLn); flushList(endLn); flushQuote(endLn); flushTable(endLn); };
 
         for (; idx < lines.length; idx++) {
           const raw = lines[idx];
@@ -529,86 +580,90 @@
           const t = raw.trim();
 
           if (t.startsWith("```") || t.startsWith("~~~")) {
-            flushAll();
+            flushAll(Math.max(1, ln - 1));
             if (!inCode) {
               inCode = true;
+              codeStartLn = ln;
               codeLang = t.slice(3).trim().toLowerCase();
               codeBuf = [];
             } else {
               inCode = false;
               const hi = codeBuf.map((cl) => highlightCodeLine(cl, codeLang || "rust")).join("\n");
-              parts.push(`<pre><code>${hi}</code></pre>`);
+              parts.push(`<pre data-ln-start="${codeStartLn}" data-ln-end="${ln}"><code>${hi}</code></pre>`);
             }
             continue;
           }
           if (inCode) { codeBuf.push(raw); continue; }
           if (t.startsWith("<!--") && t.endsWith("-->")) continue;
 
-          if (!t) { flushAll(); continue; }
-          if (/^([-*_]){3,}$/.test(t)) { flushAll(); parts.push("<hr />"); continue; }
+          if (!t) { flushAll(Math.max(1, ln - 1)); continue; }
+          if (/^([-*_]){3,}$/.test(t)) { flushAll(Math.max(1, ln - 1)); parts.push(`<hr data-ln-start="${ln}" data-ln-end="${ln}" />`); continue; }
 
           const hm = t.match(/^(#{1,4})\s+(.+)$/);
           if (hm) {
-            flushAll();
+            flushAll(Math.max(1, ln - 1));
             const lvl = hm[1].length;
             const titleTxt = hm[2].trim();
             const secId = `sec-L${ln}`;
             headings.push({ lvl, ln, id: secId, text: titleTxt.replace(/`|\*\*/g, "") });
-            parts.push(`<h${lvl} id="${secId}">${formatInlineMd(titleTxt)}<span class="md-ln-tag">L${ln}</span></h${lvl}>`);
+            parts.push(`<h${lvl} id="${secId}" data-ln-start="${ln}" data-ln-end="${ln}">${formatInlineMd(titleTxt)}<span class="md-ln-tag">L${ln}</span></h${lvl}>`);
             continue;
           }
 
           if (t.startsWith("|") && t.includes("|", 1)) {
-            flushPara(); flushList(); flushQuote();
+            flushPara(Math.max(1, ln - 1)); flushList(Math.max(1, ln - 1)); flushQuote(Math.max(1, ln - 1));
+            if (!tableBuf.length) tableStartLn = ln;
             tableBuf.push(t);
             continue;
           }
-          flushTable();
+          flushTable(Math.max(1, ln - 1));
 
           if (t.startsWith(">")) {
-            flushPara(); flushList();
+            flushPara(Math.max(1, ln - 1)); flushList(Math.max(1, ln - 1));
+            if (!quoteBuf.length) quoteStartLn = ln;
             quoteBuf.push(t.replace(/^>\s?/, ""));
             continue;
           }
-          flushQuote();
+          flushQuote(Math.max(1, ln - 1));
 
           const ulm = t.match(/^[-*+]\s+(.+)$/);
           if (ulm) {
-            flushPara();
-            if (listType !== "ul") { flushList(); listType = "ul"; parts.push("<ul>"); }
-            parts.push(`<li>${formatInlineMd(ulm[1])}</li>`);
+            flushPara(Math.max(1, ln - 1));
+            if (listType !== "ul") { flushList(Math.max(1, ln - 1)); listType = "ul"; listStartLn = ln; }
+            listItems.push(`<li>${formatInlineMd(ulm[1])}</li>`);
             continue;
           }
           const olm = t.match(/^\d+\.\s+(.+)$/);
           if (olm) {
-            flushPara();
-            if (listType !== "ol") { flushList(); listType = "ol"; parts.push("<ol>"); }
-            parts.push(`<li>${formatInlineMd(olm[1])}</li>`);
+            flushPara(Math.max(1, ln - 1));
+            if (listType !== "ol") { flushList(Math.max(1, ln - 1)); listType = "ol"; listStartLn = ln; }
+            listItems.push(`<li>${formatInlineMd(olm[1])}</li>`);
             continue;
           }
-          flushList();
+          flushList(Math.max(1, ln - 1));
+          if (!paraBuf.length) paraStartLn = ln;
           paraBuf.push(t);
         }
-        flushAll();
+        flushAll(lines.length);
         if (inCode && codeBuf.length) {
-          parts.push(`<pre><code>${escHtml(codeBuf.join("\n"))}</code></pre>`);
+          parts.push(`<pre data-ln-start="${codeStartLn}" data-ln-end="${lines.length}"><code>${escHtml(codeBuf.join("\n"))}</code></pre>`);
         }
       } else if (f.doc && f.doc.length > 0) {
         for (const [bType, l0, l1, txt] of f.doc) {
           const secId = `sec-L${l0}`;
           if (bType <= 2) headings.push({ lvl: bType + 1, ln: l0, id: secId, text: txt || f.n });
-          if (bType === 0) parts.push(`<h1 id="${secId}">${escHtml(txt || f.n)}<span class="md-ln-tag">L${l0}</span></h1>`);
-          else if (bType === 1) parts.push(`<h2 id="${secId}">${escHtml(txt || "Section")}<span class="md-ln-tag">L${l0}</span></h2>`);
-          else if (bType === 2) parts.push(`<h3 id="${secId}">${escHtml(txt || "Subsection")}<span class="md-ln-tag">L${l0}</span></h3>`);
-          else if (bType === 4) parts.push(`<pre>// Code fence (lines ${l0}–${l1}${txt ? ` · ${escHtml(txt)}` : ""})</pre>`);
-          else if (bType === 5) parts.push(`<p><em>Structured Markdown table (lines ${l0}–${l1})</em></p>`);
-          else parts.push(`<p style="color:var(--text-muted)">Prose / list block · lines ${l0}–${l1}</p>`);
+          if (bType === 0) parts.push(`<h1 id="${secId}" data-ln-start="${l0}" data-ln-end="${l1}">${escHtml(txt || f.n)}<span class="md-ln-tag">L${l0}</span></h1>`);
+          else if (bType === 1) parts.push(`<h2 id="${secId}" data-ln-start="${l0}" data-ln-end="${l1}">${escHtml(txt || "Section")}<span class="md-ln-tag">L${l0}</span></h2>`);
+          else if (bType === 2) parts.push(`<h3 id="${secId}" data-ln-start="${l0}" data-ln-end="${l1}">${escHtml(txt || "Subsection")}<span class="md-ln-tag">L${l0}</span></h3>`);
+          else if (bType === 4) parts.push(`<pre data-ln-start="${l0}" data-ln-end="${l1}">// Code fence (lines ${l0}–${l1}${txt ? ` · ${escHtml(txt)}` : ""})</pre>`);
+          else if (bType === 5) parts.push(`<p data-ln-start="${l0}" data-ln-end="${l1}"><em>Structured Markdown table (lines ${l0}–${l1})</em></p>`);
+          else parts.push(`<p data-ln-start="${l0}" data-ln-end="${l1}" style="color:var(--text-muted)">${escHtml(txt || `Prose / list block · lines ${l0}–${l1}`)}</p>`);
         }
       } else {
-        parts.push(`<h1>${escHtml(f.n)}</h1><p>Document file (${f.loc.toLocaleString()} lines) at <code>${escHtml(f.p)}</code>.</p>`);
+        parts.push(`<h1 data-ln-start="1" data-ln-end="1">${escHtml(f.n)}</h1><p data-ln-start="1" data-ln-end="${totalLines}">Document file (${f.loc.toLocaleString()} lines) at <code>${escHtml(f.p)}</code>.</p>`);
       }
       parts.push("</article>");
-      return { html: parts.join(""), headings };
+      return { html: parts.join(""), headings, totalLines };
     }
 
     function mountFullCodeViewer(rawText, f, ds) {
@@ -676,26 +731,86 @@
       };
     }
 
-    // ── Synchronized Left-Hand Document Minimap inside Level 3 Reader ───────
+    // ── Line-Accurate Synchronized Left-Hand Document Minimap inside Level 3 Reader ─
+    function computeVisibleLineSpan() {
+      const total = Math.max(1, (minimapGeom && minimapGeom.totalLines) || (activeCodePager && activeCodePager.totalLines) || (readerActiveFile && readerActiveFile.loc) || 1);
+      const scrollTop = readerMain.scrollTop;
+      const viewH = Math.max(1, readerMain.clientHeight);
+      const scrollBot = scrollTop + viewH;
+
+      // 1. Code/Data viewer: measure true rendered row height against FULL totalLines (not mounted-chunk scrollHeight!)
+      if (activeCodePager) {
+        const tbody = document.getElementById("reader-src-tbody");
+        const nRendered = tbody ? tbody.children.length : 0;
+        if (tbody && nRendered > 0) {
+          const avgRowH = Math.max(12, tbody.offsetHeight / nRendered);
+          const tableTop = tbody.offsetTop || 0;
+          const topLn = Math.max(1, Math.min(total, 1 + Math.max(0, scrollTop - tableTop) / avgRowH));
+          const botLn = Math.max(topLn + 1, Math.min(total, 1 + Math.max(0, scrollBot - tableTop) / avgRowH));
+          return { topLn, botLn, total };
+        }
+      }
+
+      // 2. Markdown viewer: inspect actual [data-ln-start][data-ln-end] DOM blocks so viewport aligns pixel-for-pixel!
+      if (readerDocBlocks.length > 0) {
+        const mainRectTop = readerMain.getBoundingClientRect().top;
+        const lineAtY = (targetScrollY) => {
+          const relY = targetScrollY - scrollTop; // viewport-relative inside readerMain
+          let lo = 0, hi = readerDocBlocks.length - 1;
+          while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            const bRect = readerDocBlocks[mid].el.getBoundingClientRect();
+            const bBot = bRect.bottom - mainRectTop;
+            if (bBot < relY) lo = mid + 1;
+            else hi = mid;
+          }
+          const blk = readerDocBlocks[lo];
+          const r = blk.el.getBoundingClientRect();
+          const bTop = r.top - mainRectTop;
+          const bH = Math.max(1, r.height);
+          const frac = Math.max(0, Math.min(1, (relY - bTop) / bH));
+          return blk.l0 + frac * Math.max(0, blk.l1 - blk.l0);
+        };
+        const topLn = Math.max(1, Math.min(total, lineAtY(scrollTop)));
+        const botLn = Math.max(topLn + 1, Math.min(total, lineAtY(scrollBot)));
+        return { topLn, botLn, total };
+      }
+
+      // Fallback ratio
+      const sh = Math.max(1, readerMain.scrollHeight);
+      const topLn = 1 + (scrollTop / sh) * (total - 1);
+      const botLn = Math.min(total, 1 + (scrollBot / sh) * (total - 1));
+      return { topLn, botLn, total };
+    }
+
     function syncMinimapViewport() {
       if (!readerOpen || !readerMinimapWrap || !readerMinimapVp) return;
       const mh = readerMinimapWrap.clientHeight || 300;
-      const sh = Math.max(1, readerMain.scrollHeight);
-      const ch = Math.max(1, readerMain.clientHeight);
-      const st = readerMain.scrollTop;
-      const vpH = Math.max(18, Math.min(mh, (ch / sh) * mh));
-      const maxTop = Math.max(0, mh - vpH);
-      const frac = sh > ch ? st / (sh - ch) : 0;
+      const cTop = minimapGeom ? minimapGeom.contentTop : 18;
+      const cBot = minimapGeom ? minimapGeom.contentBottom : mh - 15;
+      const cH = Math.max(20, cBot - cTop);
+
+      const { topLn, botLn, total } = computeVisibleLineSpan();
+      const fTop = Math.max(0, Math.min(1, (topLn - 1) / Math.max(1, total)));
+      const fBot = Math.max(fTop, Math.min(1, botLn / Math.max(1, total)));
+      const rawH = (fBot - fTop) * cH;
+      const vpH = Math.max(14, Math.min(cH, rawH));
+      const maxTop = Math.max(cTop, cBot - vpH);
+      const vpTop = Math.max(cTop, Math.min(maxTop, cTop + fTop * cH));
+
       readerMinimapVp.style.height = `${Math.round(vpH)}px`;
-      readerMinimapVp.style.top = `${Math.round(frac * maxTop)}px`;
+      readerMinimapVp.style.top = `${Math.round(vpTop)}px`;
     }
 
-    function renderReaderMinimap(f, ds) {
+    function renderReaderMinimap(f, ds, rawText) {
       if (!readerMinimapCanvas || !readerMinimapWrap || !global.AtlasViews.drawLongThumbnail) return;
-      const h = Math.max(220, readerMinimapWrap.clientHeight || 540);
-      global.AtlasViews.drawLongThumbnail(readerMinimapCanvas, f, ds, getPalette(isDark), {
-        width: 118,
+      const h = Math.max(240, readerMinimapWrap.clientHeight || 620);
+      minimapGeom = global.AtlasViews.drawLongThumbnail(readerMinimapCanvas, f, ds, getPalette(isDark), {
+        width: 134,
         height: h,
+        rawText: typeof rawText === "string" ? rawText : getCachedFullFileText(f),
+        lod: lodMode,
+        isMinimap: true,
       });
       syncMinimapViewport();
     }
@@ -704,12 +819,32 @@
     function scrubReaderFromMinimap(clientY) {
       if (!readerMinimapWrap) return;
       const r = readerMinimapWrap.getBoundingClientRect();
-      const frac = Math.max(0, Math.min(1, (clientY - r.top) / Math.max(1, r.height)));
-      if (activeCodePager && activeCodePager.hasMore() && frac > 0.7) {
-        activeCodePager.appendNext();
+      const cTop = minimapGeom ? minimapGeom.contentTop : 18;
+      const cBot = minimapGeom ? minimapGeom.contentBottom : r.height - 15;
+      const cH = Math.max(20, cBot - cTop);
+      const frac = Math.max(0, Math.min(1, (clientY - r.top - cTop) / cH));
+      const total = Math.max(1, (minimapGeom && minimapGeom.totalLines) || 1);
+      const targetLn = Math.max(1, Math.min(total, Math.round(1 + frac * (total - 1))));
+
+      if (activeCodePager) {
+        activeCodePager.ensureLine(targetLn);
+        const rowEl = document.getElementById(`L${targetLn}`);
+        if (rowEl) {
+          readerMain.scrollTop = Math.max(0, rowEl.offsetTop - readerMain.clientHeight * 0.25);
+        }
+      } else if (readerDocBlocks.length > 0) {
+        let best = readerDocBlocks[0];
+        for (let i = 0; i < readerDocBlocks.length; i++) {
+          best = readerDocBlocks[i];
+          if (best.l1 >= targetLn) break;
+        }
+        const bSpan = Math.max(1, best.l1 - best.l0);
+        const intra = Math.max(0, Math.min(1, (targetLn - best.l0) / bSpan));
+        readerMain.scrollTop = Math.max(0, best.el.offsetTop + intra * best.el.offsetHeight - readerMain.clientHeight * 0.18);
+      } else {
+        const maxScroll = Math.max(0, readerMain.scrollHeight - readerMain.clientHeight);
+        readerMain.scrollTop = frac * maxScroll;
       }
-      const maxScroll = Math.max(0, readerMain.scrollHeight - readerMain.clientHeight);
-      readerMain.scrollTop = frac * maxScroll;
       syncMinimapViewport();
     }
     if (readerMinimapWrap) {
@@ -788,7 +923,9 @@
 
       hideHoverNow();
       activeCodePager = null;
+      readerDocBlocks = [];
       readerActiveFile = f;
+      readerActiveRawText = getCachedFullFileText(f);
 
       const modeKey = isDark ? "dark" : "light";
       const famEntry = ds.ftPalette?.[f.fam];
@@ -799,7 +936,18 @@
       readerFamPill.style.color = famCol;
       readerTitle.textContent = f.n;
       readerPath.textContent = `${f.p}  ·  ${ds.groups[f.g]?.label || f.g}  ·  Stratum L${f.l} (${f.sh})`;
-      readerStats.textContent = `${f.loc.toLocaleString()} LOC · ${f.sc} ${ds.isDag ? "decls" : "syms"} · ↓${f.in} ↑${f.out}`;
+      const kpis = [
+        `<span class="reader-kpi"><strong>${f.loc.toLocaleString()}</strong><span>LOC</span></span>`,
+        f.sc > 0 ? `<span class="reader-kpi"><strong>${f.sc.toLocaleString()}</strong><span>${ds.isDag ? "Decls" : "Syms"}</span></span>` : "",
+        `<span class="reader-kpi"><strong>↓${f.in} ↑${f.out}</strong><span>Direct</span></span>`,
+        f.wsi > 0 ? `<span class="reader-kpi"><strong>${f.wsi}f</strong><span>Blast</span></span>` : "",
+        f.st === "sorry"
+          ? `<span class="reader-kpi is-alert"><strong>★ SORRY</strong></span>`
+          : f.cyc
+            ? `<span class="reader-kpi is-alert"><strong>↻ SCC</strong></span>`
+            : "",
+      ].filter(Boolean);
+      readerStats.innerHTML = kpis.join("");
 
       readerMain.innerHTML = `<div style="padding:28px 0;color:var(--text-muted);font-size:13px">Loading full document…</div>`;
       readerMain.scrollTop = 0;
@@ -810,23 +958,28 @@
         runFlipExpand(thumbOrigin);
       }
 
-      // Render left-hand synchronized minimap of this exact object immediately!
-      requestAnimationFrame(() => renderReaderMinimap(f, ds));
-
-      // Lazily decompress full document text (cached after first open!)
+      // Lazily decompress full document text (cached immediately after idle warm or first open!)
       const rawText = await loadFullFileText(f, ds);
       if (seq !== readerOpenSeq || !readerOpen) return;
+      readerActiveRawText = rawText;
 
       let mdHeadings = [];
       if (f.cat === "doc") {
         const res = renderFullMarkdownHtml(rawText, f);
         readerMain.innerHTML = res.html;
         mdHeadings = res.headings;
+        readerDocBlocks = Array.from(readerMain.querySelectorAll("[data-ln-start]")).map((el) => ({
+          el,
+          l0: Number(el.dataset.lnStart) || 1,
+          l1: Number(el.dataset.lnEnd) || Number(el.dataset.lnStart) || 1,
+        }));
       } else {
         mountFullCodeViewer(rawText, f, ds);
       }
       readerMain.scrollTop = 0;
-      requestAnimationFrame(() => syncMinimapViewport());
+
+      // Render left-hand synchronized minimap from the ACTUAL full rawText!
+      requestAnimationFrame(() => renderReaderMinimap(f, ds, rawText));
 
       // Build Right Sidebar: Clickable Outline / TOC + Clickable Inbound/Outbound Dependencies
       const adj = global.AtlasViews._util.buildAdjacency(ds);
@@ -1137,10 +1290,14 @@
 
       if (f && global.AtlasViews.drawLongThumbnail) {
         hoverThumbCol.classList.remove("is-empty");
-        const tKey = `${activeDsKey}:${f.i}:${isDark}`;
+        const rawTxt = getCachedFullFileText(f);
+        const tKey = `${activeDsKey}:${f.i}:${isDark}:${lodMode}:${rawTxt ? 1 : 0}`;
         if (tKey !== lastThumbKey) {
           lastThumbKey = tKey;
-          global.AtlasViews.drawLongThumbnail(hoverThumbCanvas, f, ds, getPalette(isDark));
+          global.AtlasViews.drawLongThumbnail(hoverThumbCanvas, f, ds, getPalette(isDark), {
+            rawText: rawTxt,
+            lod: lodMode,
+          });
           hoverThumbCap.textContent =
             f.cat === "doc"
               ? `DOC PAGE · ${f.loc}L`
@@ -1196,6 +1353,7 @@
 
     function syncSharedState(st) {
       st.colorMode = colorMode;
+      st.lodMode = lodMode;
       st.activeCats = activeCats;
       st.timeT = timeT;
     }
@@ -1287,6 +1445,7 @@
         const animate = !!(opts && opts.animate) && hasPainted && !playing && !prefersReducedMotion();
         const duration = (opts && opts.duration) || 155;
         syncSharedState(st);
+        st.viewZoom = viewZoom;
 
         const rect = canvas.parentElement.getBoundingClientRect();
         const w = Math.max(300, Math.round(rect.width));
@@ -1766,6 +1925,21 @@
       redrawAll(true);
     });
 
+    const selLod = document.getElementById("sel-lod");
+    const readerLodSel = document.getElementById("reader-lod-sel");
+    function setLodMode(nextMode) {
+      lodMode = nextMode || "retina";
+      if (selLod && selLod.value !== lodMode) selLod.value = lodMode;
+      if (readerLodSel && readerLodSel.value !== lodMode) readerLodSel.value = lodMode;
+      lastThumbKey = null;
+      redrawAll(false);
+      if (readerOpen && readerActiveFile) {
+        renderReaderMinimap(readerActiveFile, DATASETS[activeDsKey], readerActiveRawText);
+      }
+    }
+    if (selLod) selLod.addEventListener("change", (ev) => setLodMode(ev.target.value));
+    if (readerLodSel) readerLodSel.addEventListener("change", (ev) => setLodMode(ev.target.value));
+
     document.querySelectorAll("button[data-cat]").forEach((pill) => {
       pill.addEventListener("click", () => {
         const c = pill.dataset.cat;
@@ -1785,7 +1959,7 @@
       renderDistBar();
       redrawAll(true);
       if (readerOpen && readerActiveFile) {
-        renderReaderMinimap(readerActiveFile, DATASETS[activeDsKey]);
+        renderReaderMinimap(readerActiveFile, DATASETS[activeDsKey], readerActiveRawText);
       }
     });
 
@@ -1793,7 +1967,7 @@
       hideHoverNow();
       redrawAll(false);
       if (readerOpen && readerActiveFile) {
-        renderReaderMinimap(readerActiveFile, DATASETS[activeDsKey]);
+        renderReaderMinimap(readerActiveFile, DATASETS[activeDsKey], readerActiveRawText);
       }
     });
 

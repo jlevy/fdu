@@ -57,12 +57,20 @@ to Principle 2 (**Prominence Is Proportional**):
 
 - **Self-Explaining Overview:** Surface the repository’s live file-type distribution bar
   and top family legend at rest so the color language requires no guesswork.
-- **Retina Micro-Legibility:** Do not degrade text into gray pixel bars prematurely on
-  Retina (`2×`/`3×`) displays.
-  Render real `PT Serif` section headers on small document thumbnails, landmark
-  declaration names on code cards, top schema keys on data cards, and anchor hub names
-  inside subsystem cards down to physical legibility limits (`4–5 px` CSS, or `8–15 px`
-  physical pixels).
+- **Customizable Level-of-Detail (LOD) Micro-Rendering:** Do not hardcode a single
+  cutoff where text turns into gray bars.
+  Expose independent resolution thresholds (`DOC_LOD_PRESETS`: `Retina Text`,
+  `Ultra Micro`, `Editorial Sketch`) controlling when titles (`minTitlePx`), section
+  headings (`minHeadingPx`), body prose (`minBodyPx`), table headers and cells
+  (`minTableTextPx`), inline figures and diagrams (`minImageBoxPx`), and code lines
+  (`minCodeTextPx`) resolve as real Retina micro-text (down to `2.0–2.6 px` CSS using
+  O(1) character clipping) versus clean sketch wireframes.
+  Pack vertical minimaps monotonically across the full line span with zero blank voids
+  and synchronize the viewport indicator against actual rendered source line ranges.
+- **Prominent Key Metadata:** Surface high-signal metadata fields—lines, symbol counts,
+  direct coupling, blast radius, cycle or `sorry` alerts, and key YAML frontmatter
+  fields (`status`, `verdict`, `outcome`, `date`, `bead`, `regime`)—in structured KPI
+  strips at the top of tooltips and document headers rather than burying them in prose.
 - **Honest Whole-Repo Accounting:** Never silently drop or randomly cap files.
   Account for every active file—including zero-edge docs and data—through structured
   strips, lagoons, or satellite halos.
