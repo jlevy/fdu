@@ -5,7 +5,7 @@ title: "Tier 2 Linux Cloud Execution: validate v0.8.0 -> post-Tier-1, refresh in
 kind: epic
 status: in_progress
 priority: 1
-version: 18
+version: 19
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
 delegate: claude-code@vm
 labels:
@@ -23,7 +23,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-23T19:01:53.079Z
-updated_at: 2026-12-23T21:30:07.257Z
+updated_at: 2026-12-23T21:59:59.011Z
 started_at: 2026-12-23T19:28:12.970Z
 ---
 Execute Performance Campaign 3 Tier 2 on a dedicated quiet Linux cloud instance (x86_64 or arm64, local ext4/xfs NVMe) following docs/project/guides/performance-tier-2-linux-handoff.md: Phase A paired validation (exp-249..exp-253), Phase B floor scoreboard (fdu-z2h6) + peer comparisons + Linux performance index (fdu-iwmq), Phase C Linux-only 1-hour blocks (H197/fdu-tzv3, H177, H170/fdu-lz25, conditional fdu-78q6, fdu-dmcv, fdu-pdne PGO), and Phase D public docs refresh (README.md#speed and docs/performance-measurements.md).
@@ -61,3 +61,6 @@ SEMVER: make semver-check passed as a patch against v0.8.0 at 9538a5bf (both cra
 AUTOMOUNT GAP CLOSED at 9538a5bf (2026-12-23 21:1x UTC): this supersedes "UNMET" and "AUTOMOUNT GAP ACCEPTED" above. Run as root in a qemu (software emulated) VM with Ubuntu kernel 6.8.0-163, all 7 volumes_automount tests passed, 0 skipped. The code that reads and decides automounts (linux_dents.rs, capacity, mount_table, query_volumes, watch) is unchanged from main; scan.rs only moved the walk loop into a function. Because it can be run, it is required again: at the FINAL head build the test binary and run scratchpad automount-vm/run.sh BINARY LABEL; needs 7 passed, 0 skipped. Say in the PR that it ran in an emulated VM. Add the recipe to linux-host-gate.md in the fixes PR.
 PROGRESS 2026-12-23 ~21:3x UTC: steps 1 done. Fixes are in draft PR #506 (head a5a4a448, base codex/perf-tier-2-linux-handoff). Review agent and gate agent are running at that head; review goes to #506 as a comment. #496-#504 were marked ready by the maintainer's account at 19:57 UTC; leave them so. NEXT: address review findings, then quiet Phase A plus uneven-roots and node-modules-dense cells at the final code head with nothing else running. The measurement checkout /var/tmp/fdu-tier2/wt-tier2 and its candidate build must be moved to that head first. If #506 joins Stack #505, see `tbd shortcut stacked-prs` (REST: repos/jlevy/fdu/stacks).
 PREP 21:3x UTC: subject uneven-roots (kernel + 5 small crates) made; run-phase-a.sh now also runs exp-254 (uneven roots) and exp-255 (node-modules-dense). Before the quiet run: move wt-tier2 to the final code head, nominate uneven-roots (`make perf-subjects`, as fdu) and commit the linux-x86_64 subjects document so the candidate is not stamped dirty.
+STATE 22:0x UTC. Review A of #506 (issuecomment-8010248105): not ready. The give-back cap repeats partial walks, so some shapes are up to 2x slower than v0.8.0 (A2, A3), and pooled analysis on one worker is slower for large files (A4, from #503). Redesign in progress (fdu-4aot): agent in /var/tmp/wt-promote, branch wip/roots-promote, promotes large roots in place. Fallback if it cannot meet the bar: remove the multi-root pool and keep v0.8.0's sequential route. The gate at a5a4a448 was stopped, since the code is changing. Local commit 1ec9bfc7 (parity recording) is unpushed; push it with the redesign. A8: #506 must be linked into Stack #505 (repos/jlevy/fdu/stacks?pull_request=506 returns []).
+SHAPE SWEEP of eabdadd9 vs v0.8.0 (scratchpad shapes.py, 44 cases): syscalls and JSON answers the same, peak RSS never higher. One slowdown survived repetition: --analyze code on 400-deep nesting +5% [2.8, 6.6], 800-deep +19%, none at 25-100. Callgrind shows 5% fewer instructions than v0.8.0 and equal counts in the two hot functions, so probably code layout. RECHECK with recheck.py and deep.py on the final build; if it persists, treat it as a regression and fix it.
+After the redesign: second review round (kind=follow-up) by an agent that did not write it, full gate, semver, shape sweep, then quiet Phase A, all at the same code head.
