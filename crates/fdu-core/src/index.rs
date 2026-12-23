@@ -120,19 +120,51 @@ std::thread_local! {
 pub const DEFAULT_JOURNAL_CAPACITY_BYTES: usize = 8 * 1024 * 1024;
 
 /// Identifier for an entry within an [`Index`] arena.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
+///
+/// Eight bytes, and so is an `Option<EntryId>`: the slot is stored complemented in a
+/// `NonZeroU32`, so the one slot number no arena reaches, `u32::MAX`, is the value that
+/// spells `None`, and every entry's parent link costs no tag. Ids order by slot, then
+/// generation.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EntryId {
-    slot: u32,
-    generation: u64,
+    /// `!slot`, never zero.
+    slot: std::num::NonZeroU32,
+    /// How many times the slot had been freed when this entry took it
+    /// (`Index::free` retires a slot rather than wrap this).
+    generation: u32,
 }
 
 impl EntryId {
     /// The root entry. Always present, never removed.
-    pub const ROOT: EntryId = EntryId { slot: 0, generation: 0 };
+    pub const ROOT: EntryId = EntryId::new(0, 0);
+
+    /// The id of the entry in arena slot `slot` at `generation`.
+    ///
+    /// # Panics
+    ///
+    /// For `u32::MAX`, the one slot number an id cannot name. An arena that long would
+    /// hold four billion entries.
+    const fn new(slot: u32, generation: u32) -> Self {
+        let Some(slot) = std::num::NonZeroU32::new(!slot) else {
+            panic!("index arena exceeded u32 capacity");
+        };
+        Self { slot, generation }
+    }
+
+    /// The id of the entry at an arena position, as [`Self::new`].
+    fn at(slot: usize, generation: u32) -> Self {
+        Self::new(u32::try_from(slot).expect("index arena exceeded u32 capacity"), generation)
+    }
+
+    /// The arena slot as a number.
+    #[inline]
+    const fn slot_number(self) -> u32 {
+        !self.slot.get()
+    }
 
     #[inline]
     const fn idx(self) -> usize {
-        self.slot as usize
+        self.slot_number() as usize
     }
 
     /// The arena slot this id names, for a reader that keeps one value per entry in a
@@ -146,8 +178,48 @@ impl EntryId {
     }
 }
 
+impl PartialOrd for EntryId {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for EntryId {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.slot_number(), self.generation).cmp(&(other.slot_number(), other.generation))
+    }
+}
+
+impl std::fmt::Debug for EntryId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("EntryId")
+            .field("slot", &self.slot_number())
+            .field("generation", &self.generation)
+            .finish()
+    }
+}
+
 /// Index-private extension identity.
 type ExtId = u32;
+
+/// An optional [`ExtId`] in four bytes rather than eight, as each entry stores it: the id
+/// is stored complemented, so the one id the interner never issues, `u32::MAX`, spells
+/// `None`.
+#[derive(Clone, Copy, Debug)]
+struct PackedExtId(Option<std::num::NonZeroU32>);
+
+impl PackedExtId {
+    fn new(id: Option<ExtId>) -> Self {
+        Self(id.map(|id| {
+            std::num::NonZeroU32::new(!id).expect("the extension interner never issues u32::MAX")
+        }))
+    }
+
+    fn get(self) -> Option<ExtId> {
+        self.0.map(|id| !id.get())
+    }
+}
 
 /// Per-extension tally within a roll-up.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -247,6 +319,142 @@ pub struct PartitionRollUpSummary {
     pub unignored: RollUpSummary,
 }
 
+/// Sorted contiguous `(ExtId, ExtTally)` table replacing `BTreeMap<ExtId, ExtTally>` in
+/// [`InternedRollUp`]. Preserves deterministic ascending `ExtId` ordering without
+/// per-directory B-tree heap nodes (32 bytes for a single extension vs ~192–384 bytes for
+/// a B-tree leaf node).
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+struct ExtTallyMap(Vec<(ExtId, ExtTally)>);
+
+impl ExtTallyMap {
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn iter(&self) -> std::slice::Iter<'_, (ExtId, ExtTally)> {
+        self.0.iter()
+    }
+
+    fn add_one(&mut self, ext: ExtId, size: u64, allocated: u64) {
+        self.add_tally(ext, ExtTally { files: 1, bytes: size, allocated });
+    }
+
+    fn add_tally(&mut self, ext: ExtId, tally: ExtTally) {
+        match self.0.binary_search_by_key(&ext, |&(id, _)| id) {
+            Ok(idx) => {
+                let slot = &mut self.0[idx].1;
+                slot.files += tally.files;
+                slot.bytes += tally.bytes;
+                slot.allocated += tally.allocated;
+            }
+            Err(idx) => {
+                self.0.insert(idx, (ext, tally));
+            }
+        }
+    }
+
+    fn sub_one(&mut self, ext: ExtId, size: u64, allocated: u64) {
+        self.sub_tally(ext, ExtTally { files: 1, bytes: size, allocated });
+    }
+
+    fn sub_tally(&mut self, ext: ExtId, tally: ExtTally) {
+        if let Ok(idx) = self.0.binary_search_by_key(&ext, |&(id, _)| id) {
+            let slot = &mut self.0[idx].1;
+            slot.files = slot.files.saturating_sub(tally.files);
+            slot.bytes = slot.bytes.saturating_sub(tally.bytes);
+            slot.allocated = slot.allocated.saturating_sub(tally.allocated);
+            if slot.files == 0 && slot.bytes == 0 && slot.allocated == 0 {
+                self.0.remove(idx);
+            }
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        if other.0.is_empty() {
+            return;
+        }
+        if self.0.is_empty() {
+            self.0.extend_from_slice(&other.0);
+            return;
+        }
+        if other.0.len() <= 4 {
+            for &(ext, tally) in &other.0 {
+                self.add_tally(ext, tally);
+            }
+            return;
+        }
+        let mut merged = Vec::with_capacity(self.0.len().max(other.0.len()));
+        let mut i = 0;
+        let mut j = 0;
+        while i < self.0.len() && j < other.0.len() {
+            let (left_id, left_tally) = self.0[i];
+            let (right_id, right_tally) = other.0[j];
+            match left_id.cmp(&right_id) {
+                std::cmp::Ordering::Less => {
+                    merged.push((left_id, left_tally));
+                    i += 1;
+                }
+                std::cmp::Ordering::Greater => {
+                    merged.push((right_id, right_tally));
+                    j += 1;
+                }
+                std::cmp::Ordering::Equal => {
+                    merged.push((
+                        left_id,
+                        ExtTally {
+                            files: left_tally.files + right_tally.files,
+                            bytes: left_tally.bytes + right_tally.bytes,
+                            allocated: left_tally.allocated + right_tally.allocated,
+                        },
+                    ));
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+        if i < self.0.len() {
+            merged.extend_from_slice(&self.0[i..]);
+        }
+        if j < other.0.len() {
+            merged.extend_from_slice(&other.0[j..]);
+        }
+        self.0 = merged;
+    }
+
+    fn unmerge(&mut self, other: &Self) {
+        if other.0.is_empty() || self.0.is_empty() {
+            return;
+        }
+        if other.0.len() <= 4 {
+            for &(ext, tally) in &other.0 {
+                self.sub_tally(ext, tally);
+            }
+            return;
+        }
+        let mut j = 0;
+        let mut write = 0;
+        for i in 0..self.0.len() {
+            let (left_id, mut tally) = self.0[i];
+            while j < other.0.len() && other.0[j].0 < left_id {
+                j += 1;
+            }
+            if j < other.0.len() && other.0[j].0 == left_id {
+                let removed = other.0[j].1;
+                tally.files = tally.files.saturating_sub(removed.files);
+                tally.bytes = tally.bytes.saturating_sub(removed.bytes);
+                tally.allocated = tally.allocated.saturating_sub(removed.allocated);
+                j += 1;
+            }
+            if tally.files != 0 || tally.bytes != 0 || tally.allocated != 0 {
+                self.0[write] = (left_id, tally);
+                write += 1;
+            }
+        }
+        self.0.truncate(write);
+    }
+}
+
 /// Hot-path aggregate state owned by one index.
 ///
 /// Integer extension keys make ancestor merges cheap, but they are meaningful only
@@ -261,17 +469,19 @@ struct InternedRollUp {
     allocated: u64,
     newest_mtime_ns: i64,
     newest_changed_ns: i64,
-    by_ext: BTreeMap<ExtId, ExtTally>,
+    by_ext: ExtTallyMap,
 }
 
 /// Hot-path form of the fixed `all` and `unignored` partitions.
 ///
 /// Dereferencing yields `all`, keeping existing unrestricted query code direct while
-/// mutation helpers update both partitions explicitly.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// mutation helpers update both partitions explicitly. `unignored` is stored lazily as
+/// `Option<Box<InternedRollUp>>` (`None` means identical to `all`), so directories with
+/// no ignored descendants allocate no second extension map and pay no duplicate merge.
+#[derive(Clone, Debug)]
 struct InternedPartitionRollUp {
     all: InternedRollUp,
-    unignored: InternedRollUp,
+    unignored: Option<Box<InternedRollUp>>,
     /// The newest time on each clock among every entry beneath the directory, of any kind:
     /// files, including those a folded index counted without keeping, symlinks, other
     /// entries, and directories by their own time. [`NO_ACTIVITY`] when nothing lies
@@ -299,6 +509,16 @@ struct InternedPartitionRollUp {
     newest_activity: Times,
 }
 
+impl PartialEq for InternedPartitionRollUp {
+    fn eq(&self, other: &Self) -> bool {
+        self.all == other.all
+            && self.unignored_ref() == other.unignored_ref()
+            && self.newest_activity == other.newest_activity
+    }
+}
+
+impl Eq for InternedPartitionRollUp {}
+
 /// [`InternedPartitionRollUp::newest_activity`] of a directory with nothing beneath it.
 ///
 /// Below every time, so a maximum absorbs it. It is also the value a time before 1677
@@ -308,11 +528,7 @@ const NO_ACTIVITY: Times = Times::NONE;
 
 impl Default for InternedPartitionRollUp {
     fn default() -> Self {
-        Self {
-            all: InternedRollUp::default(),
-            unignored: InternedRollUp::default(),
-            newest_activity: NO_ACTIVITY,
-        }
+        Self { all: InternedRollUp::default(), unignored: None, newest_activity: NO_ACTIVITY }
     }
 }
 
@@ -331,28 +547,108 @@ impl std::ops::DerefMut for InternedPartitionRollUp {
 }
 
 impl InternedPartitionRollUp {
+    fn unignored_ref(&self) -> &InternedRollUp {
+        self.unignored.as_deref().unwrap_or(&self.all)
+    }
+
     fn merge(&mut self, other: &Self) {
-        self.all.merge(&other.all);
-        self.unignored.merge(&other.unignored);
+        match (&mut self.unignored, &other.unignored) {
+            (None, None) => {
+                self.all.merge(&other.all);
+            }
+            (Some(unignored), None) => {
+                self.all.merge(&other.all);
+                unignored.merge(&other.all);
+            }
+            (None, Some(other_unignored)) => {
+                let mut unignored = Box::new(self.all.clone());
+                self.all.merge(&other.all);
+                unignored.merge(other_unignored);
+                self.unignored = Some(unignored);
+            }
+            (Some(unignored), Some(other_unignored)) => {
+                self.all.merge(&other.all);
+                unignored.merge(other_unignored);
+            }
+        }
         self.newest_activity = self.newest_activity.max(other.newest_activity);
     }
 
     /// Remove another contribution's invertible reducers; `newest_activity` is left
     /// stale for [`Index::repair_stale_maxima`], as `newest_mtime_ns` is.
     fn unmerge(&mut self, other: &Self) {
-        self.all.unmerge(&other.all);
-        self.unignored.unmerge(&other.unignored);
+        match (&mut self.unignored, &other.unignored) {
+            (None, None) => {
+                self.all.unmerge(&other.all);
+            }
+            (Some(unignored), None) => {
+                self.all.unmerge(&other.all);
+                unignored.unmerge(&other.all);
+            }
+            (None, Some(other_unignored)) => {
+                let mut unignored = Box::new(self.all.clone());
+                self.all.unmerge(&other.all);
+                unignored.unmerge(other_unignored);
+                self.unignored = Some(unignored);
+            }
+            (Some(unignored), Some(other_unignored)) => {
+                self.all.unmerge(&other.all);
+                unignored.unmerge(other_unignored);
+            }
+        }
     }
 
     /// Fold one regular file directly into both partitions without constructing a
-    /// temporary `InternedRollUp` or empty `BTreeMap`.
+    /// temporary `InternedRollUp` or extension map.
     fn add_file_direct(&mut self, attrs: &Attrs, ignored: bool) {
-        self.all.add_file_scalars(attrs);
-        if !ignored {
-            self.unignored.add_file_scalars(attrs);
+        self.add_file_entry(attrs, None, ignored);
+    }
+
+    /// Fold one regular file (with optional interned extension) directly into both
+    /// partitions with zero temporary allocations.
+    fn add_file_entry(&mut self, attrs: &Attrs, ext_id: Option<ExtId>, ignored: bool) {
+        if ignored {
+            let _ = self.unignored.get_or_insert_with(|| Box::new(self.all.clone()));
+            self.all.add_file_entry(attrs, ext_id);
+        } else {
+            self.all.add_file_entry(attrs, ext_id);
+            if let Some(unignored) = self.unignored.as_deref_mut() {
+                unignored.add_file_entry(attrs, ext_id);
+            }
         }
-        let activity = attrs.times();
-        self.newest_activity = self.newest_activity.max(activity);
+        self.newest_activity = self.newest_activity.max(attrs.times());
+    }
+
+    /// Remove one regular file's invertible contribution from both partitions directly.
+    fn sub_file_entry(&mut self, attrs: &Attrs, ext_id: Option<ExtId>, ignored: bool) {
+        if ignored {
+            let _ = self.unignored.get_or_insert_with(|| Box::new(self.all.clone()));
+            self.all.sub_file_entry(attrs, ext_id);
+        } else {
+            self.all.sub_file_entry(attrs, ext_id);
+            if let Some(unignored) = self.unignored.as_deref_mut() {
+                unignored.sub_file_entry(attrs, ext_id);
+            }
+        }
+    }
+
+    /// Fold one newly created empty directory's own contribution (`dirs += 1`, activity).
+    fn add_dir_own(&mut self, attrs: &Attrs, ignored: bool) {
+        if ignored {
+            let _ = self.unignored.get_or_insert_with(|| Box::new(self.all.clone()));
+            self.all.dirs += 1;
+        } else {
+            self.all.dirs += 1;
+            if let Some(unignored) = self.unignored.as_deref_mut() {
+                unignored.dirs += 1;
+            }
+        }
+        self.newest_activity = self.newest_activity.max(attrs.times());
+    }
+
+    /// Fold one symlink or special entry's own contribution (activity only).
+    fn add_nonfile_own(&mut self, attrs: &Attrs) {
+        self.newest_activity = self.newest_activity.max(attrs.times());
     }
 }
 
@@ -370,7 +666,7 @@ fn rollup_summary(rollup: &InternedRollUp) -> RollUpSummary {
 fn partition_summary(rollup: &InternedPartitionRollUp) -> PartitionRollUpSummary {
     PartitionRollUpSummary {
         all: rollup_summary(&rollup.all),
-        unignored: rollup_summary(&rollup.unignored),
+        unignored: rollup_summary(rollup.unignored_ref()),
     }
 }
 
@@ -623,7 +919,7 @@ impl<'a> Iterator for ResumedChildren<'a> {
             Self::Empty => None,
             Self::Sorted { index, ids } => {
                 let id = *ids.next()?;
-                Some((index.entry(id).name.as_os_str(), id))
+                Some((index.entry(id).name(), id))
             }
             Self::Mutable(children) => children.next().map(|(name, id)| (name.as_os_str(), *id)),
         }
@@ -665,9 +961,9 @@ impl FoldedFiles {
 }
 
 impl InternedRollUp {
-    /// Fold one regular file's scalar attributes directly into this roll-up without
-    /// constructing a temporary `InternedRollUp` or empty `BTreeMap`.
-    fn add_file_scalars(&mut self, attrs: &Attrs) {
+    /// Fold one regular file's scalar attributes and optional interned extension directly
+    /// into this roll-up without constructing a temporary `InternedRollUp`.
+    fn add_file_entry(&mut self, attrs: &Attrs, ext_id: Option<ExtId>) {
         let had_files = self.files > 0;
         let times = attrs.times();
         self.files += 1;
@@ -679,6 +975,19 @@ impl InternedRollUp {
         } else {
             self.newest_mtime_ns = times.modified;
             self.newest_changed_ns = times.changed;
+        }
+        if let Some(ext_id) = ext_id {
+            self.by_ext.add_one(ext_id, attrs.size, attrs.allocated);
+        }
+    }
+
+    /// Remove one regular file's invertible contribution from this roll-up directly.
+    fn sub_file_entry(&mut self, attrs: &Attrs, ext_id: Option<ExtId>) {
+        self.files = self.files.saturating_sub(1);
+        self.bytes = self.bytes.saturating_sub(attrs.size);
+        self.allocated = self.allocated.saturating_sub(attrs.allocated);
+        if let Some(ext_id) = ext_id {
+            self.by_ext.sub_one(ext_id, attrs.size, attrs.allocated);
         }
     }
 
@@ -705,12 +1014,7 @@ impl InternedRollUp {
                 (other.newest_mtime_ns, other.newest_changed_ns)
             };
         }
-        for (ext, tally) in &other.by_ext {
-            let slot = self.by_ext.entry(*ext).or_default();
-            slot.files += tally.files;
-            slot.bytes += tally.bytes;
-            slot.allocated += tally.allocated;
-        }
+        self.by_ext.merge(&other.by_ext);
     }
 
     /// Remove another roll-up's contribution from this one.
@@ -723,16 +1027,7 @@ impl InternedRollUp {
         self.dirs = self.dirs.saturating_sub(other.dirs);
         self.bytes = self.bytes.saturating_sub(other.bytes);
         self.allocated = self.allocated.saturating_sub(other.allocated);
-        for (ext, tally) in &other.by_ext {
-            if let Some(slot) = self.by_ext.get_mut(ext) {
-                slot.files = slot.files.saturating_sub(tally.files);
-                slot.bytes = slot.bytes.saturating_sub(tally.bytes);
-                slot.allocated = slot.allocated.saturating_sub(tally.allocated);
-                if slot.files == 0 && slot.bytes == 0 && slot.allocated == 0 {
-                    self.by_ext.remove(ext);
-                }
-            }
-        }
+        self.by_ext.unmerge(&other.by_ext);
     }
 }
 
@@ -782,14 +1077,28 @@ impl DirectoryEntry {
     }
 }
 
+/// One retained entry: the whole of an occupied arena slot.
+///
+/// Every field is sized for the slot, which every entry of every index pays for
+/// (`reusable_entry_keeps_directory_state_out_of_line` holds the budget): the parent link
+/// and extension take four bytes of tag-free optional each, the name is a boxed slice
+/// without a spare capacity word, and the generation and revision are `u32`s that never
+/// repeat a value (`Index::free`, `Index::bump_revision`).
 #[derive(Clone, Debug)]
 struct Entry {
     parent: Option<EntryId>,
-    name: OsString,
+    name: Box<OsStr>,
+    /// The slot's generation while this entry holds it: the second half of its
+    /// [`EntryId`], kept here so the slot needs no word beside the entry for it.
+    generation: u32,
+    /// Changes on direct metadata updates. Together with the generation this detects
+    /// present-state ABA races. A guard reads it through `Index::revision_stamp`, never
+    /// directly, because the index's revision epoch completes it.
+    revision: u32,
     /// Interned extension, computed once at insert. Files only; `None` elsewhere and
     /// for files without an extension. Precomputing it here is what lets
     /// `contribution` run without a string allocation or an interner borrow.
-    ext_id: Option<ExtId>,
+    ext_id: PackedExtId,
     /// Effective fixed-control classification, including an ignored ancestor.
     ignored: bool,
     /// Where this entry's metadata came from.
@@ -800,9 +1109,6 @@ struct Entry {
     source: Source,
     kind: EntryKind,
     attrs: Attrs,
-    /// Changes on direct metadata updates. Together with the arena generation this
-    /// detects present-state ABA races.
-    revision: u64,
     /// Child topology, subtree roll-ups, and discovery state exist only for directories.
     /// Keeping them behind one pointer prevents every file from paying for two roll-up
     /// planes and an empty child map.
@@ -824,15 +1130,25 @@ impl Entry {
         let NewEntry { parent, name, ext_id, ignored, source, kind, attrs } = entry;
         Self {
             parent,
-            name,
-            ext_id,
+            name: name.into_boxed_os_str(),
+            // `Index::alloc` sets the generation of the slot it places this entry in.
+            generation: 0,
+            revision: 0,
+            ext_id: PackedExtId::new(ext_id),
             ignored,
             source,
             kind,
             attrs,
-            revision: 0,
             directory: kind.is_dir().then(|| Box::new(DirectoryEntry::new(children_complete))),
         }
+    }
+
+    fn ext_id(&self) -> Option<ExtId> {
+        self.ext_id.get()
+    }
+
+    fn name(&self) -> &OsStr {
+        &self.name
     }
 
     fn new_detached(new_entry: NewEntry, children_complete: bool) -> Self {
@@ -873,82 +1189,102 @@ pub(crate) struct PortableChildren {
 /// snapshots, and ordinary library callers. Keeping these maps behind one optional
 /// allocation makes interactive reads additive without charging those paths one copied
 /// portable string and child-map node per entry.
+///
+/// Per `plan-2026-11-30-fdu-core-efficiency-and-concurrency.md` (Q13 / `fdu-6wo3`), the
+/// write-only `recent_files` and `exact_name_by_directory` structures are retired because
+/// no projection reads them.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 struct ServingIndexes {
     portable_children: BTreeMap<PathBuf, PortableChildren>,
     portable_entries: BTreeMap<crate::PortablePath, EntryId>,
-    recent_files: BTreeSet<RecentKey>,
     semantic_names: Vec<Option<String>>,
     semantic_ids: BTreeMap<String, u32>,
     semantic_refcounts: Vec<u64>,
     free_semantic_ids: Vec<u32>,
     semantic_by_directory: BTreeMap<EntryId, InternedSemanticPartitions>,
-    exact_name_ids: BTreeMap<String, u32>,
-    exact_names: Vec<String>,
-    exact_name_by_directory: BTreeMap<EntryId, InternedSemanticPartitions>,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
+/// Per-directory semantic tallies with lazy `unignored` storage (`None` = identical to `all`).
+#[derive(Clone, Debug, Default)]
 struct InternedSemanticPartitions {
     all: BTreeMap<u32, ExtTally>,
-    unignored: BTreeMap<u32, ExtTally>,
+    unignored: Option<BTreeMap<u32, ExtTally>>,
 }
 
-/// One regular file in global newest-first order.
-#[derive(Clone, PartialEq, Eq, Debug)]
-struct RecentKey {
-    mtime_ns: i64,
-    portable_path: crate::PortablePath,
-    id: EntryId,
-}
-
-impl PartialOrd for RecentKey {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
+impl PartialEq for InternedSemanticPartitions {
+    fn eq(&self, other: &Self) -> bool {
+        self.all == other.all && self.unignored_ref() == other.unignored_ref()
     }
 }
 
-impl Ord for RecentKey {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        other
-            .mtime_ns
-            .cmp(&self.mtime_ns)
-            .then_with(|| self.portable_path.cmp(&other.portable_path))
-            .then_with(|| self.id.cmp(&other.id))
+impl Eq for InternedSemanticPartitions {}
+
+impl InternedSemanticPartitions {
+    fn unignored_ref(&self) -> &BTreeMap<u32, ExtTally> {
+        self.unignored.as_ref().unwrap_or(&self.all)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.all.is_empty() && self.unignored.as_ref().is_none_or(BTreeMap::is_empty)
+    }
+
+    fn merge_file(&mut self, semantic: u32, attrs: Attrs, ignored: bool) {
+        if ignored {
+            let _ = self.unignored.get_or_insert_with(|| self.all.clone());
+            merge_semantic(&mut self.all, semantic, attrs);
+        } else {
+            merge_semantic(&mut self.all, semantic, attrs);
+            if let Some(unignored) = self.unignored.as_mut() {
+                merge_semantic(unignored, semantic, attrs);
+            }
+        }
+    }
+
+    fn unmerge_file(&mut self, semantic: u32, attrs: Attrs, ignored: bool) {
+        if ignored {
+            let _ = self.unignored.get_or_insert_with(|| self.all.clone());
+            unmerge_semantic(&mut self.all, semantic, attrs);
+        } else {
+            unmerge_semantic(&mut self.all, semantic, attrs);
+            if let Some(unignored) = self.unignored.as_mut() {
+                unmerge_semantic(unignored, semantic, attrs);
+            }
+        }
+    }
+
+    fn unmerge_subtree(&mut self, other: &Self) {
+        match (&mut self.unignored, &other.unignored) {
+            (None, None) => {
+                unmerge_semantic_map(&mut self.all, &other.all);
+            }
+            (Some(unignored), None) => {
+                unmerge_semantic_map(&mut self.all, &other.all);
+                unmerge_semantic_map(unignored, &other.all);
+            }
+            (None, Some(other_unignored)) => {
+                let mut unignored = self.all.clone();
+                unmerge_semantic_map(&mut self.all, &other.all);
+                unmerge_semantic_map(&mut unignored, other_unignored);
+                self.unignored = Some(unignored);
+            }
+            (Some(unignored), Some(other_unignored)) => {
+                unmerge_semantic_map(&mut self.all, &other.all);
+                unmerge_semantic_map(unignored, other_unignored);
+            }
+        }
+    }
+
+    fn move_partition(&mut self, semantic: u32, attrs: Attrs, current_ignored: bool) {
+        let unignored = self.unignored.get_or_insert_with(|| self.all.clone());
+        if current_ignored {
+            unmerge_semantic(unignored, semantic, attrs);
+        } else {
+            merge_semantic(unignored, semantic, attrs);
+        }
     }
 }
 
 impl ServingIndexes {
-    fn for_types(types: &crate::classify::TypeRegistry) -> Self {
-        let exact_names: Vec<_> = types
-            .exact_filenames()
-            .map(str::to_ascii_lowercase)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let exact_name_ids = exact_names
-            .iter()
-            .enumerate()
-            .map(|(index, name)| {
-                let id = u32::try_from(index)
-                    .expect("a registry declares fewer than four billion exact filenames");
-                (name.clone(), id)
-            })
-            .collect();
-        Self { exact_name_ids, exact_names, ..Self::default() }
-    }
-
-    fn exact_name_id(&self, name: &OsStr) -> Option<u32> {
-        let name = name.to_str()?;
-        if let Some(id) = self.exact_name_ids.get(name) {
-            return Some(*id);
-        }
-        name.bytes()
-            .any(|byte| byte.is_ascii_uppercase())
-            .then(|| name.to_ascii_lowercase())
-            .and_then(|name| self.exact_name_ids.get(&name).copied())
-    }
-
     fn intern_semantic(&mut self, name: &str) -> u32 {
         if let Some(id) = self.semantic_ids.get(name).copied() {
             let refcount = self
@@ -1024,16 +1360,42 @@ fn unmerge_semantic_map(
     }
 }
 
+/// One arena position. An occupied slot is exactly its entry, which carries the slot's
+/// generation; a free one keeps the generation its next entry takes. A slot whose
+/// generation is spent is free and on no free list (`Index::free`).
 #[derive(Clone, Debug)]
 enum Slot {
-    Occupied { generation: u64, entry: Entry },
-    Free { generation: u64, next_free: Option<u32> },
+    Occupied(Entry),
+    Free { generation: u32, next_free: Option<u32> },
+}
+
+/// The spare slots an arena keeps once bulk construction ends, as a fraction of its
+/// length: `len / ARENA_HEADROOM_DIVISOR`.
+///
+/// A walk, a discovery, or a snapshot load inserts entries one at a time, and the arena
+/// doubles as they arrive, so when the growth stops up to half its capacity holds nothing.
+/// At 301,105 entries it had reserved 524,288 slots: 223,183 empty ones, each the full
+/// size of an entry, held as address space and commit charge for as long as the index
+/// lives. Each producer fits the arena where its growth ends
+/// ([`DetachedIndexBuilder::finish`], the transition that ends an opened root's discovery)
+/// or reserves it once where it knows the count up front (a snapshot load).
+///
+/// The headroom is for the changes that follow. Removing an entry frees a slot that the
+/// next insert reuses first, so only net growth consumes the headroom, and growth past it
+/// doubles the arena again. A thirty-second keeps the spare under about 3% of the arena,
+/// while a settled tree can still gain about 3% more entries (9,400 at 300,000) before
+/// that doubling.
+const ARENA_HEADROOM_DIVISOR: usize = 32;
+
+/// The capacity an arena of `len` entries keeps once bulk construction ends.
+const fn fitted_arena_capacity(len: usize) -> usize {
+    len.saturating_add(len / ARENA_HEADROOM_DIVISOR)
 }
 
 fn retained_parent(arena: &[Slot], id: EntryId) -> Option<EntryId> {
     match arena.get(id.idx()) {
-        Some(Slot::Occupied { generation, entry }) if *generation == id.generation => entry.parent,
-        Some(Slot::Occupied { .. } | Slot::Free { .. }) | None => {
+        Some(Slot::Occupied(entry)) if entry.generation == id.generation => entry.parent,
+        Some(Slot::Occupied(_) | Slot::Free { .. }) | None => {
             panic!("internal entry handle must be live: {id:?}")
         }
     }
@@ -1249,6 +1611,9 @@ pub struct Index {
     arena: Vec<Slot>,
     free_head: Option<u32>,
     live: u64,
+    /// The high half of every revision stamp (`Self::revision_stamp`): how many times an
+    /// entry's `u32` revision has wrapped.
+    revision_epoch: u64,
     clock: Clock,
     journal: VecDeque<Commit>,
     journal_cost: usize,
@@ -1514,7 +1879,7 @@ impl<'a> Iterator for IndexChildren<'a> {
             Self::Empty => None,
             Self::Sorted { index, ids } => {
                 let id = *ids.next()?;
-                Some((index.entry(id).name.as_os_str(), id))
+                Some((index.entry(id).name(), id))
             }
             Self::Mutable(children) => children.next().map(|(name, id)| (name.as_os_str(), *id)),
         }
@@ -1532,7 +1897,7 @@ impl DoubleEndedIterator for IndexChildren<'_> {
             Self::Empty => None,
             Self::Sorted { index, ids } => {
                 let id = *ids.next_back()?;
-                Some((index.entry(id).name.as_os_str(), id))
+                Some((index.entry(id).name(), id))
             }
             Self::Mutable(children) => {
                 children.next_back().map(|(name, id)| (name.as_os_str(), *id))
@@ -2294,8 +2659,9 @@ impl DetachedIndexBuilder {
                         || path.join(&*name),
                     )?;
                 }
-                let ext_id = (kind == EntryKind::File && self.tree.is_none())
-                    .then(|| self.index.intern_ext(&crate::classify::ext_bucket(name)));
+                let ext_id = (kind == EntryKind::File && self.tree.is_none()).then(|| {
+                    crate::classify::ext_bucket_with(name, |bucket| self.index.intern_ext(bucket))
+                });
                 let ignored = if classifying {
                     chain.is_ignored_within(directory, name.as_encoded_bytes(), kind.is_dir())
                 } else {
@@ -2327,11 +2693,16 @@ impl DetachedIndexBuilder {
                 ));
                 self.index.push_detached_child(parent, child_id);
                 // Fold the child's own direct contribution while filesystem work is still
-                // in flight. Files are now complete; directories will add only their
-                // descendant roll-up in the short bottom-up finish pass.
-                let direct = self.index.contribution(child_id);
+                // in flight, without allocating a temporary `InternedPartitionRollUp`.
+                // Files are now complete; directories will add only their descendant
+                // roll-up in the short bottom-up finish pass.
                 crate::counters::bump(|counts| counts.rollup_merges += 1);
-                self.index.entry_mut(parent).rollup_mut().merge(&direct);
+                let parent_rollup = self.index.entry_mut(parent).rollup_mut();
+                match kind {
+                    EntryKind::File => parent_rollup.add_file_entry(&attrs, ext_id, ignored),
+                    EntryKind::Dir => parent_rollup.add_dir_own(&attrs, ignored),
+                    EntryKind::Symlink | EntryKind::Other => parent_rollup.add_nonfile_own(&attrs),
+                }
                 if let Some(child_path) = child_path {
                     self.directory_ids.insert(child_path, (child_id, Arc::clone(&chain)));
                 }
@@ -2380,10 +2751,7 @@ impl DetachedIndexBuilder {
         gained.sort_unstable();
         gained.dedup();
         for slot in gained {
-            let parent = EntryId {
-                slot: u32::try_from(slot).expect("index arena exceeded u32 capacity"),
-                generation: 0,
-            };
+            let parent = EntryId::at(slot, 0);
             self.index.sort_detached_children(parent);
         }
         self.index.folded = Some(folded);
@@ -2398,10 +2766,7 @@ impl DetachedIndexBuilder {
         // bottom-up traversal. Direct contributions were merged during the pipelined
         // build; only completed directory descendants remain to propagate here.
         for slot in (1..self.index.arena.len()).rev() {
-            let id = EntryId {
-                slot: u32::try_from(slot).expect("index arena exceeded u32 capacity"),
-                generation: 0,
-            };
+            let id = EntryId::at(slot, 0);
             if !self.index.entry(id).kind.is_dir() {
                 continue;
             }
@@ -2417,6 +2782,7 @@ impl DetachedIndexBuilder {
                 counts.baseline_accepted_ops.saturating_add(self.inserted);
         });
         self.index.establish_baseline();
+        self.index.fit_storage();
         self.index
     }
 }
@@ -2500,7 +2866,7 @@ impl Index {
             types.fingerprint(),
             "an index's registry must match its semantic scope"
         );
-        let serving = ServingIndexes::for_types(&types);
+        let serving = ServingIndexes::default();
         Self::new_with_journal_capacity_bytes(
             root_path,
             scope,
@@ -2533,8 +2899,9 @@ impl Index {
         Self {
             root_path: root_path.into(),
             scope,
-            arena: vec![Slot::Occupied { generation: 0, entry: root }],
+            arena: vec![Slot::Occupied(root)],
             free_head: None,
+            revision_epoch: 0,
             live: 1,
             clock: Clock::ZERO,
             journal: VecDeque::new(),
@@ -3256,10 +3623,15 @@ impl Index {
             }
 
             if let Some(transition) = discovery.transition {
+                // Every transition but these two ends discovery's bulk growth.
+                let ends_discovery = !matches!(
+                    transition,
+                    DiscoveryTransition::Begin | DiscoveryTransition::Inaccessible { .. }
+                );
                 match transition {
                     DiscoveryTransition::Begin => {
                         for slot in &mut self.arena {
-                            if let Slot::Occupied { entry, .. } = slot
+                            if let Slot::Occupied(entry) = slot
                                 && entry.kind == EntryKind::Dir
                             {
                                 entry.directory_mut().children_complete = false;
@@ -3321,6 +3693,9 @@ impl Index {
                         self.state.freshness = Freshness::Partial;
                         self.retain_issue(issue);
                     }
+                }
+                if ends_discovery {
+                    self.fit_storage();
                 }
             }
         }
@@ -3775,7 +4150,7 @@ impl Index {
     pub(crate) fn set_initial_freshness(&mut self, complete: bool) {
         if complete {
             for slot in &mut self.arena {
-                if let Slot::Occupied { entry, .. } = slot
+                if let Slot::Occupied(entry) = slot
                     && entry.kind == EntryKind::Dir
                 {
                     entry.directory_mut().children_complete = true;
@@ -3799,10 +4174,10 @@ impl Index {
         }
         debug_assert!(
             self.arena.iter().all(|slot| match slot {
-                Slot::Occupied { entry, .. } if entry.kind.is_dir() => {
+                Slot::Occupied(entry) if entry.kind.is_dir() => {
                     entry.directory().children_complete
                 }
-                Slot::Occupied { .. } | Slot::Free { .. } => true,
+                Slot::Occupied(_) | Slot::Free { .. } => true,
             }),
             "a detached builder allocates every directory as listed in full"
         );
@@ -3835,7 +4210,7 @@ impl Index {
             return;
         }
         for slot in &mut self.arena {
-            if let Slot::Occupied { entry, .. } = slot
+            if let Slot::Occupied(entry) = slot
                 && entry.kind.is_dir()
             {
                 entry.directory_mut().children_complete = false;
@@ -3863,16 +4238,13 @@ impl Index {
         // directory outside those boundaries therefore has its complete in-scope
         // listing. In particular, never promote descendants of a failed listing.
         for slot in 0..self.arena.len() {
-            let Slot::Occupied { generation, entry } = &self.arena[slot] else {
+            let Slot::Occupied(entry) = &self.arena[slot] else {
                 continue;
             };
             if !entry.kind.is_dir() {
                 continue;
             }
-            let id = EntryId {
-                slot: u32::try_from(slot).expect("index arena exceeded u32 capacity"),
-                generation: *generation,
-            };
+            let id = EntryId::at(slot, entry.generation);
             let Some(path) = self.path_of(id) else {
                 continue;
             };
@@ -4258,16 +4630,13 @@ impl Index {
                     .collect()
             };
             for slot in 0..self.arena.len() {
-                let Slot::Occupied { generation, entry } = &self.arena[slot] else {
+                let Slot::Occupied(entry) = &self.arena[slot] else {
                     continue;
                 };
                 if !entry.kind.is_dir() || !entry.directory().children_complete {
                     continue;
                 }
-                let id = EntryId {
-                    slot: u32::try_from(slot).expect("index arena exceeded u32 capacity"),
-                    generation: *generation,
-                };
+                let id = EntryId::at(slot, entry.generation);
                 let Some(directory) = self.path_of(id) else {
                     continue;
                 };
@@ -4364,7 +4733,7 @@ impl Index {
             && !self.issues.iter().any(|issue| issue.kind != crate::IssueKind::ObservationGap)
             && self.state.issues.omitted == 0
             && self.arena.iter().all(|slot| {
-                let Slot::Occupied { entry, .. } = slot else {
+                let Slot::Occupied(entry) = slot else {
                     return true;
                 };
                 entry.kind != EntryKind::Dir || entry.directory().children_complete
@@ -4589,54 +4958,36 @@ impl Index {
             return;
         }
         let file = (kind == EntryKind::File).then(|| {
-            (
-                self.classify(path).file_type.as_str().to_string(),
-                path.file_name(),
-                self.entry(id).ignored,
-                self.entry(id).parent,
-            )
+            (self.classify(path).file_type, self.entry(id).ignored, self.entry(id).parent)
         });
         let arena = &self.arena;
         let Some(serving) = self.serving.as_mut() else {
             return;
         };
-        if let Some((name, exact_name, ignored, parent)) = file {
-            let semantic = serving.intern_semantic(&name);
+        if let Some((file_type, ignored, parent)) = file {
+            let semantic = serving.intern_semantic(file_type.as_str());
             let mut ancestor = parent;
             while let Some(directory) = ancestor {
-                let partition = serving.semantic_by_directory.entry(directory).or_default();
-                merge_semantic(&mut partition.all, semantic, attrs);
-                if !ignored {
-                    merge_semantic(&mut partition.unignored, semantic, attrs);
-                }
+                serving
+                    .semantic_by_directory
+                    .entry(directory)
+                    .or_default()
+                    .merge_file(semantic, attrs, ignored);
                 ancestor = retained_parent(arena, directory);
-            }
-            if let Some(exact_name) = exact_name.and_then(|name| serving.exact_name_id(name)) {
-                let mut ancestor = parent;
-                while let Some(directory) = ancestor {
-                    let partition = serving.exact_name_by_directory.entry(directory).or_default();
-                    merge_semantic(&mut partition.all, exact_name, attrs);
-                    if !ignored {
-                        merge_semantic(&mut partition.unignored, exact_name, attrs);
-                    }
-                    ancestor = retained_parent(arena, directory);
-                }
             }
         }
         let portable = crate::opened::read::portable_path(path);
-        serving.portable_entries.insert(portable.clone(), id);
-        if kind == EntryKind::File {
-            serving.recent_files.insert(RecentKey {
-                mtime_ns: attrs.mtime_ns,
-                portable_path: portable,
-                id,
-            });
-        }
-        let parent = path.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
+        serving.portable_entries.insert(portable, id);
+        let parent = path.parent().unwrap_or_else(|| Path::new(""));
         let Some(name) = path.file_name().map(crate::opened::read::portable_component) else {
             return;
         };
-        let children = serving.portable_children.entry(parent).or_default();
+        // Avoid allocating a `PathBuf` per file when the parent directory is already keyed.
+        let children = if let Some(children) = serving.portable_children.get_mut(parent) {
+            children
+        } else {
+            serving.portable_children.entry(parent.to_path_buf()).or_default()
+        };
         if kind.is_dir() {
             children.directories.insert(name, id);
         } else {
@@ -4644,7 +4995,7 @@ impl Index {
         }
     }
 
-    fn remove_serving_entry(&mut self, path: &Path, kind: EntryKind, attrs: Attrs, id: EntryId) {
+    fn remove_serving_entry(&mut self, path: &Path, kind: EntryKind, _attrs: Attrs, _id: EntryId) {
         if path.as_os_str().is_empty() {
             return;
         }
@@ -4653,15 +5004,8 @@ impl Index {
         };
         let portable = crate::opened::read::portable_path(path);
         serving.portable_entries.remove(&portable);
-        if kind == EntryKind::File {
-            serving.recent_files.remove(&RecentKey {
-                mtime_ns: attrs.mtime_ns,
-                portable_path: portable,
-                id,
-            });
-        }
-        let parent = path.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
-        let remove_parent = if let Some(children) = serving.portable_children.get_mut(&parent) {
+        let parent = path.parent().unwrap_or_else(|| Path::new(""));
+        let remove_parent = if let Some(children) = serving.portable_children.get_mut(parent) {
             if let Some(name) = path.file_name().map(crate::opened::read::portable_component) {
                 if kind.is_dir() {
                     children.directories.remove(&name);
@@ -4674,7 +5018,7 @@ impl Index {
             false
         };
         if remove_parent {
-            serving.portable_children.remove(&parent);
+            serving.portable_children.remove(parent);
         }
         if kind.is_dir() {
             serving.portable_children.remove(path);
@@ -4688,15 +5032,14 @@ impl Index {
         if self.serving.is_none() || self.entry(id).kind != EntryKind::File {
             return;
         }
-        let name = self.classify(path).file_type.as_str().to_string();
-        let exact_name = path.file_name();
+        let file_type = self.classify(path).file_type;
         let ignored = self.entry(id).ignored;
         let parent = self.entry(id).parent;
         let arena = &self.arena;
         let serving = self.serving.as_mut().expect("checked above");
         let semantic = *serving
             .semantic_ids
-            .get(&name)
+            .get(file_type.as_str())
             .expect("every served file has an interned semantic type");
         let mut empty = Vec::new();
         let mut ancestor = parent;
@@ -4705,11 +5048,8 @@ impl Index {
                 .semantic_by_directory
                 .get_mut(&directory)
                 .expect("every served file contributes to every ancestor");
-            unmerge_semantic(&mut partition.all, semantic, attrs);
-            if !ignored {
-                unmerge_semantic(&mut partition.unignored, semantic, attrs);
-            }
-            if partition.all.is_empty() && partition.unignored.is_empty() {
+            partition.unmerge_file(semantic, attrs, ignored);
+            if partition.is_empty() {
                 empty.push(directory);
             }
             ancestor = retained_parent(arena, directory);
@@ -4718,27 +5058,6 @@ impl Index {
             serving.semantic_by_directory.remove(&ancestor);
         }
         serving.release_semantic(semantic, 1);
-        if let Some(exact_name) = exact_name.and_then(|name| serving.exact_name_id(name)) {
-            let mut exact_empty = Vec::new();
-            let mut ancestor = parent;
-            while let Some(directory) = ancestor {
-                let partition = serving
-                    .exact_name_by_directory
-                    .get_mut(&directory)
-                    .expect("every declared exact-name file contributes to every ancestor");
-                unmerge_semantic(&mut partition.all, exact_name, attrs);
-                if !ignored {
-                    unmerge_semantic(&mut partition.unignored, exact_name, attrs);
-                }
-                if partition.all.is_empty() && partition.unignored.is_empty() {
-                    exact_empty.push(directory);
-                }
-                ancestor = retained_parent(arena, directory);
-            }
-            for ancestor in exact_empty {
-                serving.exact_name_by_directory.remove(&ancestor);
-            }
-        }
     }
 
     fn remove_serving_subtree_semantics(&mut self, root: EntryId, path: &Path) {
@@ -4766,39 +5085,17 @@ impl Index {
                 let serving = self.serving.as_mut().expect("checked above");
                 let contribution =
                     serving.semantic_by_directory.get(&root).cloned().unwrap_or_default();
-                let exact_contribution =
-                    serving.exact_name_by_directory.get(&root).cloned().unwrap_or_default();
                 let mut empty = Vec::new();
-                if !contribution.all.is_empty() || !contribution.unignored.is_empty() {
+                if !contribution.is_empty() {
                     let mut ancestor = parent;
                     while let Some(directory) = ancestor {
                         let partition = serving
                             .semantic_by_directory
                             .get_mut(&directory)
                             .expect("a semantic subtree contributes to every ancestor");
-                        unmerge_semantic_map(&mut partition.all, &contribution.all);
-                        unmerge_semantic_map(&mut partition.unignored, &contribution.unignored);
-                        if partition.all.is_empty() && partition.unignored.is_empty() {
+                        partition.unmerge_subtree(&contribution);
+                        if partition.is_empty() {
                             empty.push(directory);
-                        }
-                        ancestor = retained_parent(arena, directory);
-                    }
-                }
-                let mut exact_empty = Vec::new();
-                if !exact_contribution.all.is_empty() || !exact_contribution.unignored.is_empty() {
-                    let mut ancestor = parent;
-                    while let Some(directory) = ancestor {
-                        let partition = serving
-                            .exact_name_by_directory
-                            .get_mut(&directory)
-                            .expect("an exact-name subtree contributes to every ancestor");
-                        unmerge_semantic_map(&mut partition.all, &exact_contribution.all);
-                        unmerge_semantic_map(
-                            &mut partition.unignored,
-                            &exact_contribution.unignored,
-                        );
-                        if partition.all.is_empty() && partition.unignored.is_empty() {
-                            exact_empty.push(directory);
                         }
                         ancestor = retained_parent(arena, directory);
                     }
@@ -4806,12 +5103,8 @@ impl Index {
                 for ancestor in empty {
                     serving.semantic_by_directory.remove(&ancestor);
                 }
-                for ancestor in exact_empty {
-                    serving.exact_name_by_directory.remove(&ancestor);
-                }
                 for directory in directories {
                     serving.semantic_by_directory.remove(&directory);
-                    serving.exact_name_by_directory.remove(&directory);
                 }
                 for (semantic, tally) in contribution.all {
                     serving.release_semantic(semantic, tally.files);
@@ -4834,15 +5127,14 @@ impl Index {
         {
             return;
         }
-        let name = self.classify(path).file_type.as_str().to_string();
-        let exact_name = path.file_name();
+        let file_type = self.classify(path).file_type;
         let attrs = self.entry(id).attrs;
         let parent = self.entry(id).parent;
         let arena = &self.arena;
         let serving = self.serving.as_mut().expect("checked above");
         let semantic = *serving
             .semantic_ids
-            .get(&name)
+            .get(file_type.as_str())
             .expect("every served file has an interned semantic type");
         let mut ancestor = parent;
         while let Some(directory) = ancestor {
@@ -4850,27 +5142,8 @@ impl Index {
                 .semantic_by_directory
                 .get_mut(&directory)
                 .expect("every served file contributes to every ancestor");
-            if current_ignored {
-                unmerge_semantic(&mut partition.unignored, semantic, attrs);
-            } else {
-                merge_semantic(&mut partition.unignored, semantic, attrs);
-            }
+            partition.move_partition(semantic, attrs, current_ignored);
             ancestor = retained_parent(arena, directory);
-        }
-        if let Some(exact_name) = exact_name.and_then(|name| serving.exact_name_id(name)) {
-            let mut ancestor = parent;
-            while let Some(directory) = ancestor {
-                let partition = serving
-                    .exact_name_by_directory
-                    .get_mut(&directory)
-                    .expect("every declared exact-name file contributes to every ancestor");
-                if current_ignored {
-                    unmerge_semantic(&mut partition.unignored, exact_name, attrs);
-                } else {
-                    merge_semantic(&mut partition.unignored, exact_name, attrs);
-                }
-                ancestor = retained_parent(arena, directory);
-            }
         }
     }
 
@@ -4922,7 +5195,7 @@ impl Index {
     ///
     /// `None` for anything else, or for a file an index kept no bucket for.
     pub(crate) fn ext_bucket_of(&self, id: EntryId) -> Option<&str> {
-        let ext_id = self.try_entry(id)?.ext_id?;
+        let ext_id = self.try_entry(id)?.ext_id()?;
         self.ext_names.get(ext_id as usize)?.as_deref()
     }
 
@@ -5015,7 +5288,7 @@ impl Index {
         while let Some(node) = current {
             let entry = self.try_entry(node)?;
             if entry.parent.is_some() {
-                let name = entry.name.as_os_str();
+                let name = entry.name();
                 if let Some(slot) = inline.get_mut(depth) {
                     *slot = name;
                 } else {
@@ -5057,7 +5330,7 @@ impl Index {
         let entry = self.try_entry(id)?;
         entry.kind.is_dir().then(|| {
             let rollup = entry.rollup();
-            (RollUpScalars::from(&rollup.all), RollUpScalars::from(&rollup.unignored))
+            (RollUpScalars::from(&rollup.all), RollUpScalars::from(rollup.unignored_ref()))
         })
     }
 
@@ -5123,7 +5396,7 @@ impl Index {
     ) -> Option<(T, PathBuf)> {
         let mut least: Option<(T, PathBuf)> = None;
         for (slot, cell) in self.arena.iter().enumerate() {
-            let Slot::Occupied { generation, entry } = cell else { continue };
+            let Slot::Occupied(entry) = cell else { continue };
             if entry.kind != EntryKind::Dir || entry.parent.is_none() {
                 continue;
             }
@@ -5132,8 +5405,7 @@ impl Index {
                 continue;
             }
             let Some(found) = wanted(identity) else { continue };
-            let id =
-                EntryId { slot: u32::try_from(slot).unwrap_or(u32::MAX), generation: *generation };
+            let id = EntryId::at(slot, entry.generation);
             if self.newest_activity_below(id).is_none() {
                 continue;
             }
@@ -5332,7 +5604,7 @@ impl Index {
         }
         Some(AnalysisCandidate {
             entry_id: id,
-            revision: entry.revision,
+            revision: self.revision_stamp(entry),
             absolute_path: self.root_path.join(relative_path),
             classification: self.classify(relative_path),
             relative_path: relative_path.to_path_buf(),
@@ -5431,7 +5703,7 @@ impl Index {
                 {
                     continue;
                 }
-                if !visit(id, entry.revision, entry.attrs, relative_path) {
+                if !visit(id, self.revision_stamp(entry), entry.attrs, relative_path) {
                     let resume = ListingResume { position, last: name.to_os_string() };
                     walk.listing = Some((parent, parent_path, resume));
                     return;
@@ -5569,7 +5841,7 @@ impl Index {
             return false;
         };
         if entry.kind != EntryKind::File
-            || entry.revision != candidate.revision
+            || self.revision_stamp(entry) != candidate.revision
             || entry.attrs.fingerprint() != candidate.attrs.fingerprint()
         {
             return false;
@@ -5592,9 +5864,14 @@ impl Index {
         }
     }
 
+    /// Reserve the arena for `count` entries in all, plus the settled headroom, so a
+    /// producer that knows its count before inserting never regrows it geometrically.
+    ///
+    /// Uses fallible `try_reserve_exact` so a corrupt sparse snapshot whose validated count
+    /// still cannot be allocated fails closed instead of aborting.
     pub(crate) fn try_reserve_entries(&mut self, count: usize) -> std::result::Result<(), ()> {
-        let additional = count.saturating_sub(self.arena.len());
-        self.arena.try_reserve(additional).map_err(|_| ())
+        let additional = fitted_arena_capacity(count).saturating_sub(self.arena.len());
+        self.arena.try_reserve_exact(additional).map_err(|_| ())
     }
 
     /// Stage the outcomes some unit sets restored for `candidate`'s file, for the next
@@ -5607,7 +5884,7 @@ impl Index {
     ) -> bool {
         let Some(entry) = self.try_entry(candidate.entry_id) else { return false };
         if entry.kind != EntryKind::File
-            || entry.revision != candidate.revision
+            || self.revision_stamp(entry) != candidate.revision
             || entry.attrs.fingerprint() != partial.fingerprint
         {
             return false;
@@ -5647,7 +5924,7 @@ impl Index {
     fn analysis_candidate_is_current(&self, candidate: &AnalysisCandidate) -> bool {
         self.try_entry(candidate.entry_id).is_some_and(|entry| {
             entry.kind == EntryKind::File
-                && entry.revision == candidate.revision
+                && self.revision_stamp(entry) == candidate.revision
                 && entry.attrs.fingerprint() == candidate.attrs.fingerprint()
                 && self.classify(&candidate.relative_path) == candidate.classification
         })
@@ -5662,8 +5939,8 @@ impl Index {
 
     fn try_entry(&self, id: EntryId) -> Option<&Entry> {
         match self.arena.get(id.idx())? {
-            Slot::Occupied { generation, entry } if *generation == id.generation => Some(entry),
-            Slot::Occupied { .. } | Slot::Free { .. } => None,
+            Slot::Occupied(entry) if entry.generation == id.generation => Some(entry),
+            Slot::Occupied(_) | Slot::Free { .. } => None,
         }
     }
 
@@ -6119,16 +6396,48 @@ impl Index {
             if self.entry(id).kind.is_dir() {
                 stack.extend(self.child_ids(id));
             }
-            if self.entry(id).kind.is_dir() {
-                self.entry_mut(id).rollup_mut().unignored = InternedRollUp::default();
-            }
         }
+        // Bottom-up: every child directory is finalized before its parent.
+        // A directory stays `unignored: None` (`SameAsAll`) iff none of its direct
+        // file/dir children is ignored and every direct child directory also has
+        // `unignored: None`.
         for id in order.into_iter().rev() {
-            let Some(parent) = self.entry(id).parent else {
+            if !self.entry(id).kind.is_dir() {
                 continue;
-            };
-            let contribution = self.contribution(id).unignored;
-            self.entry_mut(parent).rollup_mut().unignored.merge(&contribution);
+            }
+            let mut diverged = false;
+            for child in self.child_ids(id) {
+                let child_entry = self.entry(child);
+                if (child_entry.ignored
+                    && matches!(child_entry.kind, EntryKind::File | EntryKind::Dir))
+                    || (child_entry.kind.is_dir() && child_entry.rollup().unignored.is_some())
+                {
+                    diverged = true;
+                    break;
+                }
+            }
+            if !diverged {
+                self.entry_mut(id).rollup_mut().unignored = None;
+                continue;
+            }
+            let mut unignored = InternedRollUp::default();
+            for child in self.child_ids(id) {
+                let child_entry = self.entry(child);
+                if child_entry.ignored {
+                    continue;
+                }
+                match child_entry.kind {
+                    EntryKind::Dir => {
+                        unignored.merge(child_entry.rollup().unignored_ref());
+                        unignored.dirs += 1;
+                    }
+                    EntryKind::File => {
+                        unignored.add_file_entry(&child_entry.attrs, child_entry.ext_id());
+                    }
+                    EntryKind::Symlink | EntryKind::Other => {}
+                }
+            }
+            self.entry_mut(id).rollup_mut().unignored = Some(Box::new(unignored));
         }
     }
 
@@ -6254,16 +6563,37 @@ impl Index {
     fn identity(&self, id: EntryId) -> EntryIdentity {
         let entry = self.entry(id);
         EntryIdentity::new(
-            id.slot,
-            id.generation,
-            entry.revision,
+            id.slot_number(),
+            u64::from(id.generation),
+            self.revision_stamp(entry),
             entry.directory.as_deref().map_or(0, |directory| directory.children_revision),
             entry.kind.is_dir(),
         )
     }
 
-    fn bump_revision(entry: &mut Entry) {
-        entry.revision = entry.revision.checked_add(1).expect("entry revision exhausted");
+    /// The revision a guard captures and compares for one entry: the index's revision
+    /// epoch above the entry's own `u32` revision.
+    ///
+    /// No two states of one entry share a stamp. Within an epoch an entry's revision only
+    /// rises; the update that would wrap any entry's revision starts the next epoch
+    /// instead ([`Self::bump_revision`]), which moves every stamp at once, so a guard
+    /// captured before it fails afterwards even for an entry that did not change, and the
+    /// producer re-observes, as after any race. A stamp could repeat only after 2^32
+    /// epochs, each of them four billion updates of one entry.
+    fn revision_stamp(&self, entry: &Entry) -> u64 {
+        (self.revision_epoch << 32) | u64::from(entry.revision)
+    }
+
+    /// Record one direct metadata update of `id` for its guards.
+    fn bump_revision(&mut self, id: EntryId) {
+        let entry = self.entry_mut(id);
+        if let Some(revision) = entry.revision.checked_add(1) {
+            entry.revision = revision;
+        } else {
+            entry.revision = 0;
+            self.revision_epoch =
+                self.revision_epoch.checked_add(1).expect("entry revision epoch exhausted");
+        }
     }
 
     fn bump_children_revision(entry: &mut Entry) {
@@ -6276,7 +6606,7 @@ impl Index {
         let children = &self.entry(parent).directory.as_deref()?.children;
         match children {
             DirectoryChildren::Sorted(ids) => ids
-                .binary_search_by(|id| self.entry(*id).name.as_os_str().cmp(name))
+                .binary_search_by(|id| self.entry(*id).name().cmp(name))
                 .ok()
                 .map(|position| ids[position]),
             DirectoryChildren::Mutable(children) => children.get(name).copied(),
@@ -6298,8 +6628,10 @@ impl Index {
             DirectoryChildren::Mutable(_) => return,
         };
         let expected = ids.len();
-        let children =
-            ids.into_iter().map(|id| (self.entry(id).name.clone(), id)).collect::<BTreeMap<_, _>>();
+        let children = ids
+            .into_iter()
+            .map(|id| (self.entry(id).name.to_os_string(), id))
+            .collect::<BTreeMap<_, _>>();
         assert_eq!(
             children.len(),
             expected,
@@ -6352,16 +6684,14 @@ impl Index {
         debug_assert!(parent.idx() < child.idx(), "cold parents must precede descendants");
         let (parents, children) = self.arena.split_at_mut(child.idx());
         let child_rollup = match &children[0] {
-            Slot::Occupied { generation, entry } if *generation == child.generation => {
-                entry.rollup()
-            }
-            Slot::Occupied { .. } | Slot::Free { .. } => {
+            Slot::Occupied(entry) if entry.generation == child.generation => entry.rollup(),
+            Slot::Occupied(_) | Slot::Free { .. } => {
                 panic!("detached child handle must be live: {child:?}")
             }
         };
         let parent_entry = match &mut parents[parent.idx()] {
-            Slot::Occupied { generation, entry } if *generation == parent.generation => entry,
-            Slot::Occupied { .. } | Slot::Free { .. } => {
+            Slot::Occupied(entry) if entry.generation == parent.generation => entry,
+            Slot::Occupied(_) | Slot::Free { .. } => {
                 panic!("detached parent handle must be live: {parent:?}")
             }
         };
@@ -6385,44 +6715,66 @@ impl Index {
 
     fn entry_mut(&mut self, id: EntryId) -> &mut Entry {
         match self.arena.get_mut(id.idx()) {
-            Some(Slot::Occupied { generation, entry }) if *generation == id.generation => entry,
-            Some(Slot::Occupied { .. } | Slot::Free { .. }) | None => {
+            Some(Slot::Occupied(entry)) if entry.generation == id.generation => entry,
+            Some(Slot::Occupied(_) | Slot::Free { .. }) | None => {
                 panic!("internal entry handle must be live: {id:?}")
             }
         }
     }
 
-    fn alloc(&mut self, entry: Entry) -> EntryId {
+    /// Release the arena capacity bulk construction over-reserved, keeping the settled
+    /// headroom. A no-op when the arena already holds no more than that.
+    fn fit_storage(&mut self) {
+        self.arena.shrink_to(fitted_arena_capacity(self.arena.len()));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn arena_is_fitted(&self) -> bool {
+        self.arena.capacity() <= fitted_arena_capacity(self.arena.len())
+    }
+
+    fn alloc(&mut self, mut entry: Entry) -> EntryId {
         crate::counters::bump(|c| c.entries_allocated += 1);
         self.live += 1;
         if let Some(free_slot) = self.free_head {
             let free_idx = free_slot as usize;
             let (generation, next) = match &self.arena[free_idx] {
                 Slot::Free { generation, next_free } => (*generation, *next_free),
-                Slot::Occupied { .. } => unreachable!("free list pointed at a live slot"),
+                Slot::Occupied(_) => unreachable!("free list pointed at a live slot"),
             };
             self.free_head = next;
-            self.arena[free_idx] = Slot::Occupied { generation, entry };
-            return EntryId { slot: free_slot, generation };
+            entry.generation = generation;
+            self.arena[free_idx] = Slot::Occupied(entry);
+            return EntryId::new(free_slot, generation);
         }
-        let slot = u32::try_from(self.arena.len()).expect("index arena exceeded u32 capacity");
-        let id = EntryId { slot, generation: 0 };
-        self.arena.push(Slot::Occupied { generation: 0, entry });
+        let id = EntryId::at(self.arena.len(), 0);
+        entry.generation = 0;
+        self.arena.push(Slot::Occupied(entry));
         id
     }
 
+    /// Free a live entry's slot for reuse under the next generation.
+    ///
+    /// A slot whose generation is already `u32::MAX` is retired instead: it stays free and
+    /// joins no free list, so no later entry can take an id that an earlier one held. That
+    /// costs one empty slot for each four billion entries a single slot has held, where
+    /// wrapping the generation would let a stale id name a live entry.
     fn free(&mut self, id: EntryId) {
         let next_generation = match &self.arena[id.idx()] {
-            Slot::Occupied { generation, .. } if *generation == id.generation => {
-                generation.checked_add(1).expect("entry generation exhausted")
+            Slot::Occupied(entry) if entry.generation == id.generation => {
+                entry.generation.checked_add(1)
             }
-            Slot::Occupied { .. } | Slot::Free { .. } => {
+            Slot::Occupied(_) | Slot::Free { .. } => {
                 panic!("internal entry handle must be live: {id:?}")
             }
         };
-        self.arena[id.idx()] =
-            Slot::Free { generation: next_generation, next_free: self.free_head };
-        self.free_head = Some(id.slot);
+        self.arena[id.idx()] = match next_generation {
+            Some(generation) => {
+                let next_free = self.free_head.replace(id.slot_number());
+                Slot::Free { generation, next_free }
+            }
+            None => Slot::Free { generation: id.generation, next_free: None },
+        };
         self.live -= 1;
     }
 
@@ -6581,7 +6933,11 @@ impl Index {
             self.ext_refcounts[slot] = 1;
             id
         } else {
-            let id = ExtId::try_from(self.ext_names.len()).expect("extension interner exhausted");
+            // `ExtId::MAX` is never issued: `PackedExtId` spells `None` with it.
+            let id = ExtId::try_from(self.ext_names.len())
+                .ok()
+                .filter(|id| *id != ExtId::MAX)
+                .expect("extension interner exhausted");
             self.ext_names.push(Some(name.to_string()));
             self.ext_refcounts.push(1);
             id
@@ -6633,7 +6989,7 @@ impl Index {
     fn named_partitions(&self, rollup: &InternedPartitionRollUp) -> PartitionRollUp {
         PartitionRollUp {
             all: self.named_rollup(&rollup.all),
-            unignored: self.named_rollup(&rollup.unignored),
+            unignored: self.named_rollup(rollup.unignored_ref()),
         }
     }
 
@@ -6642,17 +6998,22 @@ impl Index {
         let entry = self.entry(id);
         match entry.kind {
             EntryKind::Dir => {
-                let mut all = entry.rollup().all.clone();
+                let rollup = entry.rollup();
+                let mut all = rollup.all.clone();
                 all.dirs += 1;
-                let mut unignored = InternedRollUp::default();
-                if !entry.ignored {
-                    unignored = entry.rollup().unignored.clone();
-                    unignored.dirs += 1;
-                }
-                let newest_activity = entry.attrs.times().max(entry.rollup().newest_activity);
+                let unignored = if entry.ignored {
+                    Some(Box::new(InternedRollUp::default()))
+                } else {
+                    rollup.unignored.as_deref().map(|u| {
+                        let mut u = u.clone();
+                        u.dirs += 1;
+                        Box::new(u)
+                    })
+                };
+                let newest_activity = entry.attrs.times().max(rollup.newest_activity);
                 InternedPartitionRollUp { all, unignored, newest_activity }
             }
-            EntryKind::File => Self::file_contribution(&entry.attrs, entry.ext_id, entry.ignored),
+            EntryKind::File => Self::file_contribution(&entry.attrs, entry.ext_id(), entry.ignored),
             // Counted nowhere but in activity: a symlink or other object holds no bytes a
             // roll-up sums, but creating or changing one is activity in every directory
             // above it.
@@ -6663,10 +7024,9 @@ impl Index {
         }
     }
 
-    /// What a retained regular file contributes to each of its ancestors. Folded indexes
-    /// that keep no extension tallies fold files directly via
-    /// [`InternedPartitionRollUp::add_file_direct`] without constructing an intermediate
-    /// `InternedRollUp`.
+    /// What a retained regular file contributes to each of its ancestors. Hot insertion
+    /// and update paths fold files directly via [`InternedPartitionRollUp::add_file_entry`]
+    /// without constructing an intermediate `InternedPartitionRollUp`.
     fn file_contribution(
         attrs: &Attrs,
         ext_id: Option<ExtId>,
@@ -6679,15 +7039,12 @@ impl Index {
             allocated: attrs.allocated,
             newest_mtime_ns: attrs.mtime_ns,
             newest_changed_ns: attrs.times().changed,
-            by_ext: BTreeMap::new(),
+            by_ext: ExtTallyMap::default(),
         };
         if let Some(ext_id) = ext_id {
-            all.by_ext.insert(
-                ext_id,
-                ExtTally { files: 1, bytes: attrs.size, allocated: attrs.allocated },
-            );
+            all.by_ext.add_one(ext_id, attrs.size, attrs.allocated);
         }
-        let unignored = if ignored { InternedRollUp::default() } else { all.clone() };
+        let unignored = if ignored { Some(Box::new(InternedRollUp::default())) } else { None };
         InternedPartitionRollUp { all, unignored, newest_activity: attrs.times() }
     }
 
@@ -6705,6 +7062,55 @@ impl Index {
             entry.rollup_mut().merge(contribution);
             current = entry.parent;
         }
+    }
+
+    fn merge_new_entry_upward(
+        &mut self,
+        from_parent: Option<EntryId>,
+        kind: EntryKind,
+        attrs: &Attrs,
+        ext_id: Option<ExtId>,
+        ignored: bool,
+    ) {
+        let mut current = from_parent;
+        while let Some(id) = current {
+            crate::counters::bump(|c| c.rollup_merges += 1);
+            let entry = self.entry_mut(id);
+            let rollup = entry.rollup_mut();
+            match kind {
+                EntryKind::File => rollup.add_file_entry(attrs, ext_id, ignored),
+                EntryKind::Dir => rollup.add_dir_own(attrs, ignored),
+                EntryKind::Symlink | EntryKind::Other => rollup.add_nonfile_own(attrs),
+            }
+            current = entry.parent;
+        }
+    }
+
+    fn unmerge_file_upward(
+        &mut self,
+        from_parent: Option<EntryId>,
+        attrs: &Attrs,
+        ext_id: Option<ExtId>,
+        ignored: bool,
+    ) {
+        let mut current = from_parent;
+        while let Some(id) = current {
+            let entry = self.entry_mut(id);
+            entry.rollup_mut().sub_file_entry(attrs, ext_id, ignored);
+            current = entry.parent;
+        }
+    }
+
+    fn file_may_hold_maximum(&self, parent: EntryId, attrs: &Attrs, ignored: bool) -> bool {
+        let held = self.entry(parent).rollup();
+        let times = attrs.times();
+        times.modified >= held.newest_activity.modified
+            || times.changed >= held.newest_activity.changed
+            || times.modified >= held.all.newest_mtime_ns
+            || times.changed >= held.all.newest_changed_ns
+            || (!ignored
+                && (times.modified >= held.unignored_ref().newest_mtime_ns
+                    || times.changed >= held.unignored_ref().newest_changed_ns))
     }
 
     fn unmerge_upward(
@@ -6771,7 +7177,7 @@ impl Index {
         old.newest_activity.modified >= held.newest_activity.modified
             || old.newest_activity.changed >= held.newest_activity.changed
             || newest_file(&old.all, &held.all)
-            || newest_file(&old.unignored, &held.unignored)
+            || newest_file(old.unignored_ref(), held.unignored_ref())
     }
 
     /// Rebuild every directory in [`Self::stale_maxima`] and every ancestor of each from
@@ -6849,7 +7255,7 @@ impl Index {
                     let rollup = child_entry.rollup();
                     (
                         file_times(&rollup.all),
-                        file_times(&rollup.unignored),
+                        file_times(rollup.unignored_ref()),
                         own.max(rollup.newest_activity),
                     )
                 }
@@ -6871,8 +7277,12 @@ impl Index {
         let rollup = self.entry_mut(id).rollup_mut();
         rollup.all.newest_mtime_ns = newest.modified;
         rollup.all.newest_changed_ns = newest.changed;
-        rollup.unignored.newest_mtime_ns = newest_unignored.modified;
-        rollup.unignored.newest_changed_ns = newest_unignored.changed;
+        if let Some(unignored) = rollup.unignored.as_deref_mut() {
+            unignored.newest_mtime_ns = newest_unignored.modified;
+            unignored.newest_changed_ns = newest_unignored.changed;
+        } else {
+            debug_assert_eq!(newest_unignored, newest);
+        }
         rollup.newest_activity = activity;
     }
 
@@ -6931,7 +7341,7 @@ impl Index {
             let previous = root.attrs;
             root.attrs = attrs;
             root.source = source;
-            Self::bump_revision(root);
+            self.bump_revision(EntryId::ROOT);
             stats.updated += 1;
             effects.change(|| EffectiveChange::Updated {
                 path: PathBuf::new(),
@@ -6990,7 +7400,7 @@ impl Index {
                     let previous = entry.attrs;
                     entry.attrs = attrs;
                     entry.source = source;
-                    Self::bump_revision(entry);
+                    self.bump_revision(id);
                     // Each clock moves on its own: a later time raises the ancestors'
                     // activity, and only an earlier time that was the parent's maximum can
                     // have left one stale ([`Self::may_hold_maximum`]), which queues the
@@ -7016,37 +7426,64 @@ impl Index {
                     return true;
                 }
                 let previous_attrs = entry.attrs;
+                let entry_ext_id = entry.ext_id();
+                let entry_ignored = entry.ignored;
                 self.invalidate_content(path);
                 if kind == EntryKind::File {
                     self.remove_serving_file_semantics(path, id, previous_attrs);
                 }
                 self.remove_serving_entry(path, kind, previous_attrs, id);
-                let old = self.contribution(id);
-                let held_maximum = self.may_hold_maximum(parent, &old);
-                self.unmerge_upward(Some(parent), &old);
-                let entry = self.entry_mut(id);
-                let previous = entry.attrs;
-                entry.attrs = attrs;
-                entry.source = source;
-                Self::bump_revision(entry);
-                let new = self.contribution(id);
-                self.merge_upward(Some(parent), &new);
+                let (held_maximum, lowered) = if kind == EntryKind::File {
+                    let held = self.file_may_hold_maximum(parent, &previous_attrs, entry_ignored);
+                    self.unmerge_file_upward(
+                        Some(parent),
+                        &previous_attrs,
+                        entry_ext_id,
+                        entry_ignored,
+                    );
+                    let entry = self.entry_mut(id);
+                    entry.attrs = attrs;
+                    entry.source = source;
+                    self.bump_revision(id);
+                    self.merge_new_entry_upward(
+                        Some(parent),
+                        EntryKind::File,
+                        &attrs,
+                        entry_ext_id,
+                        entry_ignored,
+                    );
+                    let old_t = previous_attrs.times();
+                    let new_t = attrs.times();
+                    (held, new_t.modified < old_t.modified || new_t.changed < old_t.changed)
+                } else {
+                    let old = self.contribution(id);
+                    let held = self.may_hold_maximum(parent, &old);
+                    self.unmerge_upward(Some(parent), &old);
+                    let entry = self.entry_mut(id);
+                    entry.attrs = attrs;
+                    entry.source = source;
+                    self.bump_revision(id);
+                    let new = self.contribution(id);
+                    self.merge_upward(Some(parent), &new);
+                    (
+                        held,
+                        new.newest_mtime_ns < old.newest_mtime_ns
+                            || new.newest_changed_ns < old.newest_changed_ns
+                            || new.newest_activity.modified < old.newest_activity.modified
+                            || new.newest_activity.changed < old.newest_activity.changed,
+                    )
+                };
                 self.insert_serving_entry(path, kind, attrs, id);
                 // A file's two maxima move together; a symlink's or other object's time
                 // is activity alone.
-                if held_maximum
-                    && (new.newest_mtime_ns < old.newest_mtime_ns
-                        || new.newest_changed_ns < old.newest_changed_ns
-                        || new.newest_activity.modified < old.newest_activity.modified
-                        || new.newest_activity.changed < old.newest_activity.changed)
-                {
+                if held_maximum && lowered {
                     self.stale_maxima.insert(parent);
                 }
                 stats.updated += 1;
                 effects.change(|| EffectiveChange::Updated {
                     path: path.to_path_buf(),
                     kind,
-                    previous,
+                    previous: previous_attrs,
                     current: attrs,
                 });
                 return true;
@@ -7061,8 +7498,8 @@ impl Index {
             self.remove_entry(id, stats, effects);
         }
 
-        let ext_id =
-            (kind == EntryKind::File).then(|| self.intern_ext(&crate::classify::ext_bucket(name)));
+        let ext_id = (kind == EntryKind::File)
+            .then(|| crate::classify::ext_bucket_with(name, |bucket| self.intern_ext(bucket)));
         let ignored =
             self.entry(parent).ignored || self.controls.matcher_for(path).is_ignored(kind.is_dir());
         let id = self.alloc(Entry::new(
@@ -7078,33 +7515,129 @@ impl Index {
             false,
         ));
         self.insert_child(parent, name.to_os_string(), id);
-        let contribution = self.contribution(id);
-        self.merge_upward(Some(parent), &contribution);
+        self.merge_new_entry_upward(Some(parent), kind, &attrs, ext_id, ignored);
         stats.inserted += 1;
         effects.change(|| EffectiveChange::Inserted { path: path.to_path_buf(), kind, attrs });
         self.insert_serving_entry(path, kind, attrs, id);
         true
     }
 
-    /// Insert one snapshot record beneath a parent whose id the caller already holds.
+    /// Prepare a fresh index for bulk snapshot deserialization: fallibly reserve the fitted
+    /// arena capacity and switch the root directory to compact sorted child storage.
+    pub(crate) fn prepare_for_snapshot_load(
+        &mut self,
+        expected_entries: usize,
+    ) -> std::result::Result<(), ()> {
+        debug_assert_eq!(self.arena.len(), 1, "snapshot load runs on a fresh index");
+        self.try_reserve_entries(expected_entries)?;
+        self.entry_mut(EntryId::ROOT).directory_mut().children =
+            DirectoryChildren::Sorted(Vec::new());
+        Ok(())
+    }
+
+    /// Bulk-insert one snapshot record beneath a parent whose id the caller already holds,
+    /// keeping compact sorted child storage (zero `name.clone()` when serialized in name
+    /// order) and folding only the direct contribution into `parent` until
+    /// [`Self::finish_snapshot_load`] propagates directory descendants bottom-up.
     ///
-    /// The snapshot loader is not a producer.  It restores state that the delta contract
-    /// already arbitrated and serialized, in the order it was written, with parents
-    /// always preceding their children — so every fact [`apply_upsert`] rediscovers by
-    /// resolving a path is a fact the loader was handed.  Routing it through the
-    /// observation path made the loader pay, per record, a `PathBuf` join, an
-    /// `Observation` vector, a `normalize` vector, and a descent from the root through
-    /// one `BTreeMap` lookup per level, to arrive at a parent it had in a local variable.
-    /// A callgrind profile of a 450k-entry load put the allocator at about 27% of the
-    /// work and path-component iteration at about 15%; this removes both.
-    ///
-    /// It stays `pub(crate)` and takes an `EntryId` rather than a path precisely so it
-    /// cannot become a second mutation surface: no external producer can reach it, and
-    /// the guarantee that a loaded index equals the saved one is enforced by round-trip
-    /// tests rather than by making deserialization impersonate a producer.
-    ///
-    /// Returns `None` when the parent is not a live directory or already holds `name`,
-    /// which is how a corrupt snapshot fails closed.
+    /// Fails closed (returns `None`) when `parent` is not a live directory or already holds
+    /// a child named `name`, and automatically promotes `parent` to mutable storage if a
+    /// valid snapshot presents children out of sorted name order.
+    pub(crate) fn insert_loaded_child_bulk(
+        &mut self,
+        parent: EntryId,
+        name: OsString,
+        kind: EntryKind,
+        attrs: Attrs,
+    ) -> Option<EntryId> {
+        let parent_entry = self.try_entry(parent)?;
+        if parent_entry.kind != EntryKind::Dir {
+            return None;
+        }
+        let push_sorted = match &parent_entry.directory().children {
+            DirectoryChildren::Sorted(ids) => match ids.last() {
+                None => true,
+                Some(&prev) => match self.entry(prev).name().cmp(name.as_os_str()) {
+                    std::cmp::Ordering::Less => true,
+                    std::cmp::Ordering::Equal => return None,
+                    std::cmp::Ordering::Greater => {
+                        if self.child(parent, &name).is_some() {
+                            return None;
+                        }
+                        false
+                    }
+                },
+            },
+            DirectoryChildren::Mutable(children) => {
+                if children.contains_key(name.as_os_str()) {
+                    return None;
+                }
+                false
+            }
+        };
+        let source = self.applying_source;
+        let ext_id = (kind == EntryKind::File)
+            .then(|| crate::classify::ext_bucket_with(&name, |bucket| self.intern_ext(bucket)));
+        let id = if push_sorted {
+            let id = self.alloc(Entry::new_detached(
+                NewEntry {
+                    parent: Some(parent),
+                    name,
+                    ext_id,
+                    ignored: false,
+                    source,
+                    kind,
+                    attrs,
+                },
+                true,
+            ));
+            self.push_detached_child(parent, id);
+            id
+        } else {
+            let id = self.alloc(Entry::new_detached(
+                NewEntry {
+                    parent: Some(parent),
+                    name: name.clone(),
+                    ext_id,
+                    ignored: false,
+                    source,
+                    kind,
+                    attrs,
+                },
+                true,
+            ));
+            self.insert_child(parent, name, id);
+            id
+        };
+        crate::counters::bump(|c| c.rollup_merges += 1);
+        let parent_rollup = self.entry_mut(parent).rollup_mut();
+        match kind {
+            EntryKind::File => parent_rollup.add_file_entry(&attrs, ext_id, false),
+            EntryKind::Dir => parent_rollup.add_dir_own(&attrs, false),
+            EntryKind::Symlink | EntryKind::Other => parent_rollup.add_nonfile_own(&attrs),
+        }
+        Some(id)
+    }
+
+    /// Complete a bulk snapshot load by propagating every directory's descendant roll-up
+    /// to its parent in one reverse-arena bottom-up pass (`parent.idx() < child.idx()` is
+    /// guaranteed because snapshot records serialize parents before their children into a
+    /// fresh arena).
+    pub(crate) fn finish_snapshot_load(&mut self) {
+        for slot in (1..self.arena.len()).rev() {
+            let id = EntryId::at(slot, 0);
+            if !self.entry(id).kind.is_dir() {
+                continue;
+            }
+            let parent = self.entry(id).parent.expect("every non-root entry has a parent");
+            crate::counters::bump(|c| c.rollup_merges += 1);
+            self.merge_detached_descendants(parent, id);
+        }
+    }
+
+    /// Insert one snapshot record beneath a parent whose id the caller already holds,
+    /// maintaining eager roll-ups immediately (used by direct unit tests).
+    #[cfg(test)]
     pub(crate) fn insert_loaded_child(
         &mut self,
         parent: EntryId,
@@ -7117,8 +7650,8 @@ impl Index {
             return None;
         }
         let source = self.applying_source;
-        let ext_id =
-            (kind == EntryKind::File).then(|| self.intern_ext(&crate::classify::ext_bucket(&name)));
+        let ext_id = (kind == EntryKind::File)
+            .then(|| crate::classify::ext_bucket_with(&name, |bucket| self.intern_ext(bucket)));
         let id = self.alloc(Entry::new(
             NewEntry {
                 parent: Some(parent),
@@ -7132,13 +7665,7 @@ impl Index {
             true,
         ));
         self.insert_child(parent, name, id);
-        // Roll-ups stay eager. The same profile put `merge_upward` at about 3.5%, so
-        // deferring it to a bottom-up pass would buy little and would introduce a window
-        // in which the index is structurally complete but numerically wrong.
-        let contribution = self.contribution(id);
-        self.merge_upward(Some(parent), &contribution);
-        // One-shot snapshot load constructs the index with serving off.
-        // `insert_serving_entry` would discard a reconstructed path.
+        self.merge_new_entry_upward(Some(parent), kind, &attrs, ext_id, false);
         if self.serving.is_some() {
             let path = self.path_of(id).expect("a newly loaded entry has a path");
             self.insert_serving_entry(&path, kind, attrs, id);
@@ -7223,7 +7750,7 @@ impl Index {
                 .expect("removed subtree entry is live")
                 .map(|(name, child)| (name.to_os_string(), child))
                 .collect();
-            let ext_id = entry.ext_id;
+            let ext_id = entry.ext_id();
             for (name, child) in children {
                 queue.push_back((child, path.join(name)));
             }
@@ -7560,19 +8087,24 @@ mod tests {
     use crate::engine_contract::ObservationOp;
     use std::sync::{Arc, Barrier};
 
+    /// Every entry of every index pays for one arena slot, so the slot is exactly its entry
+    /// and the entry holds nothing every file does not need: directory state sits behind
+    /// one pointer, a parent link needs no tag, and the generation lives in the entry.
+    ///
+    /// The budget is the slot diet's (performance-frontier research, finding 6 and H22):
+    /// the public 48-byte `Attrs`, a boxed name, the directory pointer, and the parent
+    /// link, generation, revision, extension, and three one-byte facts at their narrowest.
     #[test]
     fn reusable_entry_keeps_directory_state_out_of_line() {
         let entry_bytes = std::mem::size_of::<Entry>();
-        let slot_bytes = std::mem::size_of::<Slot>();
-
-        assert!(
-            entry_bytes <= 136,
-            "common entry storage must not inline directory-only maps and roll-ups: {entry_bytes} bytes"
+        assert_eq!(
+            std::mem::size_of::<Option<EntryId>>(),
+            std::mem::size_of::<EntryId>(),
+            "a parent link needs no tag"
         );
-        assert!(
-            slot_bytes <= entry_bytes + 16,
-            "the arena slot must not add a second per-entry allocation: entry={entry_bytes}, slot={slot_bytes}"
-        );
+        assert_eq!(std::mem::size_of::<Slot>(), entry_bytes, "an occupied slot is its entry");
+        #[cfg(target_pointer_width = "64")]
+        assert!(entry_bytes <= 96, "an entry fits the slot budget: {entry_bytes} bytes");
     }
 
     /// The maintained activity costs each directory one `i64` per clock, not an
@@ -7582,7 +8114,9 @@ mod tests {
         assert_eq!(std::mem::size_of::<Times>(), 2 * std::mem::size_of::<i64>());
         assert_eq!(
             std::mem::size_of::<InternedPartitionRollUp>(),
-            2 * std::mem::size_of::<InternedRollUp>() + std::mem::size_of::<Times>()
+            std::mem::size_of::<InternedRollUp>()
+                + std::mem::size_of::<Option<Box<InternedRollUp>>>()
+                + std::mem::size_of::<Times>()
         );
     }
 
@@ -7958,12 +8492,7 @@ mod tests {
         let serving = index.serving.as_ref().expect("test index has serving state");
         let mut entries = BTreeMap::new();
         let mut children = BTreeMap::<PathBuf, PortableChildren>::new();
-        let mut recent_files = BTreeSet::new();
         let mut semantic_by_directory =
-            BTreeMap::<EntryId, (BTreeMap<String, ExtTally>, BTreeMap<String, ExtTally>)>::new();
-        let declared_exact_names: BTreeSet<_> =
-            index.types.exact_filenames().map(str::to_ascii_lowercase).collect();
-        let mut exact_name_by_directory =
             BTreeMap::<EntryId, (BTreeMap<String, ExtTally>, BTreeMap<String, ExtTally>)>::new();
         let mut semantic_refcounts = BTreeMap::<String, u64>::new();
         let mut pending = vec![(EntryId::ROOT, PathBuf::new(), vec![EntryId::ROOT])];
@@ -7977,14 +8506,7 @@ mod tests {
                 let path = parent_path.join(&name);
                 let kind = index.kind_of(id).expect("live child");
                 let portable = crate::opened::read::portable_path(&path);
-                entries.insert(portable.clone(), id);
-                if kind == EntryKind::File {
-                    recent_files.insert(RecentKey {
-                        mtime_ns: index.attrs(&path).expect("live child has attributes").mtime_ns,
-                        portable_path: portable,
-                        id,
-                    });
-                }
+                entries.insert(portable, id);
                 if kind == EntryKind::File {
                     let semantic = index.classify(&path).file_type.as_str().to_string();
                     *semantic_refcounts.entry(semantic.clone()).or_default() += 1;
@@ -8001,25 +8523,6 @@ mod tests {
                             unignored.files += 1;
                             unignored.bytes += attrs.size;
                             unignored.allocated += attrs.allocated;
-                        }
-                    }
-                    if let Some(exact_name) = name
-                        .to_str()
-                        .map(str::to_ascii_lowercase)
-                        .filter(|name| declared_exact_names.contains(name))
-                    {
-                        for ancestor in &ancestors {
-                            let partition = exact_name_by_directory.entry(*ancestor).or_default();
-                            let all = partition.0.entry(exact_name.clone()).or_default();
-                            all.files += 1;
-                            all.bytes += attrs.size;
-                            all.allocated += attrs.allocated;
-                            if !ignored {
-                                let unignored = partition.1.entry(exact_name.clone()).or_default();
-                                unignored.files += 1;
-                                unignored.bytes += attrs.size;
-                                unignored.allocated += attrs.allocated;
-                            }
                         }
                     }
                 }
@@ -8039,7 +8542,6 @@ mod tests {
         }
 
         assert_eq!(serving.portable_entries, entries);
-        assert_eq!(serving.recent_files, recent_files);
         let actual_semantics: BTreeMap<_, _> = serving
             .semantic_by_directory
             .iter()
@@ -8056,54 +8558,10 @@ mod tests {
                         })
                         .collect()
                 };
-                (*directory, (named(&partitions.all), named(&partitions.unignored)))
+                (*directory, (named(&partitions.all), named(partitions.unignored_ref())))
             })
             .collect();
         assert_eq!(actual_semantics, semantic_by_directory);
-        let actual_exact_names: BTreeMap<_, _> = serving
-            .exact_name_by_directory
-            .iter()
-            .map(|(directory, partitions)| {
-                let named = |source: &BTreeMap<u32, ExtTally>| {
-                    source
-                        .iter()
-                        .map(|(exact_name, tally)| {
-                            (serving.exact_names[*exact_name as usize].clone(), *tally)
-                        })
-                        .collect()
-                };
-                (*directory, (named(&partitions.all), named(&partitions.unignored)))
-            })
-            .collect();
-        assert_eq!(actual_exact_names, exact_name_by_directory);
-        assert_eq!(
-            serving.exact_names.iter().cloned().collect::<BTreeSet<_>>(),
-            declared_exact_names
-        );
-        assert_eq!(
-            serving.exact_name_ids,
-            serving
-                .exact_names
-                .iter()
-                .enumerate()
-                .map(|(position, name)| {
-                    (
-                        name.clone(),
-                        u32::try_from(position).expect("the exact-name vocabulary fits u32"),
-                    )
-                })
-                .collect()
-        );
-        assert!(serving.exact_name_by_directory.len() <= index.arena.len());
-        assert!(serving.exact_name_by_directory.values().all(|partitions| {
-            partitions.all.len() <= serving.exact_names.len()
-                && partitions.unignored.len() <= serving.exact_names.len()
-                && partitions
-                    .all
-                    .keys()
-                    .chain(partitions.unignored.keys())
-                    .all(|name| (*name as usize) < serving.exact_names.len())
-        }));
         let actual_refcounts: BTreeMap<_, _> = serving
             .semantic_ids
             .iter()
@@ -8145,17 +8603,6 @@ mod tests {
 
         index.apply_ok(&Observation::new(vec![upsert("dir/a", EntryKind::File, file_attrs(4, 9))]));
         assert_serving_indexes(&index);
-        assert_eq!(
-            index
-                .serving
-                .as_ref()
-                .expect("opened test index")
-                .recent_files
-                .iter()
-                .map(|entry| entry.portable_path.as_str())
-                .collect::<Vec<_>>(),
-            vec!["dir/a", "replace/child"]
-        );
 
         // Same-kind attribute updates of entries that hold no semantic tally: a symlink
         // re-created in place (`ln -sfn`) and a special entry replaced by another. Every
@@ -8267,7 +8714,7 @@ mod tests {
     }
 
     #[test]
-    fn declared_exact_names_roll_up_by_ancestor_and_partition() {
+    fn declared_exact_names_roll_up_under_semantic_type_by_ancestor_and_partition() {
         let types = Arc::new(
             crate::classify::TypeRegistry::from_manifest(
                 "[[kind]]\nid = \"make\"\nfamily = \"code\"\nfilenames = [\"Makefile\"]\n",
@@ -8285,20 +8732,22 @@ mod tests {
         index.apply_ok(&Observation::new(vec![
             upsert("Makefile", EntryKind::File, file_attrs(2, 1)),
             upsert("dir", EntryKind::Dir, Attrs::default()),
-            upsert("dir/makefile", EntryKind::File, file_attrs(3, 2)),
+            upsert("dir/Makefile", EntryKind::File, file_attrs(3, 2)),
             upsert("dir/notes", EntryKind::File, file_attrs(5, 3)),
         ]));
 
         let serving = index.serving.as_ref().expect("opened test index");
-        let exact_name = serving.exact_name_ids["makefile"];
-        let root = &serving.exact_name_by_directory[&EntryId::ROOT];
-        assert_eq!(root.all[&exact_name], ExtTally { files: 2, bytes: 5, allocated: 1_024 });
-        assert_eq!(root.unignored, root.all);
+        let make = serving.semantic_ids["make"];
+        let root = &serving.semantic_by_directory[&EntryId::ROOT];
+        assert_eq!(root.all[&make], ExtTally { files: 2, bytes: 5, allocated: 1_024 });
+        assert_eq!(root.unignored_ref(), &root.all);
+        assert!(root.unignored.is_none(), "clean subtree keeps lazy unignored None");
 
         let directory = index.lookup(Path::new("dir")).expect("directory");
-        let nested = &serving.exact_name_by_directory[&directory];
-        assert_eq!(nested.all[&exact_name], ExtTally { files: 1, bytes: 3, allocated: 512 });
-        assert_eq!(nested.unignored, nested.all);
+        let nested = &serving.semantic_by_directory[&directory];
+        assert_eq!(nested.all[&make], ExtTally { files: 1, bytes: 3, allocated: 512 });
+        assert_eq!(nested.unignored_ref(), &nested.all);
+        assert!(nested.unignored.is_none());
     }
 
     #[test]
@@ -8381,17 +8830,13 @@ mod tests {
         let semantic_rows: usize = serving
             .semantic_by_directory
             .values()
-            .map(|partitions| partitions.all.len() + partitions.unignored.len())
-            .sum();
-        let exact_name_rows: usize = serving
-            .exact_name_by_directory
-            .values()
-            .map(|partitions| partitions.all.len() + partitions.unignored.len())
+            .map(|partitions| {
+                partitions.all.len() + partitions.unignored.as_ref().map_or(0, BTreeMap::len)
+            })
             .sum();
         eprintln!(
             "entries={} detached_median_us={} opened_median_us={} ratio={ratio:.3} \
-             portable_rows={} child_rows={} recent_rows={} semantic_rows={} exact_name_rows={} \
-             exact_name_vocabulary={}",
+             portable_rows={} child_rows={} semantic_rows={}",
             index.len(),
             detached_median.as_micros(),
             opened_median.as_micros(),
@@ -8401,10 +8846,7 @@ mod tests {
                 .values()
                 .map(|children| children.directories.len() + children.nondirectories.len())
                 .sum::<usize>(),
-            serving.recent_files.len(),
             semantic_rows,
-            exact_name_rows,
-            serving.exact_names.len(),
         );
     }
 
@@ -9007,6 +9449,86 @@ mod tests {
         assert_eq!(outcome.stats.stale, 1);
         assert!(outcome.commit.is_none());
         assert!(index.lookup(Path::new("file.txt")).is_none());
+    }
+
+    /// An entry's `u32` revision may come back to a value a guard captured, after four
+    /// billion updates, and the guard must still fail: the update that wrapped it started a
+    /// new revision epoch, so no two states of one entry share a stamp.
+    #[test]
+    fn a_wrapped_revision_never_matches_a_guard_from_before_the_wrap() {
+        let mut index = Index::new("/root");
+        index.apply_ok(&Observation::new(vec![upsert(
+            "file.txt",
+            EntryKind::File,
+            file_attrs(10, 1),
+        )]));
+        let id = index.lookup(Path::new("file.txt")).expect("file");
+        index.entry_mut(id).revision = u32::MAX;
+        let baseline = index.expectation(Path::new("file.txt"));
+        let delayed = Observation::from_ops(vec![ObservationOp::if_state(
+            upsert("file.txt", EntryKind::File, file_attrs(20, 2)),
+            baseline,
+        )]);
+
+        index.apply_ok(&Observation::new(vec![upsert(
+            "file.txt",
+            EntryKind::File,
+            file_attrs(30, 3),
+        )]));
+        assert_eq!(index.entry(id).revision, 0, "this update wrapped the revision");
+        // Stands in for the four billion updates that bring the revision back to where the
+        // guard saw it, the last of them restoring the attributes it saw too.
+        index.entry_mut(id).revision = u32::MAX - 1;
+        index.apply_ok(&Observation::new(vec![upsert(
+            "file.txt",
+            EntryKind::File,
+            file_attrs(10, 1),
+        )]));
+        assert_eq!(index.entry(id).revision, u32::MAX);
+        let outcome = index.apply_ok(&delayed);
+
+        assert_eq!(outcome.stats.stale, 1);
+        assert!(outcome.commit.is_none());
+        assert_eq!(index.attrs(Path::new("file.txt")).expect("file").size, 10);
+    }
+
+    /// A slot whose generation is spent is retired rather than wrapped: freeing it puts it
+    /// on no free list, so no later entry takes an id that an earlier one held.
+    #[test]
+    fn a_spent_generation_retires_its_slot() {
+        let mut index = Index::new("/root");
+        let floating = |index: &mut Index| {
+            index.alloc(Entry::new(
+                NewEntry {
+                    parent: Some(EntryId::ROOT),
+                    name: OsString::from("floating"),
+                    ext_id: None,
+                    ignored: false,
+                    source: Source::Scanned,
+                    kind: EntryKind::File,
+                    attrs: file_attrs(1, 1),
+                },
+                true,
+            ))
+        };
+        let first = floating(&mut index);
+        index.free(first);
+        let reused = floating(&mut index);
+        assert_eq!(
+            (reused.slot_number(), reused.generation),
+            (first.slot_number(), first.generation + 1),
+            "a freed slot is reused at its next generation"
+        );
+
+        index.entry_mut(reused).generation = u32::MAX;
+        let spent = EntryId::new(reused.slot_number(), u32::MAX);
+        index.free(spent);
+        let fresh = floating(&mut index);
+
+        assert_ne!(fresh.slot_number(), spent.slot_number(), "a spent slot is never reissued");
+        assert!(index.try_entry(spent).is_none());
+        index.free(fresh);
+        assert_eq!(index.len(), 1);
     }
 
     /// A delayed conditional upsert whose baseline moved to exactly its target is no
@@ -10416,7 +10938,7 @@ mod tests {
             }
             let held = index.entry(id).rollup();
             assert_eq!(
-                (held_files(&held.all), held_files(&held.unignored), held.newest_activity),
+                (held_files(&held.all), held_files(held.unignored_ref()), held.newest_activity),
                 (all, unignored, activity),
                 "{label}: maintained and recomputed maxima at {:?}",
                 path.display()
@@ -13272,24 +13794,212 @@ mod tests {
         let mut via_merge = InternedPartitionRollUp::default();
         // Start with a directory already counted so `dirs > 0, files == 0` is exercised.
         direct.all.dirs = 1;
-        direct.unignored.dirs = 1;
         via_merge.all.dirs = 1;
-        via_merge.unignored.dirs = 1;
 
         for (attrs, ignored) in cases {
             direct.add_file_direct(&attrs, ignored);
             via_merge.merge(&Index::file_contribution(&attrs, None, ignored));
+            assert_eq!(direct, via_merge);
             assert_eq!(direct.all.files, via_merge.all.files);
             assert_eq!(direct.all.dirs, via_merge.all.dirs);
             assert_eq!(direct.all.bytes, via_merge.all.bytes);
             assert_eq!(direct.all.allocated, via_merge.all.allocated);
             assert_eq!(direct.all.newest_mtime_ns, via_merge.all.newest_mtime_ns);
             assert_eq!(direct.all.newest_changed_ns, via_merge.all.newest_changed_ns);
-            assert_eq!(direct.unignored.files, via_merge.unignored.files);
-            assert_eq!(direct.unignored.bytes, via_merge.unignored.bytes);
-            assert_eq!(direct.unignored.newest_mtime_ns, via_merge.unignored.newest_mtime_ns);
-            assert_eq!(direct.unignored.newest_changed_ns, via_merge.unignored.newest_changed_ns);
+            assert_eq!(direct.unignored_ref().files, via_merge.unignored_ref().files);
+            assert_eq!(direct.unignored_ref().bytes, via_merge.unignored_ref().bytes);
+            assert_eq!(
+                direct.unignored_ref().newest_mtime_ns,
+                via_merge.unignored_ref().newest_mtime_ns
+            );
+            assert_eq!(
+                direct.unignored_ref().newest_changed_ns,
+                via_merge.unignored_ref().newest_changed_ns
+            );
             assert_eq!(direct.newest_activity, via_merge.newest_activity);
         }
+    }
+
+    #[test]
+    fn ext_tally_map_matches_btreemap_across_small_and_large_merges_and_unmerges() {
+        let mut vec_a = ExtTallyMap::default();
+        let mut map_a: BTreeMap<ExtId, ExtTally> = BTreeMap::new();
+        for (ext, size, alloc) in [
+            (7, 10, 512),
+            (2, 20, 512),
+            (7, 30, 1024),
+            (0, 5, 512),
+            (15, 100, 4096),
+            (4, 1, 512),
+            (9, 2, 512),
+        ] {
+            vec_a.add_one(ext, size, alloc);
+            let slot = map_a.entry(ext).or_default();
+            slot.files += 1;
+            slot.bytes += size;
+            slot.allocated += alloc;
+        }
+        let to_btree =
+            |m: &ExtTallyMap| -> BTreeMap<ExtId, ExtTally> { m.iter().copied().collect() };
+        assert_eq!(to_btree(&vec_a), map_a);
+
+        // Large two-pointer merge (> 4 entries).
+        let mut vec_b = ExtTallyMap::default();
+        let mut map_b: BTreeMap<ExtId, ExtTally> = BTreeMap::new();
+        for ext in [1, 2, 5, 7, 11, 15, 20] {
+            vec_b.add_one(ext, 13, 512);
+            let slot = map_b.entry(ext).or_default();
+            slot.files += 1;
+            slot.bytes += 13;
+            slot.allocated += 512;
+        }
+        vec_a.merge(&vec_b);
+        for (&ext, &tally) in &map_b {
+            let slot = map_a.entry(ext).or_default();
+            slot.files += tally.files;
+            slot.bytes += tally.bytes;
+            slot.allocated += tally.allocated;
+        }
+        assert_eq!(to_btree(&vec_a), map_a);
+
+        // Large two-pointer unmerge returning exact pre-merge state, dropping zeroed keys.
+        vec_a.unmerge(&vec_b);
+        for (&ext, &tally) in &map_b {
+            if let Some(slot) = map_a.get_mut(&ext) {
+                slot.files = slot.files.saturating_sub(tally.files);
+                slot.bytes = slot.bytes.saturating_sub(tally.bytes);
+                slot.allocated = slot.allocated.saturating_sub(tally.allocated);
+                if slot.files == 0 && slot.bytes == 0 && slot.allocated == 0 {
+                    map_a.remove(&ext);
+                }
+            }
+        }
+        assert_eq!(to_btree(&vec_a), map_a);
+        assert!(vec_a.iter().map(|&(k, _)| k).is_sorted());
+
+        // Small unmerge (<= 4 entries) emptying every remaining key.
+        let snapshot_a = vec_a.clone();
+        for &(ext, tally) in snapshot_a.iter() {
+            vec_a.sub_tally(ext, tally);
+        }
+        assert!(vec_a.is_empty());
+    }
+
+    #[test]
+    fn lazy_unignored_rollup_stays_none_when_clean_diverges_on_ignore_and_collapses_on_rebuild() {
+        let mut index = Index::new("/root");
+        index.apply_ok(&Observation::new(vec![
+            upsert("clean", EntryKind::Dir, Attrs::default()),
+            upsert("clean/a.rs", EntryKind::File, file_attrs(10, 1)),
+            upsert("mixed", EntryKind::Dir, Attrs::default()),
+            upsert("mixed/keep.rs", EntryKind::File, file_attrs(20, 2)),
+            upsert("mixed/skip.log", EntryKind::File, file_attrs(30, 3)),
+        ]));
+        let clean = index.lookup(Path::new("clean")).expect("clean");
+        let mixed = index.lookup(Path::new("mixed")).expect("mixed");
+        assert!(index.entry(EntryId::ROOT).rollup().unignored.is_none());
+        assert!(index.entry(clean).rollup().unignored.is_none());
+        assert!(index.entry(mixed).rollup().unignored.is_none());
+
+        // Install a `.gitignore` rule ignoring `*.log`: `mixed` and root diverge, `clean` stays None.
+        let mut controls = crate::control::ControlTable::default();
+        controls.upsert(Path::new(".gitignore"), b"*.log\n".to_vec()).expect("valid gitignore");
+        index.install_controls(controls).expect("install controls");
+        assert!(index.entry(clean).rollup().unignored.is_none(), "clean dir stays None");
+        assert!(index.entry(mixed).rollup().unignored.is_some(), "mixed dir diverges");
+        assert!(index.entry(EntryId::ROOT).rollup().unignored.is_some(), "root diverges");
+        assert_eq!(index.partition_total().expect("observed").all.files, 3);
+        assert_eq!(index.partition_total().expect("observed").unignored.files, 2);
+
+        // Removing the ignore rule collapses every directory back to `unignored: None`.
+        index.install_controls(crate::control::ControlTable::default()).expect("clear controls");
+        assert!(index.entry(EntryId::ROOT).rollup().unignored.is_none());
+        assert!(index.entry(clean).rollup().unignored.is_none());
+        assert!(index.entry(mixed).rollup().unignored.is_none());
+        assert_eq!(index.partition_total().expect("observed").unignored.files, 3);
+    }
+
+    #[test]
+    fn bulk_snapshot_load_handles_sorted_out_of_order_and_duplicate_names() {
+        let mut index = Index::new("/root");
+        index.prepare_for_snapshot_load(5).expect("reserve");
+        let dir = index
+            .insert_loaded_child_bulk(
+                EntryId::ROOT,
+                OsString::from("dir"),
+                EntryKind::Dir,
+                file_attrs(0, 1),
+            )
+            .expect("dir");
+        let a = index
+            .insert_loaded_child_bulk(
+                dir,
+                OsString::from("a.rs"),
+                EntryKind::File,
+                file_attrs(10, 2),
+            )
+            .expect("a.rs");
+        let c = index
+            .insert_loaded_child_bulk(
+                dir,
+                OsString::from("c.rs"),
+                EntryKind::File,
+                file_attrs(30, 4),
+            )
+            .expect("c.rs");
+        assert!(index.entry(dir).directory().children.is_sorted(), "sorted input stays compact");
+        // Duplicate fails closed on sorted storage.
+        assert!(
+            index
+                .insert_loaded_child_bulk(
+                    dir,
+                    OsString::from("c.rs"),
+                    EntryKind::File,
+                    file_attrs(1, 1)
+                )
+                .is_none()
+        );
+        // Out-of-order child promotes to mutable cleanly, still rejecting duplicates.
+        let b = index
+            .insert_loaded_child_bulk(
+                dir,
+                OsString::from("b.rs"),
+                EntryKind::File,
+                file_attrs(20, 3),
+            )
+            .expect("b.rs");
+        assert!(index.entry(dir).directory().children.is_mutable());
+        assert!(
+            index
+                .insert_loaded_child_bulk(
+                    dir,
+                    OsString::from("a.rs"),
+                    EntryKind::File,
+                    file_attrs(1, 1)
+                )
+                .is_none()
+        );
+        index.finish_snapshot_load();
+        assert_eq!(index.total().files, 3);
+        assert_eq!(index.total().bytes, 60);
+        assert_eq!(index.total().dirs, 1);
+        assert_eq!(index.lookup(Path::new("dir/a.rs")), Some(a));
+        assert_eq!(index.lookup(Path::new("dir/b.rs")), Some(b));
+        assert_eq!(index.lookup(Path::new("dir/c.rs")), Some(c));
+    }
+
+    /// A detached walk returns its arena fitted, not left up to half empty by the doubling
+    /// that grew it. 150 files make 151 entries, which doubling leaves in 256 slots.
+    #[test]
+    fn a_detached_walk_returns_a_fitted_arena() {
+        let root = tempfile::tempdir().expect("root");
+        for sequence in 0..150 {
+            std::fs::write(root.path().join(format!("file-{sequence:03}.txt")), b"x")
+                .expect("file");
+        }
+        let (index, _) =
+            crate::scan::scan_into_index(root.path(), &crate::ScanConfig::default()).expect("scan");
+        assert_eq!(index.len(), 151);
+        assert!(index.arena_is_fitted(), "capacity {} for {}", index.arena.capacity(), index.len());
     }
 }
