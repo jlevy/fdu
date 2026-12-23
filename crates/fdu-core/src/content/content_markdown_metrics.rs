@@ -25,13 +25,13 @@ impl MarkdownAccumulator {
 
     fn push_text(&mut self, text: &str) {
         if self.suppressed_depth == 0 {
-            self.visible.push(text.as_bytes());
+            self.visible.push_admitted_str(text);
         }
     }
 
     fn boundary(&mut self) {
         if self.suppressed_depth == 0 {
-            self.visible.push(b" ");
+            self.visible.push_admitted_str(" ");
         }
     }
 
