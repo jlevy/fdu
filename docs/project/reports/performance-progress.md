@@ -6,7 +6,7 @@ by `make perf-report-check`). Do not edit by hand.
 
 - **Prepared:** 2026-12-23 | **Shipped `fdu` version:** `v0.8.0`
 - **Experiment corpus:** 224 validated records (`2026-08-10` to `2026-12-23`): 107
-  accepted & kept, 76 rejected, 19 baselines.
+  accepted & kept, 76 rejected, 19 baselines, 22 inconclusive/superseded/other.
 - **Companion views:** [interactive charts](performance-evidence/index.html) ·
   [full experiment ledger](report-2026-08-10-fdu-performance-experiments.md) ·
   [performance loop guide](../guides/performance-loop.md) ·
@@ -15,9 +15,9 @@ by `make perf-report-check`). Do not edit by hand.
 ## 1. Release Milestone Progression
 
 > [!WARNING]
-> Shipped version is `v0.8.0`, while the newest recorded performance-index history cell
-> is `v0.3.0`. Refresh macOS and Linux history cells to bring milestone tracking up to
-> date.
+> Shipped version is `v0.8.0`, while recorded performance-index history cells lag behind
+> (macOS: `v0.3.0`). Refresh macOS and Linux history cells to bring milestone tracking
+> up to date.
 
 ### macOS Performance Index (reference `v0.3.0`, regime: uncontrolled, min rounds: 12)
 
@@ -80,7 +80,7 @@ Unmeasured platforms in this index: **Linux**.
 
 ## 4. Recent Optimization Loop Log (Newest 25 Experiments)
 
-Complete 222+ experiment archive:
+Complete 224-experiment archive:
 [report-2026-08-10-fdu-performance-experiments.md](report-2026-08-10-fdu-performance-experiments.md).
 
 | ID | Date | Platform | Primary job | Change | Decision | Title |
@@ -113,8 +113,8 @@ Complete 222+ experiment archive:
 
 ## 5. Coverage Gaps & Unmeasured Regimes
 
-- **Release history gap:** Shipped `v0.8.0` has no performance-index history cell yet
-  (latest recorded milestone: `v0.3.0`).
+- **Release history gap:** Shipped `v0.8.0` lacks a current performance-index history
+  cell (macOS: `v0.3.0`).
 - **Linux performance index:** Zero Linux history cells committed (`fdu-iwmq`);
   scheduled for Tier 2 Linux cloud validation.
 - **macOS floor scoreboard:** No `getattrlistbulk` floor scoreboard (`fdu-9hdc`).

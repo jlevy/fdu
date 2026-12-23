@@ -180,14 +180,14 @@ def _validator() -> List[str]:
     )
 
 
-def _normalize_canonical_numbers(value: Any) -> Any:
-    """Match the softschema CLI's canonical integer form for whole-valued floats."""
+def _normalize_canonical_numbers(value: Any, canonical_number: Any) -> Any:
+    """Match ``softschema.cli._plain`` canonicalization for JSON-parity output."""
     if isinstance(value, dict):
-        return {k: _normalize_canonical_numbers(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_normalize_canonical_numbers(item) for item in value]
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
+        return {str(k): _normalize_canonical_numbers(v, canonical_number) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_normalize_canonical_numbers(item, canonical_number) for item in value]
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return canonical_number(value)
     return value
 
 
@@ -231,12 +231,17 @@ def _read_in_process(path: Path) -> Optional[Dict[str, Any]]:
         schema_path=None,
         status=metadata.status or softschema.SchemaStatus.soft,
     )
-    result = softschema.validate_artifact(path, contract=contract, document=frontmatter)
+    try:
+        from softschema.errors import canonical_number
+
+        result = softschema.validate_artifact(path, contract=contract, document=frontmatter)
+    except Exception as error:
+        raise SummaryError(f"{path}: softschema validation failed: {error}") from error
     if result.outcome != "valid":
         errors = result.structural.errors or []
         detail = "; ".join(str(item.get("message")) for item in errors[:3])
         raise SummaryError(f"{path}: artifact does not satisfy its contract: {detail}")
-    payload = _normalize_canonical_numbers(result.values)
+    payload = _normalize_canonical_numbers(result.values, canonical_number)
     if not isinstance(payload, dict) or "verdict" not in payload:
         raise SummaryError(f"{path}: no experiment payload")
     return payload

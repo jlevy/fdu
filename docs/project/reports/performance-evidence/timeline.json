@@ -59002,7 +59002,7 @@
    "primary_metric": "wall_ns",
    "reason": "Campaign 3 v0.8.0 M1 baseline across 9 metadata, snapshot, render, and type-mix jobs on 78k rustup-toolchains (uncontrolled)",
    "reference_tools": [],
-   "run_artifact": "/Volumes/spud-ext3/agent-scratch/fdu-perf-loop-2026-12-23/results/run-exp-237-v080-macos-baseline-rustup.json",
+   "run_artifact": "docs/project/experiments/evidence/exp-237/run.json.gz",
    "subject": "36ce9b22af9a:78353:c22aa6aa23c5",
    "title": "Campaign 3 v0.8.0 macOS baseline on rustup-toolchains (walk, snapshot, render, type-mix)",
    "trials": 12
@@ -59674,7 +59674,7 @@
    "primary_metric": "wall_ns",
    "reason": "Campaign 3 v0.8.0 M1 baseline across 6 code-structure graph, cold content, and warm alternating-unit jobs on reconstructible fdu-v0.8.0-source (uncontrolled)",
    "reference_tools": [],
-   "run_artifact": "/Volumes/spud-ext3/agent-scratch/fdu-perf-loop-2026-12-23/results/run-exp-238-v080-macos-baseline-code-graph.json",
+   "run_artifact": "docs/project/experiments/evidence/exp-238/run.json.gz",
    "subject": "87fd3b3fef37:1567:dd62292bee6f",
    "title": "Campaign 3 v0.8.0 macOS baseline on fdu-v0.8.0-source (graph-extract, content, alternating units)",
    "trials": 12

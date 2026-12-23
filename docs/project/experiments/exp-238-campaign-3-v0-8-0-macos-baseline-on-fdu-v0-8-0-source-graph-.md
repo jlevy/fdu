@@ -55,7 +55,7 @@ experiment:
     campaign_stage: exploratory
     confidence_interval: paired-bootstrap-median-95-v1
     stopping_rule: fixed-N-no-optional-stopping-v1
-    run_artifact: /Volumes/spud-ext3/agent-scratch/fdu-perf-loop-2026-12-23/results/run-exp-238-v080-macos-baseline-code-graph.json
+    run_artifact: docs/project/experiments/evidence/exp-238/run.json.gz
   results:
     - job: all-units-cache-hit
       start_state: warm
@@ -656,5 +656,6 @@ Python, JS/MJS, Lean, and Markdown).
 - `all-units-cache-hit` (`5.7 ms` component) and `content-alternating-units` (`10.6 ms`
   component) establish the baseline for Block 4 (`fdu-rv4w` / `fdu-j5jh`).
 
-Measured under `uncontrolled` host load (12 timed trials, 3 warmups, zero invalid
-samples, verified immutable across the run).
+Measured under `uncontrolled` host load on external volume (`filesystem: hfs`, not
+internal APFS; 12 timed trials, 3 warmups, zero invalid samples, verified immutable
+across the run).

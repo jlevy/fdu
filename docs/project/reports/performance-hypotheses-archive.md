@@ -116,9 +116,10 @@ engine. Revisit a prior result only when that difference touches its mechanism.
 | H202 | Found by a profiling pass taken before H201’s recorded gate run began, so not one that run’s result triggered (review B3 on #239): exp-231 started at 00:52:28Z on 2026-12-02, after this fix (`a36ccf9a`, 00:51:40Z) and this registration (`5559d0ac`, 00:52:00Z). The last timed result before the fix was exp-230 (00:45:17Z to 00:48:10Z), which found half H200’s predicted saving. No earlier timed gate attempt is among the committed artifacts, and none was found on the host. What the pass found: the piece scan matches `state.clone()` at every byte. In the base’s single instance the derived clone is inlined; in `2547851d`’s two instances the compiler keeps `State::clone` out of line, a call per byte at 4.75% of the code count’s samples on `cargo-registry-src-clone` (`sample`, 10 s, profiling build), where neither the base’s nor #239’s head’s profile has the symbol. Matching the place (`match *state`, `a36ccf9a`) copies the `Copy` fields the arms bind and clones nothing; the two variants that own a buffer are handled before the match or never reach it. | Registered 2026-12-01, before any timed sample of `a36ccf9a`; subject, host, pairs, lock, and primary metric as H200. Control the probe at `2547851d`, candidate the probe at `a36ccf9a`; `code-sloc`. Predicted −2% to −5% CPU. Accept rule as written. H201’s gate is then rerun with `a36ccf9a` as the candidate, since it is what ships. | **Accepted (exp-232, 2026-12-01)**, uncontrolled (load 24 to 70 on 10 cores), 16 pairs: `code-sloc` CPU −7.18% [−8.02%, −5.26%], user −9.96% [−10.45%, −9.09%], past the prediction; system CPU unchanged. `a36ccf9a`’s profiling build has no `State::clone` symbol. Its own profile was not taken: under load 55 the 40-repeat run outlived the profiler’s wait. |
 
 The ordered pickup — metric, subject, what would falsify, what not to retry — is
-[the runbook standing](performance-loop-runbook.md#current-standing-2026-09-18). Quiet
-H153 confirmation, H154 Linux replication, and H155 post-H153 profiling are the current
-next-up work. Earlier H116–H120 planning is in
+[the runbook standing](../guides/performance-loop-runbook.md#current-standing-2026-09-18).
+Quiet H153 confirmation, H154 Linux replication, and H155 post-H153 profiling are the
+current next-up work.
+Earlier H116–H120 planning is in
 [the historical post-H115 queue](../specs/active/plan-2026-09-19-post-h115-remaining-headroom.md).
 Linux replication and H111 are recorded in
 [the Linux parallel-validation block](../specs/done/plan-2026-09-19-linux-parallel-validation.md).

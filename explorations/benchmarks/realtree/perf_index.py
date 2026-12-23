@@ -58,6 +58,14 @@ def load_suite(path: Path = SUITE_PATH) -> Dict[str, Any]:
     for job, component in suite["job_components"].items():
         if component not in known:
             raise ValueError(f"{path}: job {job!r} maps to unknown component {component!r}")
+    overlap = sorted(set(suite["job_components"]) & set(suite["unindexed_jobs"]))
+    if overlap:
+        raise ValueError(
+            f"{jobs_path}: job(s) {', '.join(overlap)} appear in both job_components and unindexed_jobs"
+        )
+    for job, rationale in suite["unindexed_jobs"].items():
+        if not isinstance(rationale, str) or not rationale.strip():
+            raise ValueError(f"{jobs_path}: unindexed job {job!r} must carry a non-empty rationale")
     return suite
 
 

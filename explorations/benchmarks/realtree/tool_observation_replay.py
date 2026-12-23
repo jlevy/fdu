@@ -671,7 +671,7 @@ def _audit(
             "held-out declaration lacks its runner attestations",
         )
         require(
-            not compare_tools._apple_silicon_apfs_scope_reasons(document["provenance"]),
+            not compare_tools.provenance.held_out_scope_reasons(document["provenance"]),
             "held-out declared scope contradicts the runner guard",
         )
     same(

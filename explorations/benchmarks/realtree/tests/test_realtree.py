@@ -1795,7 +1795,10 @@ class HostPressureOptimizationTests(unittest.TestCase):
 
         def fake_snapshot(regime, *, measure_cpu=True, query_power_thermal=True):
             events.append(f"snap:{measure_cpu}")
-            return dict(quiet)
+            snap = dict(quiet)
+            if not measure_cpu:
+                snap["cpu_busy_pct"] = None
+            return snap
 
         def fake_spawn(argv, *, timeout_seconds):
             events.append(f"spawn:{Path(argv[0]).name}")
@@ -1848,7 +1851,7 @@ class HostPressureOptimizationTests(unittest.TestCase):
                 mock.patch.object(measure, "_spawn", side_effect=fake_spawn),
                 mock.patch.object(tree, "fingerprint", return_value=fp),
             ):
-                measure.run(
+                run_doc = measure.run(
                     root=root,
                     label="fixture",
                     variants=variants,
@@ -1859,6 +1862,8 @@ class HostPressureOptimizationTests(unittest.TestCase):
                     host_regime="quiet",
                 )
 
+        # Warmups must stay valid even when instantaneous CPU probing is skipped on warmups.
+        self.assertTrue(all(s["valid"] for s in run_doc["samples"]))
         # Startup snap:True, then warmup (snap:False around each), then 2 timed pairs:
         # each timed pair runs snap:True -> spawn -> spawn -> snap:True with NO snap between variants.
         gated_spawns = [i for i, e in enumerate(events) if e.startswith("spawn:")][2:]

@@ -88,9 +88,12 @@ def capture(
         artifact.kind in {"fdu-perf-probe", "native-fdu", "python-fdu"} for artifact in artifacts
     ):
         reasons.append("fdu source tree is dirty")
-    if filesystem.get("type") in {None, ""}:
+    if not isinstance(filesystem.get("type"), str) or not filesystem["type"].strip():
         reasons.append("measured filesystem type is unavailable")
-    if filesystem.get("solid_state") is not True:
+    if host.get("system") == "Darwin":
+        if filesystem.get("solid_state") is not True:
+            reasons.append("solid-state storage is not established")
+    elif filesystem.get("solid_state") is False:
         reasons.append("solid-state storage is not established")
     for field in ("arch", "cpu_count", "memory_bytes", "release", "system"):
         if host.get(field) in {None, ""}:
@@ -457,6 +460,8 @@ def _filesystem_facts(root: Path) -> Dict[str, Any]:
                     solid_state = info.get("SolidState")
                 except plistlib.InvalidFileException:
                     pass
+    elif sys.platform.startswith("linux"):
+        filesystem_type, solid_state = _linux_filesystem_facts(resolved)
     return {
         "block_size": int(statvfs.f_bsize),
         "flags": int(statvfs.f_flag),
@@ -464,6 +469,61 @@ def _filesystem_facts(root: Path) -> Dict[str, Any]:
         "solid_state": solid_state,
         "type": filesystem_type,
     }
+
+
+def _linux_filesystem_facts(resolved: Path) -> tuple[Optional[str], Optional[bool]]:
+    """Best-effort Linux filesystem type and rotational-media check without leaking paths."""
+    fs_type: Optional[str] = None
+    solid_state: Optional[bool] = None
+    stat_bin = shutil.which("stat")
+    if stat_bin is not None:
+        completed = subprocess.run(
+            [stat_bin, "-f", "-c", "%T", str(resolved)], capture_output=True, check=False
+        )
+        if completed.returncode == 0:
+            candidate = completed.stdout.decode("utf-8", errors="replace").strip()
+            if candidate:
+                fs_type = candidate
+    mount_source: Optional[str] = None
+    mountinfo = Path("/proc/self/mountinfo")
+    if mountinfo.is_file():
+        best_len = -1
+        resolved_str = str(resolved)
+        try:
+            for line in mountinfo.read_text(encoding="utf-8", errors="replace").splitlines():
+                left, _, right = line.partition(" - ")
+                if not right:
+                    continue
+                left_fields = left.split()
+                right_fields = right.split()
+                if len(left_fields) < 5 or len(right_fields) < 2:
+                    continue
+                mount_point = left_fields[4].replace("\\040", " ")
+                if resolved_str == mount_point or (
+                    mount_point == "/" or resolved_str.startswith(mount_point + "/")
+                ):
+                    if len(mount_point) > best_len:
+                        best_len = len(mount_point)
+                        if fs_type is None:
+                            fs_type = right_fields[0]
+                        mount_source = right_fields[1]
+        except OSError:
+            pass
+    if mount_source and mount_source.startswith("/dev/"):
+        dev_name = Path(mount_source).name
+        for candidate_name in (dev_name, dev_name.rstrip("0123456789").rstrip("p")):
+            rotational = Path("/sys/block") / candidate_name / "queue" / "rotational"
+            if rotational.is_file():
+                try:
+                    raw = rotational.read_text(encoding="utf-8").strip()
+                    if raw == "0":
+                        solid_state = True
+                    elif raw == "1":
+                        solid_state = False
+                    break
+                except OSError:
+                    pass
+    return fs_type, solid_state
 
 
 def _darwin_mount_device(root: Path) -> Optional[str]:
@@ -537,10 +597,12 @@ def held_out_scope_reasons(
         return apple_silicon_apfs_scope_reasons(document)
     if system == "Linux":
         reasons: list[str] = []
-        if not host.get("arch"):
+        arch = host.get("arch")
+        if not isinstance(arch, str) or not arch.strip():
             reasons.append("host architecture is unavailable")
         filesystem = document.get("filesystem")
-        if not isinstance(filesystem, Mapping) or not str(filesystem.get("type", "")).strip():
+        fs_type = filesystem.get("type") if isinstance(filesystem, Mapping) else None
+        if not isinstance(fs_type, str) or not fs_type.strip():
             reasons.append("subject filesystem type is unavailable")
         collectors = document.get("collectors")
         process_rusage = (

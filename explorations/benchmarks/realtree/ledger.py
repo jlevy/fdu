@@ -24,6 +24,11 @@ from benchmarks.atomic_write import open_atomic, write_text_atomic
 #: laptop is the same size as the effect, and the code is more complex for nothing.
 ACCEPT_THRESHOLD_PCT = -3.0
 
+#: Secondary warning floor: matches ``ACCEPT_THRESHOLD_PCT`` so tiny allocator jitter
+#: does not trigger false warnings while real secondary regressions (>= +3% with 95% CI > 0)
+#: surface beside an ``ACCEPT`` verdict on wall time.
+SECONDARY_WARNING_MIN_PCT = abs(ACCEPT_THRESHOLD_PCT)
+
 #: Metrics shown in the per-job table, in the order a reader wants them: what the
 #: user waits for, what the engine spent, then where that time went.
 REPORT_METRICS = (
@@ -307,14 +312,24 @@ def render(document: Mapping[str, Any], *, profiles: Sequence[Mapping[str, Any]]
                 f"**Verdict on wall time: {verdict_label(decision)}** — {decision['reason']}"
             )
             secondary_warnings = []
-            for sec_key, sec_label in (("peak_rss_bytes", "peak RSS"), ("cpu_ns", "CPU total")):
-                sec = (comparison.get("metrics") or {}).get(sec_key) or {}
-                interval = sec.get("ci95_change_pct") or [None, None]
-                if interval[0] is not None and interval[0] > 0:
-                    secondary_warnings.append(
-                        f"{sec_label} regressed {sec['median_change_pct']:+.2f}% "
-                        f"[{interval[0]:+.2f}%, {interval[1]:+.2f}%]"
-                    )
+            if job_invalid == 0:
+                for sec_key, sec_label in (
+                    ("peak_rss_bytes", "peak RSS"),
+                    ("cpu_ns", "CPU total"),
+                ):
+                    sec = (comparison.get("metrics") or {}).get(sec_key) or {}
+                    median_pct = sec.get("median_change_pct")
+                    interval = sec.get("ci95_change_pct") or [None, None]
+                    if (
+                        median_pct is not None
+                        and interval[0] is not None
+                        and interval[0] > 0
+                        and median_pct >= SECONDARY_WARNING_MIN_PCT
+                    ):
+                        secondary_warnings.append(
+                            f"{sec_label} regressed {median_pct:+.2f}% "
+                            f"[{interval[0]:+.2f}%, {interval[1]:+.2f}%]"
+                        )
             if secondary_warnings:
                 lines.append("")
                 lines.append(

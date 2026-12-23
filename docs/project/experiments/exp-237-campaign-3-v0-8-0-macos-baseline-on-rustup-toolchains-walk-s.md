@@ -55,7 +55,7 @@ experiment:
     campaign_stage: exploratory
     confidence_interval: paired-bootstrap-median-95-v1
     stopping_rule: fixed-N-no-optional-stopping-v1
-    run_artifact: /Volumes/spud-ext3/agent-scratch/fdu-perf-loop-2026-12-23/results/run-exp-237-v080-macos-baseline-rustup.json
+    run_artifact: docs/project/experiments/evidence/exp-237/run.json.gz
   results:
     - job: cold-scan-index
       start_state: cold

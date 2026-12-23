@@ -737,6 +737,9 @@ fn graph_export(arguments: &Arguments, include_structure: bool) -> ProbeResult<P
     )?;
     let mut capture = fdu_core::prepare_capture(&roots, &delivery)?;
     let _ = capture.take_pending_save().join_all();
+    if !capture.report()?.status.complete {
+        return Err(ProbeError("graph export setup capture was partial".into()));
+    }
     let options = if include_structure {
         fdu_core::graph::GraphExportOptions::structure()
     } else {
@@ -750,12 +753,35 @@ fn graph_export(arguments: &Arguments, include_structure: bool) -> ProbeResult<P
     let counters = begin_component_counters();
     let started = Instant::now();
     let mut writer = CountingWriter::default();
-    let complete = if include_structure {
+    let (complete, errors, analyzed, records, digest_record) = if include_structure {
         let outcome = capture
             .write_graph(&options, fdu_core::graph::GraphEncoding::JsonLines, &mut writer)
             .map_err(|error| ProbeError(format!("graph export failed: {error}")))?;
+        let cov = outcome.coverage;
+        let errs = cov
+            .parse_error_files
+            .saturating_add(cov.io_error_files)
+            .saturating_add(cov.capped_files)
+            .saturating_add(cov.unsupported_files);
+        let record = format!(
+            "fdu-graph-structure-v1\0admitted={}\0inapplicable={}\0unsupported={}\0capped={}\0parse_err={}\0io_err={}\0entities={}\0relations={}",
+            cov.admitted_files,
+            cov.inapplicable_files,
+            cov.unsupported_files,
+            cov.capped_files,
+            cov.parse_error_files,
+            cov.io_error_files,
+            cov.entities,
+            cov.relations,
+        );
         black_box(&outcome);
-        outcome.status.is_complete()
+        (
+            outcome.status.is_complete(),
+            errs,
+            cov.admitted_files,
+            cov.entities.saturating_add(cov.relations),
+            record,
+        )
     } else {
         let status = capture
             .write_metadata_graph_with_status(
@@ -763,16 +789,31 @@ fn graph_export(arguments: &Arguments, include_structure: bool) -> ProbeResult<P
                 &mut writer,
             )
             .map_err(|error| ProbeError(format!("metadata graph export failed: {error}")))?;
+        let record = format!(
+            "fdu-graph-metadata-v1\0complete={}\0bytes={}",
+            status.is_complete(),
+            writer.bytes,
+        );
         black_box(&status);
-        status.is_complete()
+        (status.is_complete(), 0, 0, u64::try_from(writer.bytes).unwrap_or(u64::MAX), record)
     };
     black_box(writer.bytes);
     let component = started.elapsed();
     let counters = finish_component_counters(counters.as_ref());
 
-    let mut summary = Summary::default();
+    let inventory = capture.graph_inventory();
+    let root_index = inventory
+        .roots()
+        .first()
+        .ok_or_else(|| ProbeError("graph export capture had no root index".into()))?
+        .index();
+    let mut summary = summarize_index(arguments, root_index)?;
     summary.counters = counters;
     summary.complete = complete;
+    summary.errors = errors;
+    summary.content_analyzed = analyzed;
+    summary.content_records = records;
+    summary.content_digest = Some(hex(&Sha256::digest(digest_record.as_bytes())));
     Ok(ProbeOutput::new(
         arguments.mode,
         if include_structure { "graph-structure" } else { "graph-metadata" },
@@ -804,20 +845,47 @@ fn content_alternating_units(arguments: &Arguments) -> ProbeResult<ProbeOutput> 
     let counters = begin_component_counters();
     let started = Instant::now();
     let (code_index, code_report) = fdu_core::open(&code_basis, &code_delivery)?;
+    // Drop the first index before opening the second so peak RSS reflects one retained
+    // index at a time rather than holding both full indexes resident simultaneously.
+    drop(code_index);
     let (doc_index, doc_report) = fdu_core::open(&doc_basis, &doc_delivery)?;
     let component = started.elapsed();
     let counters = finish_component_counters(counters.as_ref());
+
+    if code_report.path_taken != fdu_core::OpenPath::CacheOnly
+        || doc_report.path_taken != fdu_core::OpenPath::CacheOnly
+    {
+        return Err(ProbeError(format!(
+            "content-alternating-units missed warm cache (code={:?}, documents={:?})",
+            code_report.path_taken, doc_report.path_taken,
+        )));
+    }
+    let fresh_applied = code_report
+        .analysis
+        .as_ref()
+        .map_or(0, |a| a.applied)
+        .saturating_add(doc_report.analysis.as_ref().map_or(0, |a| a.applied));
+    if fresh_applied > 0 {
+        return Err(ProbeError(format!(
+            "content-alternating-units performed fresh analysis on {fresh_applied} files instead of sidecar restore"
+        )));
+    }
 
     let mut summary = summarize_index(arguments, &doc_index)?;
     attach_content_summary(&mut summary, &doc_index);
     summary.counters = counters;
     summary.content_cache_hits =
         code_report.content_cache.hits.saturating_add(doc_report.content_cache.hits);
+    summary.content_candidates = code_report
+        .analysis
+        .as_ref()
+        .map_or(0, |a| a.candidates)
+        .saturating_add(doc_report.analysis.as_ref().map_or(0, |a| a.candidates));
+    summary.content_applied = fresh_applied;
     summary.complete = code_report.is_complete() && doc_report.is_complete();
     summary.errors = u64::try_from(code_report.scan.errors.len() + doc_report.scan.errors.len())
         .unwrap_or(u64::MAX);
     summary.snapshot_bytes = snapshot.metadata().ok().map(|metadata| metadata.len());
-    drop(code_index);
     Ok(ProbeOutput::new(arguments.mode, "content-cache", component, summary))
 }
 
@@ -3368,6 +3436,7 @@ mod tests {
         "code-sloc",
         "code-sloc-cache-hit",
         "code-sloc-seed",
+        "content-alternating-units",
         "content-basic",
         "content-binary-gate",
         "content-cache-hit",
@@ -3382,17 +3451,22 @@ mod tests {
         "delta-apply",
         "delta-apply-batched",
         "delta-apply-large",
+        "graph-extract",
+        "graph-metadata",
         "markdown-prose",
         "query",
         "render-json",
         "render-json-string",
         "render-jsonl",
         "render-jsonl-string",
+        "render-long",
+        "render-paths",
         "render-yaml",
         "render-yaml-string",
         "revalidate",
         "cold-open-save",
         "default-tree",
+        "row-measures-type-mix",
         "scan-index",
         "scan-producer",
         "snapshot-load",
@@ -3783,6 +3857,26 @@ mod tests {
                 .expect("args");
             let out = execute(&args).expect("mode executes");
             assert!(out.summary.complete, "{mode} should be complete");
+            assert!(out.summary.entries >= 3, "{mode} should populate index summary");
+            assert!(out.summary.engine_digest.is_some(), "{mode} should populate engine_digest");
+        }
+        let extract_args =
+            Arguments::parse(["graph-extract", "--root", root_str].into_iter().map(OsString::from))
+                .expect("extract args");
+        #[cfg(feature = "structure")]
+        {
+            let extract_out = execute(&extract_args).expect("graph-extract executes");
+            assert!(extract_out.summary.complete, "graph-extract should be complete");
+            assert!(extract_out.summary.content_analyzed >= 1);
+            assert!(extract_out.summary.content_digest.is_some());
+            assert!(extract_out.summary.engine_digest.is_some());
+        }
+        #[cfg(not(feature = "structure"))]
+        {
+            assert!(
+                execute(&extract_args).is_err(),
+                "graph-extract must fail closed without --features structure"
+            );
         }
         let snapshot = scratch.path().join("units.fdu");
         let snap_str = snapshot.to_str().expect("utf8");

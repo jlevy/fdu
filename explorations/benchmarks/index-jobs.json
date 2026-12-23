@@ -44,6 +44,6 @@
     "graph-metadata": "0.8.0 metadata-only path graph extraction (queued for index v2)",
     "render-long": "flat long-format streaming benchmark (queued for index v2)",
     "render-paths": "flat paths-format streaming benchmark (queued for index v2)",
-    "row-measures-type-mix": "0.8.0 per-row metrics and --type-mix directory rollups (queued for index v2)"
+    "row-measures-type-mix": "0.8.0 metadata-only --type-mix directory rollups (queued for index v2)"
   }
 }

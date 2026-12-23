@@ -289,7 +289,6 @@ PROBE_JOBS: Dict[str, Job] = {
         ),
         allowed_exit_codes=(0, 2),
         allow_incomplete=True,
-        verify_oracle=False,
         parallel_cpu=True,
     ),
     "graph-metadata": Job(
@@ -299,7 +298,7 @@ PROBE_JOBS: Dict[str, Job] = {
         description=(
             "Stream a metadata-only path graph (JSON Lines) over a prepared capture."
         ),
-        verify_oracle=False,
+        parallel_cpu=True,
     ),
     "render-long": Job(
         id="render-long",
@@ -1183,7 +1182,7 @@ def run(
             group = schedule[index:group_end]
             index = group_end
 
-            use_pair_boundaries = gated and not group_warmup and not purge
+            use_pair_boundaries = gated and not group_warmup and not purge and len(group) == 2
             pair_before = (
                 _host_pressure_snapshot(regime)
                 if use_pair_boundaries
@@ -1205,7 +1204,7 @@ def run(
                     expected_phase_profile=phase_profile,
                     host_regime=regime,
                     timeout_seconds=timeout_seconds,
-                    pressure_before=pair_before,
+                    pressure_before=dict(pair_before) if pair_before is not None else None,
                     defer_pressure_after=use_pair_boundaries,
                 )
                 group_samples.append(sample)
@@ -1219,7 +1218,7 @@ def run(
                 pair_reasons = _host_pressure_reasons(regime, pair_before, pair_after)
                 base_pos = position - len(group_samples)
                 for offset, sample in enumerate(group_samples, start=1):
-                    sample.host_pressure["after"] = pair_after
+                    sample.host_pressure["after"] = dict(pair_after)
                     if pair_reasons:
                         sample.reasons.extend(pair_reasons)
                         sample.valid = False
@@ -1227,7 +1226,7 @@ def run(
                     _progress(base_pos + offset, total, sample)
 
         final_host_pressure = _host_pressure_snapshot(
-            regime, measure_cpu=gated, query_power_thermal=gated
+            regime, measure_cpu=gated, query_power_thermal=True
         )
 
     after = reference_tree.fingerprint(root, label=label)
@@ -1445,7 +1444,7 @@ def _measure_once(
         reasons.append("command timed out")
     if result["exit_code"] not in job.allowed_exit_codes:
         reasons.append(f"command exited with {result['exit_code']}")
-    if not defer_pressure_after:
+    if sample_gated and not defer_pressure_after:
         reasons.extend(_host_pressure_reasons(host_regime, pressure_before, pressure_after))
 
     probe: Dict[str, Any] = {}

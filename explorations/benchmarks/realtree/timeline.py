@@ -633,12 +633,23 @@ def main(argv: Sequence[str]) -> int:
 
 
 def _shipped_version(cargo_toml: Path) -> str:
-    """Read the shipped `fdu-core` crate version from Cargo.toml."""
+    """Read the shipped `fdu-core` crate version from Cargo.toml via tomllib."""
+    import tomllib
+
     if not cargo_toml.is_file():
-        return "unknown"
-    text = cargo_toml.read_text(encoding="utf-8")
-    match = re.search(r'^version\s*=\s*"([^"]+)"', text, flags=re.MULTILINE)
-    return match.group(1) if match else "unknown"
+        raise FileNotFoundError(f"missing {cargo_toml}")
+    parsed = tomllib.loads(cargo_toml.read_text(encoding="utf-8"))
+    version = (parsed.get("package") or {}).get("version")
+    if isinstance(version, str) and version.strip():
+        return version.strip()
+    if isinstance(version, Mapping) and version.get("workspace") is True:
+        workspace_toml = cargo_toml.parent.parent.parent / "Cargo.toml"
+        if workspace_toml.is_file():
+            ws = tomllib.loads(workspace_toml.read_text(encoding="utf-8"))
+            ws_ver = ((ws.get("workspace") or {}).get("package") or {}).get("version")
+            if isinstance(ws_ver, str) and ws_ver.strip():
+                return ws_ver.strip()
+    raise ValueError(f"{cargo_toml}: could not determine package.version")
 
 
 def _load_json_maybe_gz(path: Path) -> Dict[str, Any]:
@@ -649,15 +660,26 @@ def _load_json_maybe_gz(path: Path) -> Dict[str, Any]:
 
 
 def load_standing_evidence(manifest_path: Path) -> Dict[str, Any]:
-    """Project registered floor scoreboards and peer tool comparisons into the dataset."""
+    """Project registered floor scoreboards and peer tool comparisons into the dataset.
+
+    Fails closed if the manifest or any registered artifact/report path is missing so a
+    renamed file or wrong working directory cannot silently blank progress-report tables.
+    """
     if not manifest_path.is_file():
-        return {"floor_scoreboards": [], "peer_comparisons": []}
+        raise FileNotFoundError(f"missing standing-evidence manifest: {manifest_path}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     floors: List[Dict[str, Any]] = []
     for entry in manifest.get("floor_scoreboards") or []:
         artifact_path = Path(entry["path"])
         if not artifact_path.is_file():
-            continue
+            raise FileNotFoundError(
+                f"{manifest_path}: missing floor_scoreboard artifact {artifact_path}"
+            )
+        report_path = entry.get("report")
+        if report_path and not Path(report_path).is_file():
+            raise FileNotFoundError(
+                f"{manifest_path}: missing floor_scoreboard report {report_path}"
+            )
         raw = _load_json_maybe_gz(artifact_path)
         subjects_out: List[Dict[str, Any]] = []
         for subj in raw.get("subjects") or []:
@@ -704,7 +726,14 @@ def load_standing_evidence(manifest_path: Path) -> Dict[str, Any]:
     for entry in manifest.get("peer_comparisons") or []:
         artifact_path = Path(entry["path"])
         if not artifact_path.is_file():
-            continue
+            raise FileNotFoundError(
+                f"{manifest_path}: missing peer_comparison artifact {artifact_path}"
+            )
+        report_path = entry.get("report")
+        if report_path and not Path(report_path).is_file():
+            raise FileNotFoundError(
+                f"{manifest_path}: missing peer_comparison report {report_path}"
+            )
         raw = _load_json_maybe_gz(artifact_path)
         anchor = str(raw.get("anchor") or "fdu")
         rows_out: List[Dict[str, Any]] = []

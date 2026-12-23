@@ -18,6 +18,7 @@ standing. Do not reconstruct the queue from chat, from `macos-agenda` priority o
 from the 2026-08-23 Tier 1 list alone.
 
 <a id="current-standing-2026-09-18"></a> <a id="current-pickup-2026-09-30"></a>
+<a id="linux-standing-2026-09-20"></a>
 
 ## Current Pickup
 
@@ -43,7 +44,7 @@ Work in focused 1-hour blocks, one hypothesis or tightly scoped composite per bl
 
 | Block | Bead | Scope |
 | --- | --- | --- |
-| Block 0 | `fdu-p7tw` | Loop harness fixes, CI-gated `performance-progress.md`, doc de-bloat, `0.8.0` probe modes, `v0.8.0` M1 baseline (`exp-237`). |
+| Block 0 | `fdu-p7tw` | Loop harness fixes, CI-gated `performance-progress.md`, doc de-bloat, `0.8.0` probe modes, `v0.8.0` M1 baselines (`exp-237`, `exp-238`). |
 | Block 1 | `fdu-xgyv` | Rendering quick wins (`flat_path`, bulk JSON/stack `IoFmt`), stack-only `add_file`, snapshot `BufReader`/CRC-32C inversion & Unix `read_os_string`. |
 | Block 2 | `fdu-61hd` | Cold content analysis (`fdu-xpwv`): worker-local 80 KiB scratch, binary NUL early-exit, SWAR `CodeMachine` & `BasicAccumulator`. |
 | Block 3 | `fdu-6dhc` | `v0.8.0` `code-structure` graph extraction speedup: bounded-window parallel pipeline, recycled 8 MiB Rust workers, single-pass UTF-8 read, `oxc_allocator::reset()`, ASCII Lean lexer. |
@@ -95,7 +96,7 @@ Each one has caught a real mistake.
    this Darwin host.
 
    ```shell
-   tbd show fdu-9e9d fdu-wbhe fdu-83wn
+   tbd show fdu-mqii
    tbd ready
    ```
 
@@ -221,11 +222,11 @@ What the flags mean, and what happens when they bite:
   wrote to the subject, and run again.
 - Content-tier hypotheses use `make perf-content-compare` with the same variables; its
   jobs are the content set.
-- An aggregate-tier hypothesis (H72, H85) cannot name `aggregate-summary` alone.
-  That job measures `fdu --view summary`, which reads `.gitignore` and so retains the
-  index; the transient tier needs the probe’s `--no-controls` on both variants.
-  Pass `PERF_PROBE_ARGS="--no-controls"` to `make perf-compare` so both variants run the
-  transient plan, as [the aggregate tier](performance-loop.md#the-aggregate-tier) shows.
+- An aggregate-tier hypothesis targeting `aggregate-summary` measures
+  `fdu --view summary` with `.gitignore` enabled, which runs on the transient plan since
+  H161 (`exp-160`). Pass `PERF_PROBE_ARGS="--no-controls"` to `make perf-compare` when
+  isolating the `--no-gitignore` transient plan without `.gitignore` matching, as
+  [the aggregate tier](performance-loop.md#the-aggregate-tier) shows.
 
 Run on at least one deciding subject.
 A screening subject (`cargo-registry-src`) is for checking that a job works, and its
@@ -334,9 +335,12 @@ producing a number that means nothing.
 - Merge to `main`, or rebase or force-push the night’s branch.
 - Change the accept rule, the bootstrap, the schema’s statistics, or a subject’s
   nomination. The set is re-observed (`make perf-subjects`) when it drifts, not edited.
-- Start a person-gated item: the H86 rewrite (`fdu-xde5` is H111’s parent, not a license
-  to restart the composite), the `searchfs` spike, the FSEvents journal, hardware
-  CRC-32C (`unsafe` or a dependency), or `fdu-n75m` parts 2 and 3 (durability policy).
+- Start an unapproved person-gated item: the H86 rewrite (`fdu-xde5` is H111’s parent,
+  not a license to restart the composite), the `searchfs` spike, the FSEvents journal,
+  new dependencies or unapproved `unsafe` blocks (Campaign 3’s Block 4 `fdu-6kyn` HW
+  CRC-32C uses only stdarch runtime-dispatched intrinsics approved in the Campaign 3
+  plan, differential-tested against slicing-by-8 and verified under `make cross-lint`),
+  or `fdu-n75m` parts 2 and 3 (durability policy).
 - Raise or lower the README 200K files/s or 4M cached lines/s from a probe cell.
 - Retry H107 on a tree whose ignored share is not the walk.
 - Land an H109 Path rewrite after exp-108.

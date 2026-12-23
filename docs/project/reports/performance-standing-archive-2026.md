@@ -555,8 +555,9 @@ This section records the completed 2026-09-19 Darwin sequence, not the current a
 order. Start new work from [Current Pickup](#current-pickup-2026-09-30).
 [The post-H115 headroom block](../specs/active/plan-2026-09-19-post-h115-remaining-headroom.md)
 preserves the earlier queue and rejected attempts.
-The registry row in [the loop guide](performance-loop.md#current-engine-010) is the full
-statement. Overnight H116–H120 is done; do not retry those.
+The registry row in
+[the hypothesis archive](performance-hypotheses-archive.md#current-engine-010) is the
+full statement. Overnight H116–H120 is done; do not retry those.
 H139 is recorded on stacked [#94](https://github.com/jlevy/fdu/pull/94) as exp-138. H140
 is recorded there as exp-139. H141 is recorded there as exp-140. H111 is recorded there
 as exp-141 (floor/RSS fail).
@@ -777,14 +778,14 @@ Do not defer snapshot `merge_upward`. Do not retry H109.
 | This standing section | Standing best and host regime |
 | [Post-H115 remaining-headroom block](../specs/active/plan-2026-09-19-post-h115-remaining-headroom.md) | Historical Darwin H107–H138 queue and rejected attempts; not the current pickup |
 | [Linux parallel validation](../specs/done/plan-2026-09-19-linux-parallel-validation.md) | Linux recorded on #94: H139–H142 same; H111 fail; H143 leftover confirmed. Base `main`; merges onto `main`, then #97 |
-| [The loop guide](performance-loop.md) | Protocol, accept rule, hypothesis registry |
+| [The loop guide](../guides/performance-loop.md) | Protocol, accept rule, hypothesis registry |
 | [The campaign-2 plan](../specs/active/plan-2026-08-23-fdu-performance-campaign-2.md) | Floor-anchored strategy; the 2026-08-23 Tier 1–3 list is history |
-| [The instrumentation playbook](performance-instrumentation-playbook.md) | Instrument before optimizing; `FDU_COUNTERS=1` |
+| [The instrumentation playbook](../guides/performance-instrumentation-playbook.md) | Instrument before optimizing; `FDU_COUNTERS=1` |
 | [First Principles](../architecture/fdu-design-principles.md#first-principles) | Caching never changes semantics; one model per concept; keep/reject rules |
 | [Engine architecture](../architecture/fdu-engine-architecture.md) | Index ownership, one-shot vs opened serving, journals, observers |
 | [The ledger](../reports/report-2026-08-10-fdu-performance-experiments.md) | Every verdict, including negatives |
 | [The evidence report](../reports/report-2026-08-20-fdu-performance-evidence.md) | Charted view; regenerate after every record |
-| [Platform tuning](platform-tuning.md) | Which shipped constant was measured in which regime |
+| [Platform tuning](../guides/platform-tuning.md) | Which shipped constant was measured in which regime |
 | [Installed-CLI QA](../reports/report-2026-09-18-cli-installed-qa.md) | Product-path table; not interchangeable with probe jobs |
 
 ## Linux Standing (2026-09-20)

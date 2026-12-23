@@ -438,6 +438,15 @@ class ProvenanceTests(unittest.TestCase):
             "collectors": {"process_rusage": {"supported": False}},
         }
         self.assertEqual(len(provenance.held_out_scope_reasons(bad_linux)), 3)
+        none_fs_linux = {
+            "host": {"system": "Linux", "arch": "x86_64"},
+            "filesystem": {"type": None},
+            "collectors": {"process_rusage": {"supported": True}},
+        }
+        self.assertEqual(
+            provenance.held_out_scope_reasons(none_fs_linux),
+            ["subject filesystem type is unavailable"],
+        )
         darwin_doc = {
             "host": self.host,
             "filesystem": self.filesystem,
