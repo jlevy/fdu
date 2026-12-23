@@ -1,12 +1,12 @@
 ---
 type: is
 id: is-01maj27xzdrn09em282hr2ccmm
-title: "Spec: Zoomable Retina Multi-Resolution Document Pyramid"
+title: "Spec: VizDoc Multi-Scale Retina Document Rendering"
 kind: epic
 status: open
 priority: 1
-version: 7
-spec_path: docs/project/specs/active/plan-2026-12-23-zoomable-retina-document-pyramid.md
+version: 8
+spec_path: docs/project/specs/active/plan-2026-12-23-vizdoc-multiscale-document-rendering.md
 labels: []
 dependencies: []
 child_order_hints:
@@ -17,6 +17,6 @@ child_order_hints:
   - is-01maj28hpp7n0w91bn4tvx1mpn
   - is-01maj28j5n0b0adp4ht8b274jz
 created_at: 2026-12-23T18:22:30.381Z
-updated_at: 2026-12-23T18:22:51.060Z
+updated_at: 2026-12-23T19:58:26.441Z
 ---
-Five-tier multi-resolution document rendering pyramid (Document Display List IR, physical-pixel LOD, Tier 1 mip-cached atlas, Tier 2 fit ribbon, Tier 3 virtualized 512px Retina tile mini-ribbon, Tier 4 bounded native DOM) executed in three phases: Phase 1 prototype + user visual review gate, Phase 2 durable architecture spec, Phase 3 production hardening.
+Standalone, plugin-ready five-scale VizDoc rendering engine (DisplayList IR vizdoc-ir/1, physical-pixel LodPolicy, SurfaceBudget, L1 CardAtlas, L2 FitStrip, L3 virtualized 512px TileRibbon, L4 bounded DomReader) built in explorations/code-viz-atlas/ with clean extraction boundary for fdu, standalone packaging, or a metabrowser plugin.
