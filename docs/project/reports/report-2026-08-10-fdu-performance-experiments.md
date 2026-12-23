@@ -66,7 +66,7 @@ without it, is in [the platform tuning guide](../guides/platform-tuning.md).
 
 | platform | host | cache state | experiments |
 | --- | --- | --- | ---: |
-| Darwin 25.5.0, apfs | bare-metal | warm-steady | 96 |
+| Darwin 25.5.0, apfs | bare-metal | warm-steady | 97 |
 | Darwin 25.5.0, apfs | unrecorded | warm-steady | 57 |
 | Linux 6.12.94+, ext4 | virtualized | warm-steady | 18 |
 | Linux 6.18.44-fc-v49, ext4 | virtualized | warm-steady | 16 |
@@ -310,6 +310,7 @@ dead end.
 | 236 | [macOS empty token sink blocked by CPU pressure on the stable corpus](#exp-236--macos-empty-token-sink-blocked-by-cpu-pressure-on-the-stable-corpus) | — | `default-tree-first` | -1.0% | ⛔ blocked |
 | 237 | [Campaign 3 v0.8.0 macOS baseline on rustup-toolchains (walk, snapshot, render, type-mix)](#exp-237--campaign-3-v080-macos-baseline-on-rustup-toolchains-walk-snapshot-render-type-mix) | — | `default-tree` | — | 📏 baseline |
 | 238 | [Campaign 3 v0.8.0 macOS baseline on fdu-v0.8.0-source (graph-extract, content, alternating units)](#exp-238--campaign-3-v080-macos-baseline-on-fdu-v080-source-graph-extract-content-alternating-units) | — | `graph-extract` | — | 📏 baseline |
+| 239 | [Block 1 (H203-H205): zero-alloc flat/JSON/YAML rendering, direct TreeFold file folding, and snapshot stream optimizations](#exp-239--block-1-h203-h205-zero-alloc-flatjsonyaml-rendering-direct-treefold-file-folding-and-snapshot-stream-optimizations) | H203, H204, H205 | `render-paths` | -23.3% | ✅ accepted |
 
 ## The experiments
 
@@ -7523,6 +7524,40 @@ and warm alternating-unit jobs on reconstructible fdu-v0.8.0-source (uncontrolle
 Full record:
 [`exp-238-campaign-3-v0-8-0-macos-baseline-on-fdu-v0-8-0-source-graph-.md`](../experiments/exp-238-campaign-3-v0-8-0-macos-baseline-on-fdu-v0-8-0-source-graph-.md)
 
+### exp-239 — Block 1 (H203-H205): zero-alloc flat/JSON/YAML rendering, direct TreeFold file folding, and snapshot stream optimizations
+
+✅ accepted · 2026-12-23 · H203, H204, H205 · commit `114ce88f7`
+
+Control: v0.8.0 @ 016c41dde (probe 0ea0f9518)
+
+Candidate: Block 1 commit 114ce88f7 (zero-alloc flat/JSON/YAML emit, direct add_file,
+buffered snapshot stream)
+
+**`render-paths`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 813.2 | 636.9 | -23.35% | [-25.80%, -19.28%] |
+| component (ms) | 211.4 | 12.2 | -94.11% | [-94.48%, -93.90%] |
+| cpu (ms) | 1102.6 | 916.7 | -17.80% | [-18.85%, -11.50%] |
+| user (ms) | 660.9 | 477.3 | -28.00% | [-28.22%, -27.19%] |
+| system (ms) | 443.9 | 437.5 | -2.42% (n.s.) | [-4.84%, +10.76%] |
+| peak rss (MiB) | 131.4 | 131.7 | +0.08% (n.s.) | [-1.17%, +1.34%] |
+
+Other jobs, wall time: `cold-scan-index` +7.1% (n.s.), `cold-snapshot-save` -1.8%
+(n.s.), `default-tree` +1.3% (n.s.), `render-json` -5.7%, `render-long` -28.5%,
+`render-yaml` -8.1% (n.s.), `warm-snapshot-load` -4.1% (n.s.).
+
+Cost to carry: 706 lines; no new dependencies.
+
+**Accepted:** render-paths wall -23.35% [-25.80%, -19.28%] and component -94.11%
+(17.3x), render-long wall -28.46% and component -92.79% (13.3x), render-json wall -5.72%
+and component -21.08%, render-yaml component -28.24%, warm-snapshot-load sys CPU
+-13.70%; zero new deps or unsafe.
+
+Full record:
+[`exp-239-block-1-h203-h205-zero-alloc-flat-json-yaml-rendering-direct.md`](../experiments/exp-239-block-1-h203-h205-zero-alloc-flat-json-yaml-rendering-direct.md)
+
 ## Absolute timings
 
 What each experiment’s primary job actually cost, in milliseconds, for the runs above.
@@ -7922,6 +7957,13 @@ state rather than a change.
 | 171 | macOS ignore-aware transient summary cuts peak RSS 58% on a tree with no .gitignore | `aggregate-summary` | 129.7 | 126.0 | -3.9% | ✅ accepted |
 | 172 | macOS whole-listing hold keeps only 17% RSS saving on wide directories | `aggregate-summary` | 119.4 | 122.4 | +2.9% | ↩︎ superseded |
 
+### rustup-toolchains (78,353 entries) — Darwin 25.5.0, apfs, bare-metal, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 237 | Campaign 3 v0.8.0 macOS baseline on rustup-toolchains (walk, snapshot, render, type-mix) | `default-tree` | 170.8 | — | — | 📏 baseline |
+| 239 | Block 1 (H203-H205): zero-alloc flat/JSON/YAML rendering, direct TreeFold file folding, and snapshot stream optimizations | `render-paths` | 813.2 | 636.9 | -23.3% | ✅ accepted |
+
 ### cargo-registry-src (13,020 entries) — Linux 6.18.44-fc-v21, unrecorded, warm-steady
 
 | # | experiment | job | before | after | change | verdict |
@@ -8071,12 +8113,6 @@ state rather than a change.
 | # | experiment | job | before | after | change | verdict |
 | --- | --- | --- | ---: | ---: | ---: | --- |
 | 105 | Post-0.1.0 uncontrolled baseline on the rustup store | `default-tree` | 149.8 | — | — | 📏 baseline |
-
-### rustup-toolchains (78,353 entries) — Darwin 25.5.0, apfs, bare-metal, warm-steady
-
-| # | experiment | job | before | after | change | verdict |
-| --- | --- | --- | ---: | ---: | ---: | --- |
-| 237 | Campaign 3 v0.8.0 macOS baseline on rustup-toolchains (walk, snapshot, render, type-mix) | `default-tree` | 170.8 | — | — | 📏 baseline |
 
 ### selfhost-content (307 entries) — Darwin 25.5.0, apfs, unrecorded, warm-steady
 

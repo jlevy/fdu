@@ -59678,6 +59678,869 @@
    "subject": "87fd3b3fef37:1567:dd62292bee6f",
    "title": "Campaign 3 v0.8.0 macOS baseline on fdu-v0.8.0-source (graph-extract, content, alternating units)",
    "trials": 12
+  },
+  {
+   "anchored": false,
+   "candidate": "Block 1 commit 114ce88f7 (zero-alloc flat/JSON/YAML emit, direct add_file, buffered snapshot stream)",
+   "change_pct": -23.348,
+   "commit": "114ce88f7",
+   "compares": true,
+   "complexity": {
+    "lines_changed": 706,
+    "new_dependencies": [],
+    "new_failure_modes": [],
+    "new_unsafe_blocks": 0,
+    "notes": ""
+   },
+   "control": "v0.8.0 @ 016c41dde (probe 0ea0f9518)",
+   "date": "2026-12-23",
+   "decision": "accepted",
+   "entries": 78353,
+   "family": "macOS:36ce9b22af9a",
+   "hypotheses": [
+    "H203",
+    "H204",
+    "H205"
+   ],
+   "id": "exp-239",
+   "interleaved": true,
+   "jobs": [
+    {
+     "invalid_samples": 0,
+     "job": "cold-scan-index",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 225355146,
+        "control": 227135792
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 4.214,
+        "ci95_high_pct": 16.929,
+        "ci95_low_pct": -7.464,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 1145746500,
+        "control": 1148287000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 3.124,
+        "ci95_high_pct": 9.74,
+        "ci95_low_pct": -3.599,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 30744576,
+        "control": 29966336
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 3.402,
+        "ci95_high_pct": 7.435,
+        "ci95_low_pct": -1.135,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 742313000,
+        "control": 753409000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 4.601,
+        "ci95_high_pct": 15.459,
+        "ci95_low_pct": -5.025,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 393921500,
+        "control": 395517500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -0.434,
+        "ci95_high_pct": 1.072,
+        "ci95_low_pct": -1.392,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 635681250,
+        "control": 586837854
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": 7.063,
+        "ci95_high_pct": 13.691,
+        "ci95_low_pct": -0.359,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 8113.042895613442,
+      "control": 7489.666687937922
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "cold-snapshot-save",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 32612104.5,
+        "control": 34888583.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -0.449,
+        "ci95_high_pct": 0.733,
+        "ci95_low_pct": -8.304,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 1132312000,
+        "control": 1138531000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 2.086,
+        "ci95_high_pct": 7.688,
+        "ci95_low_pct": -5.801,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 36831232,
+        "control": 38117376
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -3.163,
+        "ci95_high_pct": 0.418,
+        "ci95_low_pct": -7.889,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 758502500,
+        "control": 757790000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 3.935,
+        "ci95_high_pct": 12.836,
+        "ci95_low_pct": -8.312,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 371700000,
+        "control": 376668500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -0.49,
+        "ci95_high_pct": 0.257,
+        "ci95_low_pct": -2.428,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 536948187.5,
+        "control": 548516333.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -1.806,
+        "ci95_high_pct": 3.964,
+        "ci95_low_pct": -7.777,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 6852.937188110219,
+      "control": 7000.578580271336
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "default-tree",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 202095583.5,
+        "control": 200189791.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 3.085,
+        "ci95_high_pct": 14.077,
+        "ci95_low_pct": -3.13,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 858676500,
+        "control": 762307000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 9.557,
+        "ci95_high_pct": 21.796,
+        "ci95_low_pct": -1.893,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 15368192,
+        "control": 14270464
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 7.223,
+        "ci95_high_pct": 23.883,
+        "ci95_low_pct": -4.516,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 795723000,
+        "control": 698864000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 10.463,
+        "ci95_high_pct": 23.719,
+        "ci95_low_pct": -1.87,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 63712500,
+        "control": 63947000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -1.146,
+        "ci95_high_pct": 1.2,
+        "ci95_low_pct": -2.911,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 215600625.5,
+        "control": 212986937.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": 1.278,
+        "ci95_high_pct": 14.557,
+        "ci95_low_pct": -1.815,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 2751.657568950774,
+      "control": 2718.2997141143287
+     },
+     "start_state": "warm"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "render-json",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 273050979,
+        "control": 340248833.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -21.083,
+        "ci95_high_pct": -15.497,
+        "ci95_low_pct": -24.937,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 1895253500,
+        "control": 1906291500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -0.935,
+        "ci95_high_pct": 2.334,
+        "ci95_low_pct": -4.619,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 140148736,
+        "control": 139427840
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 0.648,
+        "ci95_high_pct": 1.558,
+        "ci95_low_pct": -0.603,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 750920500,
+        "control": 719928500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 1.526,
+        "ci95_high_pct": 17.441,
+        "ci95_low_pct": -6.22,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 1154724500,
+        "control": 1188101500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -3.181,
+        "ci95_high_pct": -2.516,
+        "ci95_low_pct": -5.432,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 1396051770.5,
+        "control": 1466662958.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -5.721,
+        "ci95_high_pct": -3.658,
+        "ci95_low_pct": -7.252,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 17817.46417495182,
+      "control": 18718.657339221216
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "render-long",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 17539937.5,
+        "control": 232282687.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -92.794,
+        "ci95_high_pct": -92.457,
+        "ci95_low_pct": -93.386,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 918108500,
+        "control": 1134033500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -20.059,
+        "ci95_high_pct": -15.434,
+        "ci95_low_pct": -23.089,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 139337728,
+        "control": 138625024
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 0.66,
+        "ci95_high_pct": 1.512,
+        "ci95_low_pct": -0.536,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 429093000,
+        "control": 443751000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -4.86,
+        "ci95_high_pct": 4.252,
+        "ci95_low_pct": -8.515,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 483038000,
+        "control": 686160000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -30.033,
+        "ci95_high_pct": -28.512,
+        "ci95_low_pct": -30.862,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 635242041.5,
+        "control": 889914313
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -28.456,
+        "ci95_high_pct": -24.815,
+        "ci95_low_pct": -31.402,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 8107.437385932893,
+      "control": 11357.756729161614
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "render-paths",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 12249333.5,
+        "control": 211431791.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -94.107,
+        "ci95_high_pct": -93.899,
+        "ci95_low_pct": -94.481,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 916682500,
+        "control": 1102577500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -17.805,
+        "ci95_high_pct": -11.504,
+        "ci95_low_pct": -18.848,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 138067968,
+        "control": 137781248
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 0.082,
+        "ci95_high_pct": 1.345,
+        "ci95_low_pct": -1.166,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 437477500,
+        "control": 443934500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -2.422,
+        "ci95_high_pct": 10.756,
+        "ci95_low_pct": -4.837,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 477344000,
+        "control": 660854500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -27.995,
+        "ci95_high_pct": -27.193,
+        "ci95_low_pct": -28.218,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 636862750,
+        "control": 813243166
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -23.348,
+        "ci95_high_pct": -19.281,
+        "ci95_low_pct": -25.796,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 8128.122088496931,
+      "control": 10379.221803887534
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "render-yaml",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 296620646.5,
+        "control": 412419896.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -28.244,
+        "ci95_high_pct": -21.798,
+        "ci95_low_pct": -31.202,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 2107595000,
+        "control": 2246277000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -7.427,
+        "ci95_high_pct": -3.078,
+        "ci95_low_pct": -9.098,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 140156928,
+        "control": 140173312
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 0.199,
+        "ci95_high_pct": 0.618,
+        "ci95_low_pct": -0.233,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 878037500,
+        "control": 938730000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -5.44,
+        "ci95_high_pct": 2.193,
+        "ci95_low_pct": -8.613,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 1224119000,
+        "control": 1332535000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -7.435,
+        "ci95_high_pct": -6.005,
+        "ci95_low_pct": -9.662,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 1552230500,
+        "control": 1659421021
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -8.101,
+        "ci95_high_pct": 1.421,
+        "ci95_low_pct": -10.824,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 19810.73475170064,
+      "control": 21178.780914578892
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "warm-snapshot-load",
+     "metrics": {
+      "blocked_ns": {
+       "absolute": {
+        "candidate": 25541708.5,
+        "control": 31326166.5
+       },
+       "metric": "blocked_ns",
+       "paired": {
+        "change_pct": -27.649,
+        "ci95_high_pct": 67.209,
+        "ci95_low_pct": -51.467,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "component_ns": {
+       "absolute": {
+        "candidate": 123820104.5,
+        "control": 137348854
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -6.497,
+        "ci95_high_pct": 1.33,
+        "ci95_low_pct": -14.703,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 400390500,
+        "control": 416048000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -3.521,
+        "ci95_high_pct": -1.487,
+        "ci95_low_pct": -4.989,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 32276480,
+        "control": 32358400
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -0.177,
+        "ci95_high_pct": 0.025,
+        "ci95_low_pct": -0.631,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 11270500,
+        "control": 12705500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -13.697,
+        "ci95_high_pct": -4.099,
+        "ci95_low_pct": -23.313,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 388169000,
+        "control": 401076500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -2.592,
+        "ci95_high_pct": -1.204,
+        "ci95_low_pct": -4.467,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 427919354,
+        "control": 445121729
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -4.056,
+        "ci95_high_pct": 2.005,
+        "ci95_low_pct": -8.282,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 5461.429096524702,
+      "control": 5680.978762778706
+     },
+     "start_state": "warm"
+    }
+   ],
+   "kept": "candidate",
+   "number": 239,
+   "path": "exp-239-block-1-h203-h205-zero-alloc-flat-json-yaml-rendering-direct.md",
+   "platform": "macOS",
+   "primary_job": "render-paths",
+   "primary_metric": "wall_ns",
+   "reason": "render-paths wall -23.35% [-25.80%, -19.28%] and component -94.11% (17.3x), render-long wall -28.46% and component -92.79% (13.3x), render-json wall -5.72% and component -21.08%, render-yaml component -28.24%, warm-snapshot-load sys CPU -13.70%; zero new deps or unsafe",
+   "reference_tools": [],
+   "run_artifact": "docs/project/experiments/evidence/exp-239/run.json.gz",
+   "subject": "36ce9b22af9a:78353:c22aa6aa23c5",
+   "title": "Block 1 (H203-H205): zero-alloc flat/JSON/YAML rendering, direct TreeFold file folding, and snapshot stream optimizations",
+   "trials": 12
   }
  ],
  "history": [
@@ -64910,6 +65773,25 @@
    "synthetic": false
   },
   {
+   "apparent_bytes": 5615849687,
+   "directories": 3527,
+   "entries": 78353,
+   "experiments": [
+    "exp-237",
+    "exp-239"
+   ],
+   "files": 74826,
+   "filesystem": "apfs",
+   "host_cpu": "Apple M1 Pro",
+   "key": "36ce9b22af9a:78353:c22aa6aa23c5",
+   "labels": [
+    "rustup-toolchains"
+   ],
+   "os_cache": "warm-steady",
+   "platform": "macOS",
+   "synthetic": false
+  },
+  {
    "apparent_bytes": 2170167344,
    "directories": 14701,
    "entries": 120135,
@@ -65270,24 +66152,6 @@
    "synthetic": false
   },
   {
-   "apparent_bytes": 5615849687,
-   "directories": 3527,
-   "entries": 78353,
-   "experiments": [
-    "exp-237"
-   ],
-   "files": 74826,
-   "filesystem": "apfs",
-   "host_cpu": "Apple M1 Pro",
-   "key": "36ce9b22af9a:78353:c22aa6aa23c5",
-   "labels": [
-    "rustup-toolchains"
-   ],
-   "os_cache": "warm-steady",
-   "platform": "macOS",
-   "synthetic": false
-  },
-  {
    "apparent_bytes": 45456113,
    "directories": 231,
    "entries": 1567,
@@ -65307,22 +66171,22 @@
   }
  ],
  "totals": {
-  "accepted_lines_changed": 29394,
+  "accepted_lines_changed": 30100,
   "decisions": {
-   "accepted": 113,
+   "accepted": 114,
    "baseline": 19,
    "blocked": 5,
    "in-progress": 4,
    "rejected": 76,
    "superseded": 7
   },
-  "experiments": 224,
+  "experiments": 225,
   "first_date": "2026-08-10",
-  "hypotheses": 147,
+  "hypotheses": 150,
   "last_date": "2026-12-23",
   "platforms": {
    "Linux": 70,
-   "macOS": 154
+   "macOS": 155
   }
  },
  "version": "fdu.performance.timeline/1"
