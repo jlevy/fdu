@@ -2,12 +2,12 @@
 
 Turnkey runbook for executing Tier 2 of Performance Campaign 3 (`fdu-mqii`, handoff bead
 `fdu-8d8o`) on a dedicated Linux cloud instance (`x86_64` or `arm64`, ext4/xfs/NVMe).
-Tier 1 completed Blocks 0–6 on bare-metal macOS Apple Silicon (M1 Pro, APFS) across
-stacked draft PRs `#496`–`#503` (`exp-237`–`exp-248`, `H203`–`H223`). Tier 2 validates
-those gains on quiet Linux hardware, closes the Linux performance-index (`fdu-iwmq`) and
-floor-scoreboard (`fdu-z2h6`) gaps, executes Linux-only optimization blocks (`H224`+),
-and prepares quote-grade numbers for a public `README.md#speed` and
-`docs/performance-measurements.md` refresh.
+Tier 1 completed Blocks 0–6 on bare-metal macOS Apple Silicon (M1 Pro, internal APFS +
+external HFS+) across stacked draft PRs `#496`–`#501` and `#503` (`exp-237`–`exp-248`,
+`H203`–`H223`). Tier 2 validates those gains on quiet Linux hardware, closes the Linux
+performance-index (`fdu-iwmq`) and floor-scoreboard (`fdu-z2h6`) gaps, executes
+Linux-only optimization blocks (`H224`+), and prepares quote-grade numbers for a public
+`README.md#speed` and `docs/performance-measurements.md` refresh.
 
 Follow [the performance loop protocol](performance-loop.md) and
 [the unattended runbook](performance-loop-runbook.md) for every measurement, recording,
@@ -22,20 +22,26 @@ commands, and prioritized Linux queue so a fresh agent session can execute Tier 
 | --- | --- | --- | --- |
 | Shipped release baseline | Tag `v0.8.0` | `d580ec93c` | Exact shipped `v0.8.0` CLI and library engine |
 | Pre-Campaign-3 `main` | `origin/main` | `016c41dde` | `v0.8.0` + PR `#495` release stability docs (zero Rust diff vs `v0.8.0`) |
-| Block 0 foundation (control probe for new modes) | PR `#496` (`codex/perf-campaign-3-foundation`) | `0ea0f9518` | **Identical `v0.8.0` engine** + Campaign 3 `perf_probe` modes (`graph-extract`, `graph-metadata`, `row-measures-type-mix`, `content-alternating-units`, `render-paths`, `render-long`) and CI-gated `performance-progress.md` |
-| Post-Tier-1 engine head | PR `#503` (`codex/perf-block-6-walk-query-watch`) | `93bd69e5a` (engine) | Cumulative head of Blocks 0–6 (`H203`–`H223`); use the tip of `main` once `#496`–`#503` merge, or `codex/perf-block-6-walk-query-watch` while stacked |
+| Block 0 foundation (control probe base for new modes) | PR `#496` (`codex/perf-campaign-3-foundation`) | `0ea0f9518` | **Identical `v0.8.0` engine** (`crates/fdu-core/src` and `crates/fdu/src` untouched) + Campaign 3 `perf_probe` modes (`graph-extract`, `graph-metadata`, `row-measures-type-mix`, `content-alternating-units`, `render-paths`, `render-long`) and CI-gated `performance-progress.md` |
+| Post-Tier-1 head | PR `#503` (`codex/perf-block-6-walk-query-watch`) | `e423147cc` | Cumulative tip of Blocks 0–6 (`H203`–`H223`; Block 6 measured engine `93bd69e5a` + review/CI fixes `e726cca0e`, `6afb3e9ee`, `e423147cc`). Use `origin/main` once `#496`–`#501`, `#503` merge |
 
 > [!IMPORTANT]
 > Build the Linux control `perf_probe` binary from Block 0 (`0ea0f9518`, or its merged
 > commit on `main`) when comparing the six probe modes added in Campaign 3
 > (`graph-extract`, `graph-metadata`, `row-measures-type-mix`,
 > `content-alternating-units`, `render-paths`, `render-long`). Block 0 touched zero
-> engine source files outside `crates/fdu-core/examples/perf_probe.rs` (plus a 9-line
-> `fdu-py` doc-test/parity adjustment), so its probe runs the exact `v0.8.0` engine.
+> files under `crates/fdu-core/src` or `crates/fdu/src` (only
+> `crates/fdu-core/examples/perf_probe.rs` plus a 9-line `FDU_COUNTERS=1` wiring change
+> in `crates/fdu-py/src/lib.rs`), so its probe runs the exact `v0.8.0` engine.
+> For `perf_probe.v080-foundation-structure`, overlay post-Tier-1’s
+> `crates/fdu-core/examples/perf_probe.rs` onto that temporary `0ea0f9518` worktree
+> (Step A.1) so commits `d0ae84431` and `120d2c7ab`’s `graph_export` operational-vs-
+> coverage error classification applies to both control and candidate on trees with
+> parse/capped/unsupported files.
 > Build `fdu` CLI controls from tag `v0.8.0` (`d580ec93c`) for CLI peer and history
 > cells.
 
-### Tier 1 Completed Work (macOS M1 Pro, APFS, `uncontrolled` desktop)
+### Tier 1 Completed Work (macOS M1 Pro, internal APFS + external HFS+, `uncontrolled` desktop)
 
 **Next free IDs:** `exp-249`+, `H224`+.
 
@@ -43,11 +49,11 @@ commands, and prioritized Linux queue so a fresh agent session can execute Tier 
 | --- | --- | --- | --- | --- |
 | Block 0 | `#496` / `fdu-p7tw` | `0ea0f9518` | `exp-237`, `exp-238` | `v0.8.0` M1 baselines, CI-gated `performance-progress.md`, six new probe modes, loop fixes |
 | Block 1 | `#497` / `fdu-xgyv` | `114ce88f7` | `exp-239` (`H203`–`H205`) | `render-paths` −94.1% component / −23.3% wall; `render-long` −92.8% / −28.5%; `render-yaml` −28.2% component; `render-json` −21.1% / −5.7% wall; `warm-snapshot-load` −13.7% sys CPU |
-| Block 2 | `#498` / `fdu-61hd` | `669402b3a` | `exp-240` (`H206`–`H208`) | Cold content bytes allocated −91.7% to −95.2%; `markdown-prose` −10.2% wall / −46.6% user CPU; `text-prose` −7.7% / −46.8%; `code-sloc` −8.8% wall / −21.4% user CPU; `basic_request` −40.2% user CPU |
+| Block 2 | `#498` / `fdu-61hd` | `669402b3a` | `exp-240` (`H206`–`H208`) | Cold content bytes allocated −91.7% to −95.2%; `markdown-prose` −10.2% wall / −46.5% user CPU; `text-prose` −7.7% / −46.8%; `code-sloc` −8.8% wall / −21.4% user CPU; `basic_request` −40.2% user CPU |
 | Block 3 | `#499` / `fdu-6dhc` | `dd7b440ba` | `exp-241`, `exp-242` (`H209`–`H211`) | `graph-extract` −76.6% wall on `fdu-v0.8.0-source` (`861 → 202 ms`, 4.27×) and −73.1% wall on 16,724-file `cargo-registry-src-frozen` (`32.3 → 8.9 s`, 3.61×, minor faults −39.3%, RSS bounded at `508.7 MiB`) |
 | Block 4 | `#500` / `fdu-rv4w`, `fdu-6kyn` | `1e7fe56d4` | `exp-243`, `exp-244` (`H212`–`H215`) | HW CRC-32C (`aarch64`/`x86_64`), zero-alloc `FileTypeId`, byte-keyed `PathSlotMap`, bulk O(D) `ContentIndex`: `all-units-cache-hit` −9.2% wall / −11.6% component / −6.0% RSS; `content-alternating-units` −12.0% wall / −14.0% component; `cold-snapshot-save` −11.8% component; `warm-snapshot-load` −5.4% component |
 | Block 5 | `#501` / `fdu-pekz`, `fdu-5d6e`, `fdu-xp09` | `a2e154b00` | `exp-245`, `exp-246` (`H216`–`H219`) | 96 B `Slot` + arena fit + lazy `unignored` + sorted `ExtTallyMap` + compact snapshot load + Q13 retirement: `warm-snapshot-load` −69.3% component / −18.7% wall / −48.3% RSS (`29.7 → 15.4 MiB`); `warm-revalidate` −10.0% wall / −35.8% RSS; `opened-discovery` −22.9% RSS (`104.5 → 80.4 MiB`); `cold-scan-index` −19.8% to −23.3% RSS; `all-units-cache-hit` −7.2% wall / −13.6% RSS |
-| Block 6 | `#503` / `fdu-izwj`, `fdu-ich9`, `fdu-xhge` | `93bd69e5a` | `exp-247`, `exp-248` (`H220`–`H223`) | `row-measures-type-mix` −75.0% component (`100.7 → 25.2 ms`, 4.00×) / −18.7% wall / −43.4% RSS (`51.1 → 29.3 MiB`); `macos_bulk` borrowed listing −13.2% to −16.9% walk user CPU with flat RSS; 520-root `--child-roots` `roots-default-tree` −52.1% wall (`327.9 → 152.3 ms`, invol. ctx switches −91.3%) and `roots-summary` −54.7% wall (`305.5 → 137.2 ms`, invol. ctx switches −93.4%); zero-clone `watch_session::Session::report` |
+| Block 6 | `#503` / `fdu-izwj`, `fdu-ich9`, `fdu-xhge` | `93bd69e5a` (`e423147cc` tip) | `exp-247`, `exp-248` (`H220`–`H223`) | `row-measures-type-mix` −75.0% component (`100.7 → 25.2 ms`, 4.00×) / −18.7% wall / −43.4% RSS (`51.1 → 29.3 MiB`); `macos_bulk` borrowed listing −13.2% to −16.9% walk user CPU with flat RSS; 520-root `--child-roots` `roots-default-tree` −52.1% wall (`327.9 → 152.3 ms`, invol. ctx switches −91.3%) and `roots-summary` −54.7% wall (`305.5 → 137.2 ms`, invol. ctx switches −93.4%); zero-clone `watch_session::Session::report` |
 
 ### What Tier 2 Must Confirm on Linux
 
@@ -71,25 +77,28 @@ commands, and prioritized Linux queue so a fresh agent session can execute Tier 
 5. **Cold content (`H206`–`H208`), graph extraction (`H209`–`H211`), rendering
    (`H203`–`H204`), and unfiltered row measures (`H220`)** under quiet Linux execution.
 6. **Quiet-host evidence:** Tier 1 ran on an `uncontrolled` desktop.
-   Tier 2 should run in `quiet` (preferred) or `controlled-interactive` regime with
-   `TRIALS=20` so results can back public release claims.
+   Tier 2 should run in `quiet` regime with `TRIALS=20` so results can back public
+   release claims.
 
 ## 2. Linux Cloud Provisioning & Quiet-Host Verification
 
 ### Host Requirements
 
 - **Machine:** Isolated Linux `x86_64` (or `arm64`) instance, 4–8+ dedicated vCPUs, ≥16
-  GiB RAM, local ext4/xfs NVMe SSD (avoid network-backed FUSE mounts for timed trees).
+  GiB RAM, local ext4/xfs NVMe SSD (avoid `tmpfs` RAM disks and network-backed FUSE/NFS
+  mounts for builds and claim-grade real-tree measurements).
 - **User:** Non-root user strongly preferred so Unix permission-bit fixtures enforce
   `EACCES` natively. If forced to run inside a root container for measurement only, pass
   `FDU_TEST_ALLOW_NO_PERMISSION_BITS=1` to `make test` / `make check` locally (never to
   waive CI).
 - **Scratch layout:** Keep all controls, subjects, results, scratch, and Cargo target
-  directories **outside** the repository checkout and **outside** every measured subject
-  tree:
+  directories on local disk **outside** the repository checkout and **outside** every
+  measured subject tree.
+  Prefer `/var/tmp/fdu-tier2` (or a dedicated local NVMe volume) rather than `/tmp`,
+  because many Linux cloud images mount `/tmp` as `tmpfs`:
 
 ```shell
-export TIER2_DIR=/tmp/fdu-tier2
+export TIER2_DIR=/var/tmp/fdu-tier2
 mkdir -p "$TIER2_DIR"/{controls,subjects,results,scratch,floor,history,tools}
 ```
 
@@ -115,9 +124,9 @@ uv --version   # expect >= 0.12.1
 # 3. cargo-deny for make audit
 cargo install cargo-deny --locked --version 0.20.2
 
-# 4. System tools for perf-floor (parfloor.c), syscall audits, and peer comparisons
+# 4. System tools for perf-floor (parfloor.c), make check (node/npm), and profiling
 # Ubuntu/Debian example:
-# sudo apt-get update && sudo apt-get install -y build-essential git strace valgrind linux-tools-common
+# sudo apt-get update && sudo apt-get install -y build-essential git nodejs npm strace valgrind linux-tools-common
 ```
 
 Verify the checkout builds cleanly in an isolated worktree with its own
@@ -126,7 +135,7 @@ Verify the checkout builds cleanly in an isolated worktree with its own
 ```shell
 git fetch origin
 git worktree add -b perf/tier-2-linux-validation "$TIER2_DIR/wt-tier2" origin/main
-# (Or branch from codex/perf-block-6-walk-query-watch if PRs #496-#503 are still open.)
+# (Or branch from origin/codex/perf-block-6-walk-query-watch if PRs #496-#501 and #503 are still open.)
 cd "$TIER2_DIR/wt-tier2"
 export CARGO_TARGET_DIR="$TIER2_DIR/target-tier2"
 make uv-version perf-test
@@ -141,7 +150,7 @@ sample exceeding 25%:
 ```shell
 nproc
 uptime                                    # expect load per core <= 0.25
-df -Th "$TIER2_DIR"                       # confirm local ext4/xfs/tmpfs, not FUSE/NFS
+df -Th "$TIER2_DIR"                       # confirm local ext4/xfs NVMe, NOT tmpfs/FUSE/NFS
 free -h
 # Confirm 1-second CPU busy < 15% for 10 seconds before starting a quiet cell:
 vmstat 1 10
@@ -149,13 +158,18 @@ vmstat 1 10
 
 If background maintenance (`unattended-upgrades`, `updatedb`, cloud telemetry) disturbs
 quiet cells, stop or pause them before timing.
-Never lower the harness’s 25% quiet gate; if quiet cannot hold, label
-`PERF_HOST_REGIME=controlled-interactive` or `uncontrolled` honestly and record the
-exact regime.
+Never lower the harness’s 25% quiet gate.
+If `quiet` cannot hold, the only honest fallback is `PERF_HOST_REGIME=uncontrolled`
+(exploratory/discovery only, never quote-grade).
+Do **not** use `controlled-interactive` as a fallback on a noisy host:
+`controlled-interactive` enforces the same 25% quiet entry gate and then spawns
+synthetic background CPU workers (`benchmarks.realtree.load`) to simulate interactive
+contention on an otherwise quiet machine.
+`make perf-floor` accepts only `quiet` or `uncontrolled`.
 
 ### Reproducible Deciding Subjects
 
-Create frozen, writer-free subjects on local storage.
+Create frozen, writer-free subjects on local disk.
 Never write results, snapshots, or scratch inside any subject tree:
 
 ```shell
@@ -167,28 +181,34 @@ cp -a "$TIER2_DIR/subjects/linux-v6.12" "$TIER2_DIR/subjects/linux-v6.12-nogit"
 rm -rf "$TIER2_DIR/subjects/linux-v6.12-nogit/.git"
 
 # 3. Subject G: Generated 1M-entry balanced tree (exact match for index-suite.json G)
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=explorations \
+#    benchmarks.generate create reserves <work-dir>/fdu-perf-<random>/ (run_root) and puts
+#    the actual 1M-entry tree at <run_root>/corpus (corpus_root). Verify run_root, time corpus_root.
+mkdir -p "$TIER2_DIR/subjects/balanced-1m-work"
+GEN_JSON="$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=explorations \
   uv run --project explorations/benchmarks --frozen \
   python -m benchmarks.generate create --recipe balanced --entries 1000000 \
-  --work-dir "$TIER2_DIR/subjects/linux-balanced-1m"
+  --work-dir "$TIER2_DIR/subjects/balanced-1m-work")"
+BALANCED_1M_RUN_ROOT="$(printf '%s\n' "$GEN_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["run_root"])')"
+export BALANCED_1M_CORPUS="$(printf '%s\n' "$GEN_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["corpus_root"])')"
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=explorations \
   uv run --project explorations/benchmarks --frozen \
-  python -m benchmarks.generate verify --recipe balanced --entries 1000000 \
-  --work-dir "$TIER2_DIR/subjects/linux-balanced-1m"
+  python -m benchmarks.generate verify --run-root "$BALANCED_1M_RUN_ROOT"
 
 # 4. Multi-language source tree for graph-extract (frozen copy of this repo without .git or target)
 git archive --format=tar HEAD | (mkdir -p "$TIER2_DIR/subjects/fdu-source" && tar -xf - -C "$TIER2_DIR/subjects/fdu-source")
 
 # 5. Directory-dense subject (>= 50k entries, ~8k-10k dirs) & multi-root crate store (>= 250 child dirs):
-#    - node-modules-dense: frozen npm dependency tree with >= 50,000 entries and ~8k-10k directories
-#    - cargo-crates-frozen: frozen copy of $CARGO_HOME/registry/src/<index> with ONLY crate directories
-#      at its top level (required for --child-roots)
+#    - $TIER2_DIR/subjects/node-modules-dense: frozen npm dependency tree with >= 50,000 entries and ~8k-10k dirs
+#    - $TIER2_DIR/subjects/cargo-crates-frozen: frozen copy of $CARGO_HOME/registry/src/<index> containing ONLY
+#      crate directories at its top level (required for --child-roots)
 ```
 
 Register your subjects in the gitignored `explorations/benchmarks/subjects.local.json`,
 observe them into
 `docs/project/reports/nominated-subjects-$(uname -s | tr A-Z a-z)-$(uname -m).json`, and
-fingerprint each one:
+fingerprint **every** subject you will measure (including `cargo-crates-frozen` and
+`node-modules-dense`, because `make perf-compare` requires a matching
+`tree-<label>.json` baseline fingerprint):
 
 ```shell
 # Populate explorations/benchmarks/subjects.local.json (gitignored), then:
@@ -197,14 +217,17 @@ make perf-subjects-check
 
 for pair in \
   "linux-v6.12:$TIER2_DIR/subjects/linux-v6.12" \
-  "linux-balanced-1m:$TIER2_DIR/subjects/linux-balanced-1m" \
-  "fdu-source:$TIER2_DIR/subjects/fdu-source"
+  "linux-balanced-1m:$BALANCED_1M_CORPUS" \
+  "fdu-source:$TIER2_DIR/subjects/fdu-source" \
+  "cargo-crates-frozen:$TIER2_DIR/subjects/cargo-crates-frozen" \
+  "node-modules-dense:$TIER2_DIR/subjects/node-modules-dense"
 do
   label="${pair%%:*}"
   path="${pair#*:}"
+  [ -d "$path" ] || { echo "skip missing $label ($path)"; continue; }
   make perf-baseline \
     PERF_TREE="$path" PERF_LABEL="$label" \
-    PERF_RESULTS="$TIER2_DIR/results" PERF_SCRATCH="$TIER2_DIR/scratch"
+    PERF_RESULTS="$TIER2_DIR/results"
 done
 ```
 
@@ -215,21 +238,27 @@ engine before starting new Linux-only optimizations.
 
 ### Step A.1 — Build Immutable Control Probes
 
-Build two control probes from Block 0 (`0ea0f9518`, identical `v0.8.0` engine + all
-Campaign 3 probe modes) in a temporary worktree, copy them to `$TIER2_DIR/controls/`,
-and record their SHA-256 digests:
+Build two control probes from Block 0 (`0ea0f9518`, untouched `v0.8.0` engine + all
+Campaign 3 probe modes) in a temporary worktree.
+Overlay post-Tier-1’s `crates/fdu-core/examples/perf_probe.rs` (only 17 lines changed
+since `0ea0f9518`, from `d0ae84431` and `120d2c7ab`) so `graph-extract` classifies
+parse/capped/unsupported files as coverage rather than operational errors on both
+control and candidate:
 
 ```shell
+POST_TIER1_COMMIT="$(git -C "$TIER2_DIR/wt-tier2" rev-parse HEAD)"
 git worktree add --detach "$TIER2_DIR/wt-v080-control" 0ea0f9518
 (
   cd "$TIER2_DIR/wt-v080-control"
+  git show "$POST_TIER1_COMMIT":crates/fdu-core/examples/perf_probe.rs \
+    > crates/fdu-core/examples/perf_probe.rs
   export CARGO_TARGET_DIR="$TIER2_DIR/target-control"
   make perf-probe-release PERF_PROBE_FEATURES="--no-default-features"
   cp "$CARGO_TARGET_DIR/release/examples/perf_probe" "$TIER2_DIR/controls/perf_probe.v080-foundation"
   make perf-probe-release PERF_PROBE_FEATURES="--features structure"
   cp "$CARGO_TARGET_DIR/release/examples/perf_probe" "$TIER2_DIR/controls/perf_probe.v080-foundation-structure"
 )
-git worktree remove "$TIER2_DIR/wt-v080-control"
+git worktree remove --force "$TIER2_DIR/wt-v080-control"
 sha256sum "$TIER2_DIR"/controls/perf_probe.v080-foundation*
 ```
 
@@ -295,13 +324,17 @@ make perf-compare \
 
 After timed runs finish, capture untimed `FDU_COUNTERS=1` breakdowns on
 `all-units-cache-hit` and `content-alternating-units` for both control and candidate to
-verify `sidecar parse`, `sidecar candidate-map`, and `sidecar apply` timings on Linux:
+verify `sidecar parse`, `sidecar candidate-map`, and `sidecar apply` timings on Linux
+(pass `--no-oracle` when inspecting allocation counters so probe oracle walks are
+excluded):
 
 ```shell
 FDU_COUNTERS=1 "$CARGO_TARGET_DIR/release/examples/perf_probe" \
-  all-units-seed --root "$TIER2_DIR/subjects/linux-v6.12" --snapshot "$TIER2_DIR/scratch/counters.fdu"
+  all-units-seed --no-oracle --root "$TIER2_DIR/subjects/linux-v6.12" --snapshot "$TIER2_DIR/scratch/counters.fdu"
 FDU_COUNTERS=1 "$CARGO_TARGET_DIR/release/examples/perf_probe" \
-  all-units-cache-hit --root "$TIER2_DIR/subjects/linux-v6.12" --snapshot "$TIER2_DIR/scratch/counters.fdu"
+  all-units-cache-hit --no-oracle --root "$TIER2_DIR/subjects/linux-v6.12" --snapshot "$TIER2_DIR/scratch/counters.fdu"
+FDU_COUNTERS=1 "$CARGO_TARGET_DIR/release/examples/perf_probe" \
+  content-alternating-units --no-oracle --root "$TIER2_DIR/subjects/linux-v6.12" --snapshot "$TIER2_DIR/scratch/counters.fdu"
 ```
 
 - If `all-units-cache-hit` and `content-alternating-units` recover the ~10% per-unit
@@ -313,15 +346,17 @@ FDU_COUNTERS=1 "$CARGO_TARGET_DIR/release/examples/perf_probe" \
 ### Step A.4 — Archive, Record, and Publish Validation Runs
 
 For every completed validation run, compress deterministically via `make perf-store`
-(never hand-gzip), record via `make perf-record`, and regenerate the ledger and progress
-views:
+into the canonical evidence path
+(`docs/project/experiments/evidence/exp-NNN/run.json.gz`, never hand-gzip), pass that
+committed repo-relative `.json.gz` path as `--run` to `make perf-record`, and regenerate
+the ledger and progress views:
 
 ```shell
 make perf-store \
   RUN="$TIER2_DIR/results/run-exp-249-linux-tier1-metadata-snapshot-validation.json" \
-  OUT="docs/project/experiments/data/exp-249-linux-tier1-metadata-snapshot-validation.run.json.gz"
-# Then run make perf-record ARGS="..." (pre-register a validation hypothesis H224+ or record as validation),
-# followed by:
+  OUT="docs/project/experiments/evidence/exp-249/run.json.gz"
+# Then run make perf-record ARGS="--run docs/project/experiments/evidence/exp-249/run.json.gz ..."
+# (pre-register a validation hypothesis H224+ or record as validation), followed by:
 make perf-ledger
 make perf-report PREPARED=$(date +%Y-%m-%d)
 make docs-format
@@ -333,20 +368,23 @@ make perf-evidence-check perf-ledger-check perf-report-check
 ### B.1 — Fresh Linux Floor Scoreboard (`fdu-z2h6`)
 
 `make perf-floor` builds `parfloor.c` (`SYS_getdents64` + `statx` denominator) and
-measures each tier’s `×floor` ratio on Linux:
+measures each tier’s `×floor` ratio on Linux (passing `$BALANCED_1M_CORPUS`, never its
+outer run directory):
 
 ```shell
 make perf-floor \
-  SUBJECTS="node-modules-dense=$TIER2_DIR/subjects/node-modules-dense linux-v6.12=$TIER2_DIR/subjects/linux-v6.12 linux-balanced-1m=$TIER2_DIR/subjects/linux-balanced-1m" \
+  SUBJECTS="node-modules-dense=$TIER2_DIR/subjects/node-modules-dense linux-v6.12=$TIER2_DIR/subjects/linux-v6.12 linux-balanced-1m=$BALANCED_1M_CORPUS" \
   TRIALS=30 WARMUPS=3 PERF_HOST_REGIME=quiet \
   PERF_FLOOR_OUT="$TIER2_DIR/floor" \
   NAME=2026-12-post-tier1-linux
 ```
 
-Commit the generated scoreboard markdown under
-`docs/project/reports/scoreboard-<date>-linux-tree-floor.md` (with zero personal paths
-and the `common-doc-guidelines.md` footer), refresh `make perf-report`, and close
-`fdu-z2h6`.
+Commit **both** the generated `.json` (or `.json.gz`) artifact and
+`docs/project/reports/scoreboard-<date>-linux-tree-floor.md` (zero personal paths,
+`common-doc-guidelines.md` footer), register the new entry in
+`explorations/benchmarks/standing-evidence.json` under `floor_scoreboards`, run
+`make perf-report` so `performance-progress.md` updates from the stale `2026-10-10`
+table, and close `fdu-z2h6`.
 
 ### B.2 — Peer Tool Comparisons (`make perf-compare-tools`)
 
@@ -374,8 +412,9 @@ make perf-compare-tools \
   NAME=linux-v6.12-post-tier1-peers
 ```
 
-Repeat on `node-modules-dense` and `linux-balanced-1m` (adding `dust`, `gdu`, `dua`,
-`gnu-du`, `ncdu` on `linux-balanced-1m`).
+Repeat on `node-modules-dense` and `linux-balanced-1m`
+(`PERF_TREE="$BALANCED_1M_CORPUS"`, adding `dust`, `gdu`, `dua`, `gnu-du`, `ncdu` on
+`linux-balanced-1m`).
 
 Run SLOC peer comparisons against `scc` and `tokei` on `linux-v6.12-nogit` (both cold
 `fdu-code-no-ignore` and warm repeated `fdu-code-cached-no-ignore` to refresh the
@@ -405,6 +444,10 @@ make perf-compare-tools \
   NAME=sloc-linux-v6.12-post-tier1-cached
 ```
 
+Commit the tool-comparison `.json.gz` artifacts and Markdown report, register them in
+`explorations/benchmarks/standing-evidence.json` under `peer_comparisons`, and run
+`make perf-report` so `performance-progress.md` reflects the fresh Linux peer standing.
+
 ### B.3 — Linux Performance Index Phase 2 (`fdu-iwmq`)
 
 Follow
@@ -432,18 +475,26 @@ Build immutable Linux release binaries (`fdu` and `perf_probe` where supported) 
 | `post-tier1` | post-Tier-1 HEAD | Campaign 3 Tier 1 (`H203`–`H223`) |
 
 > [!NOTE]
-> Pass `--without-probe <label>` for any historical milestone whose checkout predates
-> `examples/perf_probe.rs`, and pass
-> `--milestones docs/project/reports/performance-evidence/history/macos-linux-v6.12-internal.json`
-> to copy per-build descriptions for the original 13 milestones.
-> Preview each cell with `--plan` and `--check-only` before starting the timed 20-round
-> run.
+> - For probe components (`warm-metadata`, `opened-root`), `history.py` requires
+>   **every** `--build LABEL=PATH` to also pass either `--probe LABEL=PATH` or
+>   `--without-probe LABEL` (for historical milestones that predate `perf_probe.rs`).
+> - Pass
+>   `--milestones docs/project/reports/performance-evidence/history/macos-linux-v6.12-internal.json`
+>   to copy per-build descriptions for the original 13 milestones, and add explicit
+>   milestone metadata (`short`, `commit`, `date`, `after_experiment`) for `v0.8.0` and
+>   `post-tier1` so `report_html.py` plots them on the experiment timeline.
+> - Preview each cell with `--plan` and `--check-only` before timing.
+>   For the three Linux code cells (`linux-code-internal`, `linux-multi-view-internal`,
+>   `linux-warm-content-code-internal`), inspect `--check-only` and register verified
+>   `code_totals` differences (e.g., `v0.3.0`’s `2ed3af9f` language-classifier change
+>   plus any intentional `v0.8.0` language additions) in
+>   `explorations/benchmarks/index-known-answers.json` before running timed trials.
 
 Time all **13 timed cells** (the 12th suite component, `memory`, is derived from peak
 RSS across the timed cells).
 For quote-grade eligibility, every cell requires `--trials 20`, `--warmups 3`,
-`--host-regime quiet` (or `controlled-interactive`), and `--stage discovery` (never
-`exploratory`):
+`--host-regime quiet` (or `controlled-interactive` on an initially quiet host with
+synthetic background load), and `--stage discovery` (never `exploratory`):
 
 | # | Component (`--component`) | `--job` (probe components only) | Tree | Output cell `--name` |
 | ---: | --- | --- | --- | --- |
@@ -459,11 +510,12 @@ For quote-grade eligibility, every cell requires `--trials 20`, `--warmups 3`,
 | 10 | `warm-metadata` | `warm-revalidate` | K (`linux-v6.12`) | `linux-warm-metadata-warm-revalidate-internal` |
 | 11 | `opened-root` | `opened-second-report` | K (`linux-v6.12`) | `linux-opened-root-opened-second-report-internal` |
 | 12 | `opened-root` | `delta-apply-large` | K (`linux-v6.12`) | `linux-opened-root-delta-apply-large-internal` |
-| 13 | `scale` | — | G (`linux-balanced-1m`) | `linux-balanced-1m-internal` |
+| 13 | `scale` | — | G (`$BALANCED_1M_CORPUS`) | `linux-balanced-1m-internal` |
 
-Example invocation for one cell:
+Example invocations (CLI cell and probe cell):
 
 ```shell
+# CLI component example (default-tree on K; for scale pass --root "$BALANCED_1M_CORPUS")
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=explorations \
   uv run --project explorations/benchmarks --frozen \
   python -m benchmarks.realtree.history \
@@ -481,12 +533,36 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=explorations \
   --storage "local NVMe ext4" \
   --output-dir "$TIER2_DIR/history/results" \
   --name linux-default-tree-internal
+
+# Probe component example (warm-metadata / warm-revalidate): pair every --build with --probe or --without-probe
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=explorations \
+  uv run --project explorations/benchmarks --frozen \
+  python -m benchmarks.realtree.history \
+  --component warm-metadata --job warm-revalidate \
+  --root "$TIER2_DIR/subjects/linux-v6.12" --label linux-v6.12 \
+  --build prework="$TIER2_DIR/history/bins/fdu-prework" --without-probe prework \
+  ... \
+  --build v0.3.0="$TIER2_DIR/history/bins/fdu-v0.3.0" --probe v0.3.0="$TIER2_DIR/history/bins/perf_probe-v0.3.0" \
+  --build v0.8.0="$TIER2_DIR/history/bins/fdu-v0.8.0" --probe v0.8.0="$TIER2_DIR/history/bins/perf_probe-v0.8.0" \
+  --build post-tier1="$TIER2_DIR/controls/fdu.tier1" --probe post-tier1="$CARGO_TARGET_DIR/release/examples/perf_probe" \
+  --reference v0.3.0 \
+  --milestones docs/project/reports/performance-evidence/history/macos-linux-v6.12-internal.json \
+  --trials 20 --warmups 3 \
+  --stage discovery --host-regime quiet \
+  --storage "local NVMe ext4" \
+  --output-dir "$TIER2_DIR/history/results" \
+  --name linux-warm-metadata-warm-revalidate-internal
 ```
 
 Copy the 13 `<name>.json` and `<name>.run.json.gz` files into
-`docs/project/reports/performance-evidence/history/`, regenerate the evidence report
-with `make perf-report PREPARED=$(date +%Y-%m-%d)`, verify `make perf-report-check`
-shows the combined 50/50 macOS + Linux index, and close `fdu-iwmq`.
+`docs/project/reports/performance-evidence/history/`, regenerate the evidence views with
+`make perf-report PREPARED=$(date +%Y-%m-%d)`, verify drift cleanliness with
+`make perf-report-check`, and inspect `docs/project/reports/performance-progress.md` and
+`docs/project/reports/performance-evidence/index.html` to confirm Linux cells appear and
+`unmeasured_platforms` clears.
+Note that `perf_index.py` currently projects separate `macOS` and `Linux` series; adding
+a combined 50/50 cross-platform composite line in `perf_index.py`, `report_html.py`, and
+`report_md.py` is part of closing `fdu-iwmq`.
 
 ## 5. Phase C — Linux-Only Optimization Queue (1-Hour Blocks, `H224`+)
 
@@ -501,7 +577,7 @@ Always profile (`perf`, `callgrind`, `strace -c`, `FDU_COUNTERS=1`) before editi
 | 2 | **`H177`** | **Per-listing name arena for Linux `getdents64` detached listings (`linux_dents.rs` / `scan.rs`).** Copy child names into one `Vec<u8>` + fixed-size child records `(offset, len, kind, attrs, position)` per listing (Linux counterpart to macOS Block 6’s `H221`), allocating owned names only for entries retained by the consumer. | Target `default-tree --no-controls` on `node-modules-dense` and `linux-v6.12` (predicted wall −5% to −8%, user CPU −15% to −20%); `aggregate-summary` non-inferior; bound scratch retention and trim after each directory (macOS `H221` proved oversized per-worker scratch causes +8–12% peak RSS regressions). |
 | 3 | **`H170`** | **Per-worker tally folding on Linux transient summary (`scan.rs`).** Fold summary tallies inside each walker and emit control-relevant facts only, eliminating cross-thread owned path allocations on `--no-controls` `aggregate-summary`. | Target `--no-controls` `aggregate-summary` on `linux-v6.12` and `linux-balanced-1m` (wall −3%+ with 95% CI below zero, peak RSS non-inferior, exact compact-vs-indexed differential parity). |
 | 4 | **`fdu-78q6`** (conditional) | **Layer-3 warm content sidecar layout/format (`H78`/`H92` class).** Only start if Phase A’s `FDU_COUNTERS=1` shows `sidecar parse + apply` still exceeds 10% of warm content wall time on Linux after Blocks 4 and 5. | Do **not** retry `H114`, `H115`, `H116`, or `H121`. Preserve atomic writes (`make atomic-writes`), CRC-32C fail-closed integrity, and exact cache identity checks. |
-| 5 | **`fdu-dmcv`** | **Pinned reads for concurrent `OpenedIndex` contention** ([spec](../specs/active/plan-2026-11-30-fdu-pinned-reads.md)). Structurally shared 96-byte slot chunks so walking reports pin in O(entries/64) without holding the `RwLock` across commits. | Block 5 already shrunk `Slot` to 96 B and Block 6 (`H223`) eliminated `watch_session::Session::report`’s `Index::clone()`. Benchmark single-threaded overhead (non-inferior at +3%) alongside concurrent commit tail latency (`delta-apply-large` + concurrent report). |
+| 5 | **`fdu-dmcv`** | **Pinned reads for concurrent `OpenedIndex` contention** ([the core efficiency & concurrency spec](../specs/active/plan-2026-11-30-fdu-core-efficiency-and-concurrency.md#1-reads-walk-a-pinned-version-not-the-lock); the standalone `plan-2026-11-30-fdu-pinned-reads.md` currently lives on unmerged branch `claude/fdu-read-guard`). Structurally shared 96-byte slot chunks so walking reports pin in O(entries/64) without holding the `RwLock` across commits. | Block 5 already shrunk `Slot` to 96 B and Block 6 (`H223`) eliminated `watch_session::Session::report`’s `Index::clone()`. Benchmark single-threaded overhead (non-inferior at +3%) alongside concurrent commit tail latency (`delta-apply-large` + concurrent report). |
 | 6 | **`fdu-pdne`** (`H93` / `H148`) | **Release-pipeline PGO adoption.** Already accepted on Linux in `exp-154` (`linux-v6.12` `cold-scan-index` −8.35%, `warm-revalidate` −8.15% wall). | Wire into release artifact pipeline only — not another exploratory screen. Changing release workflows requires explicit maintainer approval. |
 
 ### Linux Proven Dead Ends (Do Not Repeat)
@@ -530,11 +606,13 @@ cells, non-`exploratory` stage, zero semantic mismatches):
    committed `.json.gz` artifacts and experiment records.
 2. Update `README.md#speed` to replace the stale `0.3.0`/`0.5.0`/`0.6.0` wording and
    historical peer table with the current Linux numbers.
-   Remember the maintenance note in `README.md` lines 31–36: if speed wording changes in
-   the tagline/prose, keep `crates/fdu/README.md`, `crates/fdu-py/README.md`,
+   Remember the maintenance note in `README.md` lines 31–37: if speed wording changes,
+   keep `crates/fdu/README.md`, `crates/fdu-py/README.md`,
    `crates/fdu/src/skills/SKILL.md`, `crates/fdu/src/cli.rs` (`--docs`),
    `tests/golden/cli-surface.tryscript.md`, and `tests/parity/deviations-python.diff`
-   aligned and run `make test-golden` + `make parity-check`.
+   aligned (and if the tagline changes, also update `crates/fdu/Cargo.toml`,
+   `crates/fdu-py/pyproject.toml`, and the GitHub repository description), then run
+   `make test-golden` + `make parity-check`.
 3. Never raise or lower README throughput claims from an `uncontrolled` or `exploratory`
    cell.
 
