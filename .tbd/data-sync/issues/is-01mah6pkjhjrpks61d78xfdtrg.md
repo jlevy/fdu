@@ -5,7 +5,7 @@ title: "[epic] Performance Campaign 3: v0.8.0 loop overhaul, M1 Tier 1 wins, and
 kind: epic
 status: in_progress
 priority: 1
-version: 10
+version: 11
 delegate: antigravity-69bbc30a@spud10.local
 labels: []
 dependencies: []
@@ -21,6 +21,10 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-23T10:21:11.119Z
-updated_at: 2026-12-23T10:21:19.272Z
+updated_at: 2026-12-23T18:47:41.084Z
 started_at: 2026-12-23T10:21:19.270Z
 ---
+
+## Notes
+
+Tier 1 (macOS Apple Silicon M1 Pro, Blocks 0-6) and Tier 2 Linux Cloud Handoff packaging complete across 8 stacked draft PRs (#496, #497, #498, #499, #500, #501, #503, #504) — all 8 independently reviewed and 21/21 CI green. Awaiting maintainer confirmation to merge stack to main and execute Tier 2 on a dedicated Linux cloud instance via docs/project/guides/performance-tier-2-linux-handoff.md.
