@@ -75,6 +75,10 @@ commands, and prioritized Linux queue so a fresh agent session can execute Tier 
 3. **Multi-root worker pool (`H222`, `fdu-ich9`) with `linux_dents`:** Confirm
    `roots-default-tree` and `roots-summary` (`--child-roots`) speedup on Linux against
    `exp-221`’s `0.48 ms/root` baseline (`162.3 ms` over 272 crates).
+   The pool walks a root on one worker only up to `POOLED_ROOT_ENTRIES` entries
+   (`execution.rs`) and gives a larger one back to the caller’s workers, so also confirm
+   that one large root beside small ones (a kernel tree beside five small directories)
+   is no slower than v0.8.0, with and without `--analyze code`.
 4. **Arena & `Slot` peak RSS under glibc (`H216`–`H219`):** Verify `warm-snapshot-load`,
    `warm-revalidate`, `cold-scan-index`, and `opened-discovery` peak RSS on Linux glibc
    malloc (size-class rounding and `M_MMAP_THRESHOLD` differ from macOS `libmalloc`).

@@ -2091,6 +2091,7 @@ fn scan_internal(
             policy,
             sink_mode,
         );
+        within_entry_cap(root, report.entries)?;
         return Ok((report, diagnostics.as_ref().map(|value| value.finish())));
     }
 
@@ -2117,6 +2118,7 @@ fn scan_internal(
         skip_dir_symlink_stat: sink_mode.skips_dir_symlink_stat(),
         one_filesystem: config.one_filesystem,
     };
+    let cap = entry_cap();
     // Every batch leaves through here, so the batch is where the serial walk reports
     // its progress: the handoff the consumer already pays for, never the entry.
     let mut emit = |ops: Vec<ObservationOp>, report: &mut ScanReport| {
@@ -2127,6 +2129,10 @@ fn scan_internal(
     };
 
     while let Some((rel_dir, depth, dir_dev)) = take_next(&mut queue, config.order) {
+        // Past this thread's entry cap the walk reads no further, and fails below.
+        if cap.is_some_and(|cap| report.entries > cap) {
+            break;
+        }
         let abs_dir = root.join(&rel_dir);
         if let Some(controls) = controls.as_mut() {
             let control_path = rel_dir.join(crate::control::CONTROL_FILE_NAME);
@@ -2251,6 +2257,7 @@ fn scan_internal(
     if let Some(diagnostics) = &diagnostics {
         diagnostics.record_queue_finish(0, 0);
     }
+    within_entry_cap(root, report.entries)?;
     Ok((report, diagnostics.as_ref().map(|value| value.finish())))
 }
 
@@ -2949,6 +2956,66 @@ pub(crate) fn multi_root_worker_budget(threads: Option<usize>) -> usize {
             .map_or(1, std::num::NonZero::get)
             .clamp(1, DEFAULT_SCAN_THREADS_CAP),
     }
+}
+
+std::thread_local! {
+    /// The cap this thread's walks run under ([`EntryCap`]), and whether one passed it.
+    static ENTRY_CAP: std::cell::Cell<(Option<u64>, bool)> =
+        const { std::cell::Cell::new((None, false)) };
+}
+
+/// A bound on the entries every walk on this thread reads while the guard lives: what
+/// lets a one-worker attempt at one of several roots hand a root too large for one worker
+/// back to the caller's own workers, rather than walk all of it (`attempt_roots`).
+///
+/// Operational, as [`ScanConfig::threads`] is: it decides whether a walk finishes, never
+/// what a finished walk observed, and a walk past it fails rather than returning part of
+/// the tree, so nothing it stopped can be taken for an answer. It is no field of
+/// [`ScanConfig`], so it is no part of the public configuration, of [`ScanScope`], or of
+/// any snapshot. Per thread, because a one-worker walk runs on the thread that asked for
+/// it: the inline walk ([`walk_inline_with`]), the serial walk in [`scan_internal`], and
+/// serial reconciliation each check it once per chunk or directory and stop past it, and
+/// every walk fails past it once it returns ([`within_entry_cap`]), a walk with workers of
+/// its own too, though nothing stops that one early.
+pub(crate) struct EntryCap {
+    outer: (Option<u64>, bool),
+}
+
+impl EntryCap {
+    /// Cap every walk on this thread at `limit` entries, the root not counted, until the
+    /// guard drops.
+    pub(crate) fn enter(limit: u64) -> Self {
+        Self { outer: ENTRY_CAP.replace((Some(limit), false)) }
+    }
+
+    /// Lift the cap, returning whether a walk under it passed it, and so failed.
+    pub(crate) fn finish(self) -> bool {
+        let passed = ENTRY_CAP.get().1;
+        drop(self);
+        passed
+    }
+}
+
+impl Drop for EntryCap {
+    fn drop(&mut self) {
+        ENTRY_CAP.set(self.outer);
+    }
+}
+
+/// This thread's entry cap, which a walk reads once before its loop.
+pub(crate) fn entry_cap() -> Option<u64> {
+    ENTRY_CAP.get().0
+}
+
+/// Fail as a walk past this thread's entry cap fails, if `entries` are past it: a walk's
+/// own count once it returns, or what a snapshot holds before it is reconciled.
+pub(crate) fn within_entry_cap(root: &Path, entries: u64) -> Result<()> {
+    let (cap, _) = ENTRY_CAP.get();
+    if cap.is_none_or(|cap| entries <= cap) {
+        return Ok(());
+    }
+    ENTRY_CAP.set((cap, true));
+    Err(Error::io(root, std::io::Error::other("the walk passed its entry cap")))
 }
 
 fn automatic_worker_pool(available: usize) -> WorkerPool {
@@ -4150,6 +4217,7 @@ where
     let mut readers = WalkDirReaders::new();
     let mut sink = InlineSink(consume);
     let mut consumer_gone = false;
+    let cap = entry_cap();
 
     'walk: while state.take(DIR_CLAIM, config.order, &mut claimed) > 0 {
         let chunk_started = std::time::Instant::now();
@@ -4189,6 +4257,10 @@ where
         report.attribution.send_ns += chunk_send_ns;
         report.attribution.work_ns += elapsed_ns(chunk_started).saturating_sub(chunk_send_ns);
         tally.flush(&report);
+        // Past this thread's entry cap the walk reads no further; its caller fails it.
+        if cap.is_some_and(|cap| report.entries > cap) {
+            break;
+        }
         for item in discovered.drain(..) {
             state.push(item, config.order);
         }
@@ -5582,6 +5654,7 @@ fn scan_detached_directories(
         policy,
         retention,
     )?;
+    within_entry_cap(root, output.entries)?;
     // Also reached by a walk no worker left, such as a single-threaded one, so every
     // cold index ends its walk in the same phase.
     if let Some(progress) = &config.progress {
@@ -6559,6 +6632,7 @@ fn reconcile_target_inner(
                 DirectParallelOutcome::Complete(mut parallel) => {
                     // What the root's own record counted.
                     merge_reconcile_report(&mut parallel, report);
+                    within_entry_cap(&root, parallel.scan.entries)?;
                     return Ok(parallel);
                 }
                 DirectParallelOutcome::RetrySerial { prefix, remaining } => {
@@ -6589,7 +6663,12 @@ fn reconcile_target_inner(
     let mut bulk_reader = macos_bulk::Reader::new();
     let mut readers = Readers::new();
     let policy = ListingPolicy::every_child_stated(config.one_filesystem);
+    let cap = entry_cap();
     while let Some((rel_dir, depth, dir_dev)) = take_next(&mut queue, config.order) {
+        // Past this thread's entry cap the walk reads no further, and fails below.
+        if cap.is_some_and(|cap| report.scan.entries > cap) {
+            break;
+        }
         let errors_before = report.scan.errors.len();
         let abs_dir = root.join(&rel_dir);
         let control_path = rel_dir.join(crate::control::CONTROL_FILE_NAME);
@@ -6858,6 +6937,7 @@ fn reconcile_target_inner(
         // Per directory, as in `revalidate`: an unchanged tree hands the sink nothing.
         tally.flush(&report.scan);
     }
+    within_entry_cap(&root, report.scan.entries)?;
 
     flush_reconcile_batch(target, &mut batch, sink, &mut report)?;
     report.scan.errors.sort_by_cached_key(ToString::to_string);
@@ -12670,6 +12750,78 @@ mod tests {
         let allocated = index.attrs(Path::new("d0000/file.txt")).expect("indexed").allocated;
         assert!(allocated > 0, "a file with content occupies blocks");
         assert_eq!(snapshot.allocated, report.scan.allocated_walked + rewalked * allocated);
+    }
+
+    /// Every walk a pooled one-worker attempt can take honours its thread's entry cap: past
+    /// it the walk reads no further and fails, and the guard records why; at it the walk
+    /// completes as if there were none. The inline streaming walk (a summary that reads
+    /// `.gitignore`), the serial walk (a summary that does not, and an index of a narrowed
+    /// population), the inline detached walk (an index), and serial reconciliation.
+    #[test]
+    fn every_one_worker_walk_stops_and_fails_past_its_entry_cap() {
+        type Walk<'a> = Box<dyn Fn(&ScanConfig) -> Result<()> + 'a>;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let directories = 12_u64;
+        for directory in 0..directories {
+            for file in 0..9 {
+                write_file(&dir.path().join(format!("d{directory:02}/f{file}.txt")), b"file");
+            }
+        }
+        write_file(&dir.path().join(".gitignore"), b"*.log\n");
+        let one = ScanConfig { threads: Some(1), ..ScanConfig::default() };
+        let (index, report) = scan_into_index(dir.path(), &one).expect("uncapped");
+        let entries = directories * 10 + 1;
+        assert_eq!(report.entries, entries, "every directory, file, and the control file");
+        let index = std::cell::RefCell::new(index);
+        let blind = ScanConfig { read_controls: false, ..one.clone() };
+        let narrowed =
+            ScanConfig { population: crate::query::IgnoredEntries::Exclude, ..one.clone() };
+        let walks: [(&str, ScanConfig, Walk<'_>); 5] = [
+            (
+                "inline streaming walk",
+                one.clone(),
+                Box::new(|config| scan_summary_fold(dir.path(), config, &mut |_| {}).map(drop)),
+            ),
+            (
+                "serial walk",
+                blind,
+                Box::new(|config| scan_summary_fold(dir.path(), config, &mut |_| {}).map(drop)),
+            ),
+            (
+                "serial walk of a narrowed population",
+                narrowed,
+                Box::new(|config| scan_into_index(dir.path(), config).map(drop)),
+            ),
+            (
+                "inline detached walk",
+                one.clone(),
+                Box::new(|config| scan_into_index(dir.path(), config).map(drop)),
+            ),
+            (
+                "serial reconciliation",
+                one,
+                Box::new(|config| {
+                    reconcile(&mut index.borrow_mut(), config, &mut |_| {}).map(drop)
+                }),
+            ),
+        ];
+        for (label, config, walk) in &walks {
+            let at = EntryCap::enter(entries);
+            walk(config).unwrap_or_else(|error| panic!("{label} at its cap: {error}"));
+            assert!(!at.finish(), "{label}: a walk at its cap is not past it");
+
+            let progress = crate::Progress::new();
+            let config = ScanConfig { progress: Some(progress.clone()), ..config.clone() };
+            let past = EntryCap::enter(15);
+            let error = walk(&config).expect_err(label);
+            assert!(past.finish(), "{label}: {error}");
+            assert!(
+                progress.snapshot().directories < directories,
+                "{label} read on past its cap: {:?}",
+                progress.snapshot()
+            );
+            assert_eq!(entry_cap(), None, "{label}: the guard restores the thread's cap");
+        }
     }
 
     /// Several invalidated roots are reconciled one at a time and their reports summed,
