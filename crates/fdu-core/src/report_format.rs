@@ -282,6 +282,7 @@ pub fn render_with_options(
 /// price of not escaping it is that a name holding a literal backslash followed by a
 /// letter is ambiguous with an escape; the listing is lossy by contract, and a consumer
 /// that needs byte identity reads JSON's `path_raw`.
+///
 /// Append one path for a line-oriented listing directly into `out`: control characters
 /// become escapes so a row stays one row, and contiguous non-control runs write in bulk.
 fn write_flat_path<W: fmt::Write>(out: &mut W, path: &Path) -> fmt::Result {
@@ -357,7 +358,7 @@ fn format_grouped_u128(buf: &mut [u8; 64], mut value: u128) -> &str {
             break;
         }
     }
-    // SAFETY: every written byte is ASCII (`'0'..='9'` or `','`).
+    // Every written byte is ASCII (`'0'..='9'` or `','`).
     std::str::from_utf8(&buf[pos..]).expect("grouped digits are ASCII")
 }
 
@@ -7338,6 +7339,19 @@ mod tests {
 
     #[test]
     fn stack_formatters_and_flat_path_handle_boundaries_and_write_errors() {
+        struct FailWriter {
+            calls: usize,
+        }
+        impl io::Write for FailWriter {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                self.calls += 1;
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe closed"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
         assert_eq!(human_count_u128(0), "0");
         assert_eq!(human_count_u128(999), "999");
         assert_eq!(human_count_u128(1_000), "1,000");
@@ -7358,18 +7372,18 @@ mod tests {
         assert_eq!(flat_path(Path::new("a/b/café.rs")), "a/b/café.rs");
         assert_eq!(flat_path(Path::new("a\nb\tc\u{0085}d")), "a\\nb\\tc\\u{85}d");
 
-        struct FailWriter {
-            calls: usize,
+        let mut wide = String::new();
+        assert!(write_right_aligned(&mut wide, "123456789012", 8).is_ok());
+        assert_eq!(wide, "123456789012");
+
+        #[cfg(unix)]
+        {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt;
+            let raw = Path::new(OsStr::from_bytes(b"dir/\xff/file\n.txt"));
+            assert_eq!(flat_path(raw), "dir/\u{fffd}/file\\n.txt");
         }
-        impl io::Write for FailWriter {
-            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-                self.calls += 1;
-                Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe closed"))
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
+
         let mut fail = FailWriter { calls: 0 };
         let mut sink = IoFmt::new(&mut fail);
         // Exceed the 4 KiB internal buffer so IoFmt flushes and records the error;

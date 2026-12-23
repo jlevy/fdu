@@ -54,29 +54,30 @@ pub(crate) trait Sink {
 
 /// Adapt an [`io::Write`] to the infallible event walk while retaining its first error.
 ///
-/// `fmt::Write` gives the string and stream-backed sinks one implementation. An internal
-/// stack buffer batches the many tiny punctuation and token writes into 4 KiB blocks
-/// before calling through the trait object. An I/O failure is remembered and surfaced at
-/// the document boundary, after which writes are no-ops; the report walk itself stays
-/// generic and branch-free.
+/// `fmt::Write` gives the string and stream-backed sinks one implementation. A single
+/// heap-backed 4 KiB buffer batches the many tiny punctuation and token writes without
+/// growing the stack frame (critical for Windows's 64 KiB `deep-render` stack budget). An
+/// I/O failure is remembered and surfaced at the document boundary, after which writes
+/// are no-ops; the report walk itself stays generic and branch-free.
 pub(crate) struct IoFmt<'a> {
     writer: &'a mut dyn io::Write,
-    buf: [u8; 4096],
-    len: usize,
+    buf: Vec<u8>,
     error: Option<io::Error>,
 }
 
+const IO_FMT_BUFFER_BYTES: usize = 4096;
+
 impl<'a> IoFmt<'a> {
     pub(crate) fn new(writer: &'a mut dyn io::Write) -> Self {
-        Self { writer, buf: [0u8; 4096], len: 0, error: None }
+        Self { writer, buf: Vec::with_capacity(IO_FMT_BUFFER_BYTES), error: None }
     }
 
     fn flush_buf(&mut self) {
-        if self.error.is_none() && self.len > 0 {
-            if let Err(error) = self.writer.write_all(&self.buf[..self.len]) {
+        if self.error.is_none() && !self.buf.is_empty() {
+            if let Err(error) = self.writer.write_all(&self.buf) {
                 self.error = Some(error);
             }
-            self.len = 0;
+            self.buf.clear();
         }
     }
 
@@ -92,18 +93,16 @@ impl fmt::Write for IoFmt<'_> {
             return Ok(());
         }
         let bytes = text.as_bytes();
-        if bytes.len() <= self.buf.len() - self.len {
-            self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
-            self.len += bytes.len();
+        if bytes.len() <= IO_FMT_BUFFER_BYTES - self.buf.len() {
+            self.buf.extend_from_slice(bytes);
             return Ok(());
         }
         self.flush_buf();
         if self.error.is_some() {
             return Ok(());
         }
-        if bytes.len() < self.buf.len() {
-            self.buf[..bytes.len()].copy_from_slice(bytes);
-            self.len = bytes.len();
+        if bytes.len() < IO_FMT_BUFFER_BYTES {
+            self.buf.extend_from_slice(bytes);
         } else if let Err(error) = self.writer.write_all(bytes) {
             self.error = Some(error);
         }
@@ -162,5 +161,78 @@ mod tests {
             sink.event(event);
         }
         assert_eq!(sink.finish(), "{outer: {items: [one]}}\n");
+    }
+
+    #[test]
+    fn io_fmt_batches_handles_exact_boundaries_partial_writes_and_errors() {
+        use std::fmt::Write as _;
+
+        struct PartialWriter {
+            out: Vec<u8>,
+            max_step: usize,
+            fail_after_writes: Option<usize>,
+            writes: usize,
+        }
+        impl io::Write for PartialWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if let Some(limit) = self.fail_after_writes
+                    && self.writes >= limit
+                {
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "failed"));
+                }
+                self.writes += 1;
+                let n = buf.len().min(self.max_step);
+                self.out.extend_from_slice(&buf[..n]);
+                Ok(n)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        // Exact 4096-byte fill + 4095 + 2 split flush + partial writer.
+        let mut partial =
+            PartialWriter { out: Vec::new(), max_step: 137, fail_after_writes: None, writes: 0 };
+        let mut sink = IoFmt::new(&mut partial);
+        let fill = "a".repeat(IO_FMT_BUFFER_BYTES);
+        let nearly = "b".repeat(IO_FMT_BUFFER_BYTES - 1);
+        sink.write_str(&fill).expect("exact fill");
+        sink.write_str(&nearly).expect("4095 fill");
+        sink.write_str("cd").expect("2-byte overflow triggers flush_buf");
+        sink.finish().expect("finish flush");
+        assert_eq!(partial.out.len(), IO_FMT_BUFFER_BYTES + IO_FMT_BUFFER_BYTES + 1);
+        assert!(partial.out[..IO_FMT_BUFFER_BYTES].iter().all(|&b| b == b'a'));
+        assert!(
+            partial.out[IO_FMT_BUFFER_BYTES..IO_FMT_BUFFER_BYTES * 2 - 1]
+                .iter()
+                .all(|&b| b == b'b')
+        );
+        assert_eq!(&partial.out[IO_FMT_BUFFER_BYTES * 2 - 1..], b"cd");
+
+        // Error during flush_buf() stops subsequent writes and surfaces at finish().
+        let mut fail_flush = PartialWriter {
+            out: Vec::new(),
+            max_step: 4096,
+            fail_after_writes: Some(0),
+            writes: 0,
+        };
+        let mut sink = IoFmt::new(&mut fail_flush);
+        sink.write_str(&nearly).expect("buffered");
+        sink.write_str("cd").expect("triggers flush_buf error");
+        sink.write_str("ignored").expect("no-op after error");
+        let err = sink.finish().expect_err("flush_buf error propagates");
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+
+        // Error during finish() on a <4096-byte buffered payload.
+        let mut fail_finish = PartialWriter {
+            out: Vec::new(),
+            max_step: 4096,
+            fail_after_writes: Some(0),
+            writes: 0,
+        };
+        let mut sink = IoFmt::new(&mut fail_finish);
+        sink.write_str("small").expect("buffered");
+        let err = sink.finish().expect_err("finish error propagates");
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
     }
 }

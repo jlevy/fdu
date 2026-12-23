@@ -7551,7 +7551,7 @@ Other jobs, wall time: `cold-scan-index` +7.1% (n.s.), `cold-snapshot-save` -1.8
 Cost to carry: 706 lines; no new dependencies.
 
 **Accepted:** render-paths wall -23.35% [-25.80%, -19.28%] and component -94.11%
-(17.3x), render-long wall -28.46% and component -92.79% (13.3x), render-json wall -5.72%
+(17.3x), render-long wall -28.46% and component -92.79% (13.2x), render-json wall -5.72%
 and component -21.08%, render-yaml component -28.24%, warm-snapshot-load sys CPU
 -13.70%; zero new deps or unsafe.
 

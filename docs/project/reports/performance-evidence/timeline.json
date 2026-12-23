@@ -60535,7 +60535,7 @@
    "platform": "macOS",
    "primary_job": "render-paths",
    "primary_metric": "wall_ns",
-   "reason": "render-paths wall -23.35% [-25.80%, -19.28%] and component -94.11% (17.3x), render-long wall -28.46% and component -92.79% (13.3x), render-json wall -5.72% and component -21.08%, render-yaml component -28.24%, warm-snapshot-load sys CPU -13.70%; zero new deps or unsafe",
+   "reason": "render-paths wall -23.35% [-25.80%, -19.28%] and component -94.11% (17.3x), render-long wall -28.46% and component -92.79% (13.2x), render-json wall -5.72% and component -21.08%, render-yaml component -28.24%, warm-snapshot-load sys CPU -13.70%; zero new deps or unsafe",
    "reference_tools": [],
    "run_artifact": "docs/project/experiments/evidence/exp-239/run.json.gz",
    "subject": "36ce9b22af9a:78353:c22aa6aa23c5",

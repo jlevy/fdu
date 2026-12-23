@@ -990,7 +990,7 @@ experiment:
     primary_job: render-paths
     primary_metric: wall_ns
     change_pct: -23.348
-    reason: "render-paths wall -23.35% [-25.80%, -19.28%] and component -94.11% (17.3x), render-long wall -28.46% and component -92.79% (13.3x), render-json wall -5.72% and component -21.08%, render-yaml component -28.24%, warm-snapshot-load sys CPU -13.70%; zero new deps or unsafe"
+    reason: "render-paths wall -23.35% [-25.80%, -19.28%] and component -94.11% (17.3x), render-long wall -28.46% and component -92.79% (13.2x), render-json wall -5.72% and component -21.08%, render-yaml component -28.24%, warm-snapshot-load sys CPU -13.70%; zero new deps or unsafe"
     commit: 114ce88f7
     kept: candidate
 ---
@@ -1001,13 +1001,14 @@ buffering bottlenecks exposed by the `v0.8.0` `FDU_COUNTERS=1` audit:
 
 1. **Flat path & long rendering (`H203`, `report_format.rs`):** `flat_path` previously
    allocated a single-element `Vec<char>` per non-control character (~90 heap
-   allocations per row, making `--format paths` 2.3× slower than pretty JSON), and
-   `--format long` allocated 5 `String`s per row in `human_bytes`/`human_age`. Replaced
-   with bulk-run `write_flat_path<W: fmt::Write>` streaming through `IoFmt` plus
-   stack-buffered `format_grouped_u128`, `format_human_bytes_into`, and
-   `format_human_age_into`.
+   allocations per row, making `--format paths` 2.3× slower than pretty JSON in the
+   `exp-237` baseline), and `--format long` allocated 5 `String`s per row in
+   `human_bytes`/`human_age`. Replaced with bulk-run `write_flat_path<W: fmt::Write>`
+   streaming through `IoFmt` plus stack-buffered `format_grouped_u128`,
+   `format_human_bytes_into`, and `format_human_age_into`.
 2. **JSON/YAML serialization (`H204`, `emit.rs`, `emit_scalar.rs`, `emit_json.rs`,
-   `emit_yaml.rs`):** Added a 4 KiB stack buffer to `IoFmt`, zero-alloc case-insensitive
+   `emit_yaml.rs`):** Added a 4 KiB write buffer to `IoFmt` (heap-backed so Windows’s 64
+   KiB `deep-render` thread stack stays bounded), zero-alloc case-insensitive
    `is_yaml11_reserved` (eliminating `value.to_ascii_lowercase()` per YAML string),
    bulk-run `write_json_string`, chunked `write_indent`, and stack integer formatters.
 3. **TreeFold file folding & snapshot streaming (`H205`, `index.rs`, `snapshot.rs`):**
@@ -1019,26 +1020,40 @@ buffering bottlenecks exposed by the `v0.8.0` `FDU_COUNTERS=1` audit:
 
 ## Key Results (`rustup-toolchains`, 78,353 entries, 12 interleaved pairs, uncontrolled)
 
+Measured under heavy `uncontrolled` desktop load (`cpu_busy_pct` 79.4% initial,
+`load_1m` 17.13 → 21.67, `load_15m` 56.10 → 48.62) with a mid-run power transition
+(`battery` → `AC`). All 240 timed/warmup samples were valid with identical
+`engine_digest` and `snapshot_bytes` across arms.
+
 - **`render-paths`:** component `211.4 ms → 12.2 ms` (`−94.11%` `[−94.48%, −93.90%]`,
   **17.3× faster**), wall `813.2 ms → 636.9 ms` (`−23.35%` `[−25.80%, −19.28%]`,
-  **ACCEPT / SUPERIOR**), user CPU `−28.00%`; `cargo-registry-src-frozen` component
-  allocations dropped `16.29 MB → 0 B`.
+  **ACCEPT / SUPERIOR**), user CPU `−28.00%` `[−28.22%, −27.19%]`.
 - **`render-long`:** component `232.3 ms → 17.5 ms` (`−92.79%` `[−93.39%, −92.46%]`,
-  **13.3× faster**), wall `889.9 ms → 635.2 ms` (`−28.46%` `[−31.40%, −24.82%]`,
-  **ACCEPT**), user CPU `−30.03%`; component allocations dropped `18.41 MB → 0 B`.
+  **13.2× faster**), wall `889.9 ms → 635.2 ms` (`−28.46%` `[−31.40%, −24.82%]`,
+  **ACCEPT**), user CPU `−30.03%` `[−30.86%, −28.51%]`.
 - **`render-yaml`:** component `412.4 ms → 296.6 ms` (`−28.24%` `[−31.20%, −21.80%]`),
-  user CPU `−7.43%` `[−9.66%, −6.00%]`; component allocations dropped `8.55 MB → 917 B`.
+  user CPU `−7.43%` `[−9.66%, −6.00%]`, wall `−8.10%` `[−10.82%, +1.42%]` (n.s. under
+  shared walk noise).
 - **`render-json`:** component `340.2 ms → 273.1 ms` (`−21.08%` `[−24.94%, −15.50%]`),
-  wall `−5.72%` `[−7.25%, −3.66%]` (**ACCEPT**).
+  wall `−5.72%` `[−7.25%, −3.66%]` (**ACCEPT**), user CPU `−3.18%` `[−5.43%, −2.52%]`.
 - **`warm-snapshot-load`:** system CPU `−13.70%` `[−23.31%, −4.10%]`, total CPU `−3.52%`
-  `[−4.99%, −1.49%]`, component `137.3 ms → 123.8 ms` (`−6.50%`).
-- **`cold-snapshot-save`:** peak RSS `−3.16%`, component `34.9 ms → 32.6 ms`.
-- **Guardrails (`default-tree`, `cold-scan-index`):** user CPU `−1.15%` and `−0.43%`
-  (noninferior, zero regression).
+  `[−4.99%, −1.49%]`, component `−6.50%` `[−14.70%, +1.33%]` (n.s., medians
+  `137.3 ms → 123.8 ms`), wall `−4.06%` `[−8.28%, +2.00%]` (n.s.).
+- **`cold-snapshot-save`:** peak RSS `−3.16%` `[−7.89%, +0.42%]` (n.s.), paired
+  component `−0.45%` `[−8.30%, +0.73%]` (n.s., unpaired medians `34.9 ms → 32.6 ms`),
+  wall `−1.81%` `[−7.78%, +3.96%]` (n.s.).
+- **Guardrails (`default-tree`, `cold-scan-index`):** `user_cpu_ns` was noninferior
+  (`−1.15%` `[−2.91%, +1.20%]` and `−0.43%` `[−1.39%, +1.07%]`); wall (`+1.28%`
+  `[−1.81%, +14.56%]`, `+7.06%` `[−0.36%, +13.69%]`) and peak RSS (`+7.22%`
+  `[−4.52%, +23.88%]`, `+3.40%` `[−1.14%, +7.43%]`) were inconclusive under the heavy
+  uncontrolled host load and mid-run `battery` → `AC` shift.
+- **Separate `FDU_COUNTERS=1` diagnostic (`cargo-registry-src-frozen`, 32,526
+  entries):** component bytes allocated dropped `16.29 MB → 0 B` (`render-paths`),
+  `18.41 MB → 0 B` (`render-long`), and `8.55 MB → 917 B` (`render-yaml`).
 
 ## Judgment
 
-Zero new dependencies, zero `unsafe` blocks, byte-identical output verified across all
-332 `fdu-core` tests and `make cross-lint`, and 13–17× flat rendering plus 21–28%
-machine serialization wins.
+Zero new dependencies, zero `unsafe` blocks, byte-identical output verified across the
+full `fdu-core` test suite, golden corpus, Python CLI parity, and `make cross-lint`,
+with 13–17× flat rendering and 21–28% machine serialization wins.
 Accepted.

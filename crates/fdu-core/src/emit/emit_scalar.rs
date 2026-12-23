@@ -442,4 +442,28 @@ mod tests {
         let yaml = sink.finish();
         assert_eq!(yaml, include_str!("../testdata/yaml-scalar-corpus.yaml"));
     }
+
+    #[test]
+    fn stack_integer_and_indent_helpers_match_display_across_extremes() {
+        for value in [0u64, 1, 9, 10, 999, u64::MAX] {
+            let mut out = String::new();
+            write_u64(&mut out, value);
+            assert_eq!(out, value.to_string());
+        }
+        for value in [i64::MIN, -1, 0, 1, i64::MAX] {
+            let mut out = String::new();
+            write_i64(&mut out, value);
+            assert_eq!(out, value.to_string());
+        }
+        for value in [i128::MIN, -1, 0, 1, i128::MAX] {
+            let mut out = String::new();
+            write_i128(&mut out, value);
+            assert_eq!(out, value.to_string());
+        }
+        for depth in [0usize, 1, 16, 17, 40] {
+            let mut out = String::new();
+            write_indent(&mut out, depth);
+            assert_eq!(out, "  ".repeat(depth));
+        }
+    }
 }

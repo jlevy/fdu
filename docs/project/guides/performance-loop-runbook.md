@@ -45,7 +45,7 @@ Work in focused 1-hour blocks, one hypothesis or tightly scoped composite per bl
 | Block | Bead | Scope |
 | --- | --- | --- |
 | Block 0 | `fdu-p7tw` | Loop harness fixes, CI-gated `performance-progress.md`, doc de-bloat, `0.8.0` probe modes, `v0.8.0` M1 baselines (`exp-237`, `exp-238`). |
-| Block 1 | `fdu-xgyv` | **Done (`exp-239`, `H203`–`H205`, `114ce88f7`):** Zero-alloc flat/JSON/YAML rendering (`render-paths` −94.1% component / −23.4% wall; `render-long` −92.8% / −28.5%; `render-yaml` −28.2% component; `render-json` −21.1% / −5.7% wall), direct `TreeFold` file folding, snapshot `BufReader`/CRC-32C inversion & Unix `read_os_string` (`warm-snapshot-load` −13.7% sys CPU). |
+| Block 1 | `fdu-xgyv` | **Done (`exp-239`, `H203`–`H205`, `114ce88f7`):** Zero-alloc flat/JSON/YAML rendering (`render-paths` −94.1% component / −23.3% wall; `render-long` −92.8% / −28.5%; `render-yaml` −28.2% component; `render-json` −21.1% / −5.7% wall), direct `TreeFold` file folding, snapshot `BufReader`/CRC-32C inversion & Unix `read_os_string` (`warm-snapshot-load` −13.7% sys CPU). |
 | Block 2 | `fdu-61hd` | Cold content analysis (`fdu-xpwv`): worker-local 80 KiB scratch, binary NUL early-exit, SWAR `CodeMachine` & `BasicAccumulator`. |
 | Block 3 | `fdu-6dhc` | `v0.8.0` `code-structure` graph extraction speedup: bounded-window parallel pipeline, recycled 8 MiB Rust workers, single-pass UTF-8 read, `oxc_allocator::reset()`, ASCII Lean lexer. |
 | Block 4 | `fdu-rv4w` | Warm per-unit sidecar restore (`fdu-j5jh`): HW CRC-32C (`fdu-6kyn`), `FileTypeId(Cow<'static, str>)`, byte-keyed `Join.by_path`, bulk `ContentIndex` load, concurrent unit I/O. |

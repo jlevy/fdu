@@ -6657,9 +6657,10 @@ impl Index {
         }
     }
 
-    /// What a regular file contributes to each of its ancestors, whether or not the index
-    /// keeps it as an entry: a folded index counts the files it does not keep through this
-    /// too, without an extension, since it keeps no extension tallies.
+    /// What a retained regular file contributes to each of its ancestors. Folded indexes
+    /// that keep no extension tallies fold files directly via
+    /// [`InternedPartitionRollUp::add_file_direct`] without constructing an intermediate
+    /// `InternedRollUp`.
     fn file_contribution(
         attrs: &Attrs,
         ext_id: Option<ExtId>,
@@ -13222,5 +13223,64 @@ mod tests {
             batch.iter().map(|candidate| candidate.relative_path.clone()).collect::<Vec<_>>(),
             [PathBuf::from("two.rs")]
         );
+    }
+
+    #[test]
+    fn add_file_direct_matches_file_contribution_merge_across_edge_cases() {
+        let cases = [
+            (
+                Attrs {
+                    size: 10,
+                    allocated: 4096,
+                    mtime_ns: i64::MIN,
+                    ctime_ns: 0,
+                    inode: 1,
+                    dev: 1,
+                },
+                true,
+            ),
+            (
+                Attrs {
+                    size: 20,
+                    allocated: 4096,
+                    mtime_ns: -500,
+                    ctime_ns: -200,
+                    inode: 2,
+                    dev: 1,
+                },
+                false,
+            ),
+            (
+                Attrs { size: 30, allocated: 8192, mtime_ns: 100, ctime_ns: 0, inode: 3, dev: 1 },
+                false,
+            ),
+            (
+                Attrs { size: 40, allocated: 4096, mtime_ns: 50, ctime_ns: 500, inode: 4, dev: 1 },
+                true,
+            ),
+        ];
+        let mut direct = InternedPartitionRollUp::default();
+        let mut via_merge = InternedPartitionRollUp::default();
+        // Start with a directory already counted so `dirs > 0, files == 0` is exercised.
+        direct.all.dirs = 1;
+        direct.unignored.dirs = 1;
+        via_merge.all.dirs = 1;
+        via_merge.unignored.dirs = 1;
+
+        for (attrs, ignored) in cases {
+            direct.add_file_direct(&attrs, ignored);
+            via_merge.merge(&Index::file_contribution(&attrs, None, ignored));
+            assert_eq!(direct.all.files, via_merge.all.files);
+            assert_eq!(direct.all.dirs, via_merge.all.dirs);
+            assert_eq!(direct.all.bytes, via_merge.all.bytes);
+            assert_eq!(direct.all.allocated, via_merge.all.allocated);
+            assert_eq!(direct.all.newest_mtime_ns, via_merge.all.newest_mtime_ns);
+            assert_eq!(direct.all.newest_changed_ns, via_merge.all.newest_changed_ns);
+            assert_eq!(direct.unignored.files, via_merge.unignored.files);
+            assert_eq!(direct.unignored.bytes, via_merge.unignored.bytes);
+            assert_eq!(direct.unignored.newest_mtime_ns, via_merge.unignored.newest_mtime_ns);
+            assert_eq!(direct.unignored.newest_changed_ns, via_merge.unignored.newest_changed_ns);
+            assert_eq!(direct.newest_activity, via_merge.newest_activity);
+        }
     }
 }

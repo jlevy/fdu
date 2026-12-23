@@ -305,7 +305,9 @@ pub fn save(index: &Index, path: &Path) -> Result<()> {
 
     let count = u64::try_from(records.len())
         .map_err(|_| Error::Snapshot("snapshot entry count overflow".into()))?;
-    buf.reserve(records.len().saturating_mul(72).saturating_add(16));
+    if let Some(cap) = records.len().checked_mul(72).and_then(|n| n.checked_add(28)) {
+        let _ = buf.try_reserve(cap);
+    }
     buf.extend_from_slice(&count.to_le_bytes());
 
     for (parent_slot, id) in records {
@@ -1083,31 +1085,25 @@ fn read_control_bytes(reader: &mut impl Read) -> ParseResult<Vec<u8>> {
 }
 
 fn read_attrs(reader: &mut impl Read) -> ParseResult<Attrs> {
-    let mut raw = [0u8; 48];
-    match reader.read_exact(&mut raw) {
-        Ok(()) => Ok(Attrs {
-            size: u64::from_le_bytes([
-                raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
-            ]),
-            allocated: u64::from_le_bytes([
-                raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15],
-            ]),
-            mtime_ns: i64::from_le_bytes([
-                raw[16], raw[17], raw[18], raw[19], raw[20], raw[21], raw[22], raw[23],
-            ]),
-            ctime_ns: i64::from_le_bytes([
-                raw[24], raw[25], raw[26], raw[27], raw[28], raw[29], raw[30], raw[31],
-            ]),
-            inode: u64::from_le_bytes([
-                raw[32], raw[33], raw[34], raw[35], raw[36], raw[37], raw[38], raw[39],
-            ]),
-            dev: u64::from_le_bytes([
-                raw[40], raw[41], raw[42], raw[43], raw[44], raw[45], raw[46], raw[47],
-            ]),
-        }),
-        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Err(ParseError::Invalid),
-        Err(error) => Err(ParseError::Io(error)),
-    }
+    let raw = read_array::<_, 48>(reader)?;
+    Ok(Attrs {
+        size: u64::from_le_bytes([raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]]),
+        allocated: u64::from_le_bytes([
+            raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15],
+        ]),
+        mtime_ns: i64::from_le_bytes([
+            raw[16], raw[17], raw[18], raw[19], raw[20], raw[21], raw[22], raw[23],
+        ]),
+        ctime_ns: i64::from_le_bytes([
+            raw[24], raw[25], raw[26], raw[27], raw[28], raw[29], raw[30], raw[31],
+        ]),
+        inode: u64::from_le_bytes([
+            raw[32], raw[33], raw[34], raw[35], raw[36], raw[37], raw[38], raw[39],
+        ]),
+        dev: u64::from_le_bytes([
+            raw[40], raw[41], raw[42], raw[43], raw[44], raw[45], raw[46], raw[47],
+        ]),
+    })
 }
 
 #[cfg(unix)]
@@ -4254,5 +4250,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn multi_refill_snapshot_round_trip_and_second_refill_crc_corruption() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let snap = dir.path().join("large.fdu");
+        let mut index = Index::new(dir.path());
+        // >1,200 entries * ~72 bytes > 86 KiB, spanning multiple 64 KiB BufReader refills.
+        let ops: Vec<_> = (0..1_200_u64)
+            .map(|i| Op::Upsert {
+                path: PathBuf::from(format!("entry_{i:05}_padding_name.txt")),
+                kind: EntryKind::File,
+                attrs: Attrs {
+                    size: i * 17,
+                    allocated: 4096,
+                    mtime_ns: 1_700_000_000_000_000_000 + i64::try_from(i).expect("i64"),
+                    ctime_ns: 1_700_000_000_000_000_000,
+                    inode: i + 100,
+                    dev: 1,
+                },
+            })
+            .collect();
+        index.apply(&crate::Observation::new(ops)).expect("apply");
+        save(&index, &snap).expect("save");
+        let raw = std::fs::read(&snap).expect("read snapshot");
+        assert!(raw.len() > 64 * 1024, "snapshot must span multiple 64 KiB BufReader refills");
+
+        let loaded = load(&snap).expect("load").expect("present");
+        assert_eq!(loaded.len(), index.len());
+
+        // Flip 1 bit inside the second 64 KiB refill window; CRC-32C must reject it.
+        let mut corrupt = raw;
+        corrupt[70 * 1024] ^= 0x01;
+        std::fs::write(&snap, corrupt).expect("write corrupt");
+        assert!(load(&snap).expect("clean miss").is_none());
     }
 }
