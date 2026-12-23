@@ -240,3 +240,134 @@ test("DrawBatch reduces ctx.font state switches across batched micro-text lines"
   assert.equal(res.opCount, 200);
   assert.ok(fontSets <= 3, `expected <= 3 font switches for 200 lines, got ${fontSets}`);
 });
+
+function createMockSurface(w, h) {
+  const ops = { fillRect: 0, fillText: 0, drawImage: 0 };
+  const ctx = {
+    font: "",
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    globalAlpha: 1,
+    shadowColor: "",
+    shadowBlur: 0,
+    shadowOffsetY: 0,
+    textAlign: "left",
+    textBaseline: "top",
+    save() {},
+    restore() {},
+    setTransform() {},
+    clearRect() {},
+    beginPath() {},
+    closePath() {},
+    moveTo() {},
+    lineTo() {},
+    rect() {},
+    arc() {},
+    clip() {},
+    fill() {},
+    stroke() {},
+    strokeRect() {},
+    fillRect() { ops.fillRect++; },
+    fillText() { ops.fillText++; },
+    drawImage() { ops.drawImage++; },
+  };
+  return {
+    width: w,
+    height: h,
+    style: {},
+    _ops: ops,
+    getContext() { return ctx; },
+  };
+}
+
+test("CardAtlas packs slots, serves cache hits on repeated frames, and clears dangling refs on page eviction", () => {
+  // 256x256 page = 262,144 bytes; cap at 524,288 bytes = max 2 pages
+  const reg = VizDoc.createRegistry({
+    budgetLimits: { atlasBytes: 524288, tileBytes: 1024 * 1024, fitBytes: 512 * 1024 },
+    atlasOpts: { pageSize: 256, frameBudgetMs: 100, surfaceFactory: createMockSurface },
+  });
+  const atlas = reg.getAtlas();
+  const dst = createMockSurface(400, 400);
+  const dstCtx = dst.getContext("2d");
+
+  let rasterCount = 0;
+  const drawCardFn = (c) => {
+    rasterCount++;
+    c.fillRect(0, 0, 60, 80);
+  };
+
+  // Frame 1: cold miss -> rasterized once and blitted
+  atlas.beginFrame();
+  atlas.drawCard(dstCtx, 0, 0, 60, 80, "doc-a", 1.0, "doc-a|60x80|m1", 2, drawCardFn);
+  assert.equal(rasterCount, 1);
+  assert.equal(reg.telemetry.atlasMisses, 1);
+  assert.equal(reg.telemetry.atlasHits, 0);
+
+  // Frame 2: same key -> pure blit cache hit, zero re-raster
+  atlas.beginFrame();
+  atlas.drawCard(dstCtx, 10, 10, 60, 80, "doc-a", 1.0, "doc-a|60x80|m1", 2, drawCardFn);
+  assert.equal(rasterCount, 1);
+  assert.equal(reg.telemetry.atlasHits, 1);
+
+  // Flood slots to force >2 pages and verify page eviction keeps VRAM bounded & cleans slots
+  atlas.beginFrame();
+  for (let i = 0; i < 18; i++) {
+    atlas.drawCard(dstCtx, 0, 0, 80, 90, `flood-${i}`, 1.0, `flood-${i}|80x90|m1`, 2, drawCardFn);
+  }
+  const tel = reg.getTelemetry();
+  assert.ok(tel.budget.atlasBytes <= 524288, `atlasBytes exceeded cap: ${tel.budget.atlasBytes}`);
+  assert.ok(tel.atlas.pages <= 2, `expected <= 2 active pages, got ${tel.atlas.pages}`);
+  assert.ok(tel.budget.evictions >= 1, "expected at least one LRU atlas page eviction");
+});
+
+test("renderFitStrip caches bitmaps in SurfaceBudget and returns exact monotonic geometry", () => {
+  const reg = VizDoc.createRegistry({
+    budgetLimits: { atlasBytes: 1024 * 1024, tileBytes: 1024 * 1024, fitBytes: 2 * 1024 * 1024 },
+  });
+  const md = [
+    "---",
+    "status: active",
+    "---",
+    "# Main Title",
+    "",
+    "Paragraph line one.",
+    "## Table Section",
+    "| A | B |",
+    "| --- | --- |",
+    "| 1 | 2 |",
+    "",
+    "```rust",
+    "pub fn hello() {}",
+    "```",
+  ].join("\n");
+
+  const dl = reg.getDisplayList({ id: "spec.md", name: "spec.md", kind: "doc", ft: "markdown" }, md);
+  const lod = VizDoc.createLodPolicy("retina", 2);
+  const target = createMockSurface(148, 260);
+
+  const g1 = VizDoc.renderFitStrip(target, dl, { isDark: false }, lod, {
+    width: 148,
+    height: 260,
+    dpr: 2,
+    registry: reg,
+    surfaceFactory: createMockSurface,
+  });
+  assert.equal(g1.cacheHit, false);
+  assert.equal(g1.totalLines, md.split("\n").length);
+  assert.ok(g1.contentBottom > g1.contentTop);
+  assert.equal(reg.telemetry.fitMisses, 1);
+
+  const g2 = VizDoc.renderFitStrip(target, dl, { isDark: false }, lod, {
+    width: 148,
+    height: 260,
+    dpr: 2,
+    registry: reg,
+    surfaceFactory: createMockSurface,
+  });
+  assert.equal(g2.cacheHit, true);
+  assert.equal(g2.contentTop, g1.contentTop);
+  assert.equal(g2.contentBottom, g1.contentBottom);
+  assert.equal(reg.telemetry.fitHits, 1);
+  assert.ok(reg.getTelemetry().budget.fitBytes > 0);
+});

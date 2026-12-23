@@ -8,6 +8,9 @@
 ((global) => {
   const A = (global.AtlasViews = global.AtlasViews || {});
   const U = A._util || {};
+  const VZ = global.VizDoc || null;
+  const vizRegistry = VZ ? VZ.createRegistry() : null;
+  A._vizRegistry = vizRegistry;
 
   const fitText =
     U.fitText ||
@@ -405,6 +408,53 @@
         : Math.round(Math.max(minH, Math.min(maxH, minH + ((logVal - 1.1) / 3.65) * (maxH - minH))));
     const dpr = Math.min(3, (typeof global.devicePixelRatio === "number" && global.devicePixelRatio) || 1);
     const serifFont = P.fontSerif || '"PT Serif", Georgia, serif';
+    const kind = kindOfFile(f);
+
+    // Delegate Document, Code, and full-line Data minimap rendering to VizDoc L2 FitStrip
+    // (shared DisplayList IR + physical-pixel LodPolicy + DrawBatch + SurfaceBudget bitmap cache).
+    if (VZ && vizRegistry && !(kind === "data" && !(isMinimap && rawText))) {
+      const dl = vizRegistry.getDisplayList(
+        {
+          id: `${ds && ds.name ? ds.name : "ds"}:${f.i}:${f.p || f.n}`,
+          name: f.n,
+          path: f.p,
+          kind,
+          cat: f.cat,
+          ft: f.ft,
+          loc: f.loc,
+          bytes: f.b,
+          doc: f.doc,
+          syms: f.syms,
+          dat: f.dat,
+          lead: f.lead,
+          isDag: !!(ds && ds.isDag),
+        },
+        rawText
+      );
+      const lodPolicy =
+        (opts && opts.lodPolicy) ||
+        VZ.createLodPolicy(typeof (opts && opts.lod) === "string" ? opts.lod : "retina", dpr);
+      const kCols = (P.isDark && ds && ds.kindColorsDark) ? ds.kindColorsDark : (ds && ds.kindColors);
+      return VZ.renderFitStrip(canvas, dl, P, lodPolicy, {
+        width: cssW,
+        height: cssH,
+        dpr,
+        isMinimap,
+        registry: vizRegistry,
+        accentColor: mbFamilyColor(f, ds, P),
+        isSorry: f.st === "sorry",
+        isCycle: !!f.cyc,
+        ftTag: f.cat === "test" ? "TEST" : f.ft || "FILE",
+        symCount: f.sc || 0,
+        couplingDeg: (f.in || 0) + (f.out || 0),
+        syms: kind === "code" ? f.syms : null,
+        kindColors: kCols,
+        kindCounts: f.kc,
+        isDag: !!(ds && ds.isDag),
+        footerLeft: `↓${f.in || 0} ↑${f.out || 0}`,
+        footerRight: `${f.cm || 1}c`,
+      });
+    }
 
     canvas.style.width = cssW + "px";
     canvas.style.height = cssH + "px";
@@ -420,7 +470,6 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cssW, cssH);
 
-    const kind = kindOfFile(f);
     const px = 4;
     const py = 4;
     const pw = cssW - 8;
@@ -1443,6 +1492,13 @@
 
     const fileAnchors = new Array(ds.files.length);
     const hitList = [];
+    const cardAtlas = vizRegistry ? vizRegistry.getAtlas() : null;
+    const plateDpr = Math.min(3, (typeof global.devicePixelRatio === "number" && global.devicePixelRatio) || 1);
+    const mipStep = VZ ? VZ.selectMipStep(state && state.viewZoom ? state.viewZoom : 1) : 1;
+    const cardLodPolicy =
+      (state && state.lodPolicy) ||
+      (VZ ? VZ.createLodPolicy(state && state.lodMode ? state.lodMode : "retina", plateDpr) : null);
+    if (cardAtlas) cardAtlas.beginFrame();
 
     // Signal score for picking representative & highest-signal cards inside each bay
     function signalScore(f) {
@@ -1458,7 +1514,7 @@
       );
     }
 
-    // Helper: draw one tactile miniature mnemonic card
+    // Helper: draw one tactile miniature mnemonic card (L1 CardAtlas mip-cached base + dynamic hover overlay)
     function drawMnemonicCard(f, x, y, cw, ch, born, isHov, isConn, dim) {
       const kind = kindOfFile(f);
       const baseAlpha = !born ? 0.08 : dim ? 0.28 : 1;
@@ -1480,392 +1536,395 @@
         return;
       }
 
-      if (kind === "doc") {
-        // Folded-corner miniature typeset Markdown page (Metabrowser Markdown Blue + PT Serif!)
-        const fold = Math.min(9, cw * 0.2);
-        const docCol = state.colorMode === "group" || state.colorMode === "cat" || state.colorMode === "filetype" ? mbFamilyColor(f, ds, pal) : accentCol;
-        const paper = pal.isDark ? "#1f2733" : "#f8fafd";
-        const serifFont = pal.fontSerif || '"PT Serif", Georgia, serif';
-        drawFoldedPagePath(ctx, x, y, cw, ch, fold, 0);
-        ctx.fillStyle = paper;
-        ctx.fill();
-        ctx.strokeStyle = isHov ? pal.text : isConn ? docCol : pal.ftMdBorder || pal.borderStrong;
-        ctx.lineWidth = isHov ? 2 : isConn ? 1.5 : 0.85;
-        ctx.stroke();
+      // Render static base card interior into reusable L1 CardAtlas slot so hover sweeps
+      // across 200+ cards stay pure GPU drawImage blits with zero per-frame text redraw.
+      function renderCardBase(c, wCard, hCard, cardMip) {
+        const effZoom = cardMip || 1;
+        const resolveEl = (elCls, pxSz) =>
+          cardLodPolicy
+            ? cardLodPolicy.resolve(elCls, pxSz, effZoom)
+            : { mode: pxSz * effZoom >= 2.2 ? "text" : "sketch", textAlpha: pxSz * effZoom >= 2.2 ? 1 : 0, sketchAlpha: pxSz * effZoom >= 2.2 ? 0 : 1 };
 
-        // Fold triangle
-        ctx.beginPath();
-        ctx.moveTo(x + cw - fold, y);
-        ctx.lineTo(x + cw - fold, y + fold);
-        ctx.lineTo(x + cw, y + fold);
-        ctx.closePath();
-        ctx.fillStyle = pal.ftMdBorder || pal.border;
-        ctx.fill();
+        if (kind === "doc") {
+          const fold = Math.min(9, wCard * 0.2);
+          const docCol = state.colorMode === "group" || state.colorMode === "cat" || state.colorMode === "filetype" ? mbFamilyColor(f, ds, pal) : accentCol;
+          const paper = pal.isDark ? "#1f2733" : "#f8fafd";
+          const serifFont = pal.fontSerif || '"PT Serif", Georgia, serif';
+          drawFoldedPagePath(c, 0, 0, wCard, hCard, fold, 0);
+          c.fillStyle = paper;
+          c.fill();
+          c.strokeStyle = pal.ftMdBorder || pal.borderStrong;
+          c.lineWidth = 0.85;
+          c.stroke();
 
-        // Top Metabrowser Markdown accent tab (blue for .md, green for .runbook.md)
-        ctx.fillStyle = isHov ? hoverFill(docCol, pal) : docCol;
-        ctx.fillRect(x + 1, y + 1, Math.min(14, cw * 0.32), 2.2);
+          c.beginPath();
+          c.moveTo(wCard - fold, 0);
+          c.lineTo(wCard - fold, fold);
+          c.lineTo(wCard, fold);
+          c.closePath();
+          c.fillStyle = pal.ftMdBorder || pal.border;
+          c.fill();
 
-        // Render REAL f.doc blocks inside mini page governed by customizable DOC_LOD + live viewZoom!
-        const lod = resolveDocLod(state?.lodMode);
-        const vz = state?.viewZoom || 1;
-        const effW = cw * vz;
-        const ix = x + 3.5;
-        const iw = cw - 7;
-        const by0 = y + 5.5;
-        const by1 = y + ch - 13;
-        const bhAvail = Math.max(6, by1 - by0);
-        const inkD = pal.isDark ? "#e7ebef" : "#121212";
-        const inkSub = pal.isDark ? "#b9c0cb" : "#384252";
-        const inkBody = pal.isDark ? "rgba(226,232,240,0.62)" : "rgba(28,36,48,0.62)";
-        const inkL = pal.isDark ? "rgba(231,235,239,0.18)" : "rgba(18,18,18,0.15)";
-        const h1Sz = cw >= 68 ? 6.0 : cw >= 46 ? 5.1 : 4.2;
-        const h2Sz = cw >= 68 ? 5.0 : cw >= 46 ? 4.3 : 3.6;
-        const h3Sz = cw >= 68 ? 4.4 : cw >= 46 ? 3.8 : 3.2;
-        const bodySz = cw >= 68 ? 3.2 : cw >= 46 ? 2.8 : 2.5;
+          c.fillStyle = docCol;
+          c.fillRect(1, 1, Math.min(14, wCard * 0.32), 2.2);
 
-        if (f.doc && f.doc.length > 0) {
-          const maxL = Math.max(f.loc || 1, f.doc[f.doc.length - 1][2] || 1, 10);
-          let cy = by0;
-          for (let bi = 0; bi < f.doc.length && cy < by1 - 2.5; bi++) {
-            const [bt, l0, l1, txt] = f.doc[bi];
-            const ty = by0 + ((l0 - 1) / maxL) * bhAvail;
-            const py = Math.max(cy, Math.min(by1 - 3, ty));
-            if (bt === 8) {
-              ctx.fillStyle = pal.isDark ? "rgba(148,163,184,0.14)" : "rgba(15,23,42,0.06)";
-              ctx.fillRect(ix, py, iw - fold, 3.6);
-              if (txt && bodySz * vz >= lod.minBodyPx && effW >= 54) {
-                ctx.fillStyle = pal.textMuted;
-                ctx.font = `600 ${bodySz}px ${pal.fontMono}`;
-                ctx.textAlign = "left";
-                ctx.textBaseline = "top";
-                ctx.fillText(clipMicro(txt, iw - fold - 1, bodySz, true), ix + 1, py + 0.3);
-              }
-              cy = py + 4.4;
-            } else if (bt === 0) {
-              ctx.fillStyle = docCol;
-              ctx.fillRect(ix, py, 1.8, h1Sz + 1.2);
-              const maxTw = Math.max(8, iw - (py < y + fold + 2 ? fold + 1 : 0) - 3.5);
-              if (txt && h1Sz * vz >= lod.minTitlePx && effW >= 22) {
-                ctx.fillStyle = inkD;
-                ctx.font = `700 ${h1Sz}px ${serifFont}`;
-                ctx.textAlign = "left";
-                ctx.textBaseline = "top";
-                ctx.fillText(clipMicro(txt, maxTw, h1Sz, false), ix + 3.2, py);
-                cy = py + h1Sz + 2.0;
-              } else {
-                ctx.fillStyle = inkD;
-                ctx.fillRect(ix + 3, py + 0.5, maxTw * 0.85, 2.2);
+          const ix = 3.5;
+          const iw = wCard - 7;
+          const by0 = 5.5;
+          const by1 = hCard - 13;
+          const bhAvail = Math.max(6, by1 - by0);
+          const inkD = pal.isDark ? "#e7ebef" : "#121212";
+          const inkSub = pal.isDark ? "#b9c0cb" : "#384252";
+          const inkBody = pal.isDark ? "rgba(226,232,240,0.64)" : "rgba(28,36,48,0.64)";
+          const inkL = pal.isDark ? "rgba(231,235,239,0.18)" : "rgba(18,18,18,0.15)";
+          const h1Sz = wCard >= 68 ? 6.0 : wCard >= 46 ? 5.1 : 4.2;
+          const h2Sz = wCard >= 68 ? 5.0 : wCard >= 46 ? 4.3 : 3.6;
+          const h3Sz = wCard >= 68 ? 4.4 : wCard >= 46 ? 3.8 : 3.2;
+          const bodySz = wCard >= 68 ? 3.2 : wCard >= 46 ? 2.8 : 2.5;
+
+          const rTitle = resolveEl("title", h1Sz);
+          const rH2 = resolveEl("heading", h2Sz);
+          const rH3 = resolveEl("heading", h3Sz);
+          const rFm = resolveEl("frontmatter", bodySz);
+          const rTbl = resolveEl("table", bodySz);
+          const rBody = resolveEl("prose", bodySz);
+          const batch = VZ ? VZ.createDrawBatch() : null;
+
+          if (f.doc && f.doc.length > 0) {
+            const maxL = Math.max(f.loc || 1, f.doc[f.doc.length - 1][2] || 1, 10);
+            let cy = by0;
+            for (let bi = 0; bi < f.doc.length && cy < by1 - 2.5; bi++) {
+              const [bt, l0, l1, txt] = f.doc[bi];
+              const ty = by0 + ((l0 - 1) / maxL) * bhAvail;
+              const py = Math.max(cy, Math.min(by1 - 3, ty));
+              if (bt === 8) {
+                c.fillStyle = pal.isDark ? "rgba(148,163,184,0.14)" : "rgba(15,23,42,0.06)";
+                c.fillRect(ix, py, iw - fold, 3.6);
+                if (txt && rFm.textAlpha > 0.02 && wCard * effZoom >= 48) {
+                  const cl = clipMicro(txt, iw - fold - 1, bodySz, true);
+                  if (batch) batch.push(`600 ${bodySz}px ${pal.fontMono}`, pal.textMuted, rFm.textAlpha, "top", "left", cl, ix + 1, py + 0.3);
+                }
                 cy = py + 4.4;
-              }
-            } else if (bt === 1) {
-              const maxTw = Math.max(8, iw - (py < y + fold + 2 ? fold + 1 : 0));
-              if (txt && h2Sz * vz >= lod.minHeadingPx && effW >= 24) {
-                ctx.fillStyle = inkD;
-                ctx.font = `700 ${h2Sz}px ${serifFont}`;
-                ctx.textAlign = "left";
-                ctx.textBaseline = "top";
-                ctx.fillText(clipMicro(txt, maxTw, h2Sz, false), ix, py);
+              } else if (bt === 0) {
+                c.fillStyle = docCol;
+                c.fillRect(ix, py, 1.8, h1Sz + 1.2);
+                const maxTw = Math.max(8, iw - (py < fold + 2 ? fold + 1 : 0) - 3.5);
+                if (rTitle.sketchAlpha > 0.02 || !txt) {
+                  c.fillStyle = inkD;
+                  c.globalAlpha = txt ? rTitle.sketchAlpha : 0.85;
+                  c.fillRect(ix + 3, py + 0.5, maxTw * 0.85, 2.2);
+                  c.globalAlpha = 1;
+                }
+                if (txt && rTitle.textAlpha > 0.02) {
+                  const cl = clipMicro(txt, maxTw, h1Sz, false);
+                  if (batch) batch.push(`700 ${h1Sz}px ${serifFont}`, inkD, rTitle.textAlpha, "top", "left", cl, ix + 3.2, py);
+                }
+                cy = py + h1Sz + 2.0;
+              } else if (bt === 1) {
+                const maxTw = Math.max(8, iw - (py < fold + 2 ? fold + 1 : 0));
+                if (rH2.sketchAlpha > 0.02 || !txt) {
+                  c.fillStyle = inkD;
+                  c.globalAlpha = txt ? rH2.sketchAlpha : 0.85;
+                  c.fillRect(ix, py, iw * 0.65, 1.6);
+                  c.globalAlpha = 1;
+                }
+                if (txt && rH2.textAlpha > 0.02) {
+                  const cl = clipMicro(txt, maxTw, h2Sz, false);
+                  if (batch) batch.push(`700 ${h2Sz}px ${serifFont}`, inkD, rH2.textAlpha, "top", "left", cl, ix, py);
+                }
                 cy = py + h2Sz + 1.6;
-              } else {
-                ctx.fillStyle = inkD;
-                ctx.fillRect(ix, py, iw * 0.65, 1.6);
-                cy = py + 3.2;
-              }
-            } else if (bt === 2) {
-              const maxTw = Math.max(8, iw - (py < y + fold + 2 ? fold + 1 : 0));
-              if (txt && h3Sz * vz >= lod.minHeadingPx && effW >= 28) {
-                ctx.fillStyle = inkSub;
-                ctx.font = `600 ${h3Sz}px ${pal.fontSans}`;
-                ctx.textAlign = "left";
-                ctx.textBaseline = "top";
-                ctx.fillText(clipMicro(txt, maxTw, h3Sz, false), ix + 1.5, py);
+              } else if (bt === 2) {
+                const maxTw = Math.max(8, iw - (py < fold + 2 ? fold + 1 : 0));
+                if (rH3.sketchAlpha > 0.02 || !txt) {
+                  c.fillStyle = inkSub;
+                  c.globalAlpha = txt ? rH3.sketchAlpha : 0.85;
+                  c.fillRect(ix, py, iw * 0.48, 1.4);
+                  c.globalAlpha = 1;
+                }
+                if (txt && rH3.textAlpha > 0.02) {
+                  const cl = clipMicro(txt, maxTw, h3Sz, false);
+                  if (batch) batch.push(`600 ${h3Sz}px ${pal.fontSans}`, inkSub, rH3.textAlpha, "top", "left", cl, ix + 1.5, py);
+                }
                 cy = py + h3Sz + 1.4;
+              } else if (bt === 7) {
+                const chB = Math.min(by1 - py, Math.max(5.5, ((l1 - l0 + 1) / maxL) * bhAvail));
+                c.fillStyle = pal.isDark ? "rgba(104,181,248,0.12)" : "rgba(20,116,184,0.08)";
+                c.fillRect(ix, py, iw, chB);
+                c.strokeStyle = hexA(docCol, 0.45);
+                c.lineWidth = 0.5;
+                c.strokeRect(ix, py, iw, chB);
+                cy = py + chB + 1.8;
+              } else if (bt === 4) {
+                const chB = Math.min(by1 - py, Math.max(4.5, ((l1 - l0 + 1) / maxL) * bhAvail));
+                c.fillStyle = pal.isDark ? "#262b36" : "#eef2f6";
+                c.fillRect(ix, py, iw, chB);
+                c.strokeStyle = pal.isDark ? "#373d48" : "#d6dde6";
+                c.lineWidth = 0.5;
+                c.strokeRect(ix, py, iw, chB);
+                c.fillStyle = hexA(docCol, 0.45);
+                c.fillRect(ix + 1.8, py + 1.5, iw * 0.38, 1);
+                cy = py + chB + 1.8;
+              } else if (bt === 5) {
+                const chB = Math.min(by1 - py, Math.max(6.0, ((l1 - l0 + 1) / maxL) * bhAvail));
+                c.fillStyle = pal.isDark ? "rgba(148,163,184,0.09)" : "rgba(15,23,42,0.04)";
+                c.fillRect(ix, py, iw, chB);
+                c.strokeStyle = pal.isDark ? "rgba(148,163,184,0.48)" : "rgba(15,23,42,0.34)";
+                c.lineWidth = 0.5;
+                c.strokeRect(ix, py, iw, chB);
+                c.beginPath();
+                c.moveTo(ix + iw * 0.5, py);
+                c.lineTo(ix + iw * 0.5, py + chB);
+                c.moveTo(ix, py + chB * 0.45);
+                c.lineTo(ix + iw, py + chB * 0.45);
+                c.stroke();
+                if (txt && txt !== "table" && rTbl.textAlpha > 0.02 && wCard * effZoom >= 44) {
+                  const cl = clipMicro(txt, iw - 2, bodySz, false);
+                  if (batch) batch.push(`600 ${bodySz}px ${pal.fontSans}`, inkD, rTbl.textAlpha, "top", "left", cl, ix + 1, py + 0.4);
+                }
+                cy = py + chB + 1.8;
               } else {
-                ctx.fillStyle = inkSub;
-                ctx.fillRect(ix, py, iw * 0.48, 1.4);
-                cy = py + 2.8;
-              }
-            } else if (bt === 7) {
-              const chB = Math.min(by1 - py, Math.max(5.5, ((l1 - l0 + 1) / maxL) * bhAvail));
-              ctx.fillStyle = pal.isDark ? "rgba(104,181,248,0.12)" : "rgba(20,116,184,0.08)";
-              ctx.fillRect(ix, py, iw, chB);
-              ctx.strokeStyle = hexA(docCol, 0.45);
-              ctx.lineWidth = 0.5;
-              ctx.strokeRect(ix, py, iw, chB);
-              cy = py + chB + 1.8;
-            } else if (bt === 4) {
-              const chB = Math.min(by1 - py, Math.max(4.5, ((l1 - l0 + 1) / maxL) * bhAvail));
-              ctx.fillStyle = pal.isDark ? "#262b36" : "#eef2f6";
-              ctx.fillRect(ix, py, iw, chB);
-              ctx.strokeStyle = pal.isDark ? "#373d48" : "#d6dde6";
-              ctx.lineWidth = 0.5;
-              ctx.strokeRect(ix, py, iw, chB);
-              ctx.fillStyle = hexA(docCol, 0.45);
-              ctx.fillRect(ix + 1.8, py + 1.5, iw * 0.38, 1);
-              cy = py + chB + 1.8;
-            } else if (bt === 5) {
-              const chB = Math.min(by1 - py, Math.max(6.0, ((l1 - l0 + 1) / maxL) * bhAvail));
-              ctx.fillStyle = pal.isDark ? "rgba(148,163,184,0.09)" : "rgba(15,23,42,0.04)";
-              ctx.fillRect(ix, py, iw, chB);
-              ctx.strokeStyle = pal.isDark ? "rgba(148,163,184,0.48)" : "rgba(15,23,42,0.34)";
-              ctx.lineWidth = 0.5;
-              ctx.strokeRect(ix, py, iw, chB);
-              ctx.beginPath();
-              ctx.moveTo(ix + iw * 0.5, py);
-              ctx.lineTo(ix + iw * 0.5, py + chB);
-              ctx.moveTo(ix, py + chB * 0.45);
-              ctx.lineTo(ix + iw, py + chB * 0.45);
-              ctx.stroke();
-              if (txt && txt !== "table" && bodySz * vz >= lod.minTableTextPx && effW >= 52) {
-                ctx.fillStyle = inkD;
-                ctx.font = `600 ${bodySz}px ${pal.fontSans}`;
-                ctx.textAlign = "left";
-                ctx.textBaseline = "top";
-                ctx.fillText(clipMicro(txt, iw - 2, bodySz, false), ix + 1, py + 0.4);
-              }
-              cy = py + chB + 1.8;
-            } else {
-              // Real micro-prose / list snippet governed by DOC_LOD.minBodyPx!
-              const snippet = txt || (bi <= 2 && f.lead ? f.lead : "");
-              if (snippet && bodySz * vz >= lod.minBodyPx && effW >= 44) {
-                ctx.fillStyle = inkBody;
-                ctx.font = `400 ${bodySz}px ${serifFont}`;
-                ctx.textAlign = "left";
-                ctx.textBaseline = "top";
-                ctx.fillText(clipMicro(snippet, iw, bodySz, false), ix, py);
-                cy = py + bodySz + 1.2;
-              } else {
-                ctx.fillStyle = inkL;
-                ctx.fillRect(ix, py, iw * (0.72 + hash01(f.i + bi * 11) * 0.26), 1.15);
-                if (py + 2.3 < by1) ctx.fillRect(ix, py + 2.2, iw * 0.58, 1.15);
-                cy = py + 3.8;
+                const snippet = txt || (bi <= 2 && f.lead ? f.lead : "");
+                if (rBody.sketchAlpha > 0.02 || !snippet) {
+                  c.fillStyle = inkL;
+                  c.globalAlpha = snippet ? rBody.sketchAlpha : 0.85;
+                  c.fillRect(ix, py, iw * (0.72 + hash01(f.i + bi * 11) * 0.26), 1.15);
+                  if (py + 2.3 < by1) c.fillRect(ix, py + 2.2, iw * 0.58, 1.15);
+                  c.globalAlpha = 1;
+                }
+                if (snippet && rBody.textAlpha > 0.02 && wCard * effZoom >= 38) {
+                  const cl = clipMicro(snippet, iw, bodySz, false);
+                  if (batch) batch.push(`400 ${bodySz}px ${serifFont}`, inkBody, rBody.textAlpha, "top", "left", cl, ix, py);
+                  cy = py + bodySz + 1.2;
+                } else {
+                  cy = py + 3.8;
+                }
               }
             }
-          }
-        } else {
-          // Even for unsampled docs, draw crisp PT Serif title at top instead of a gray header rectangle!
-          const titleGuess = shortName(f.n).replace(/[-_]+/g, " ");
-          if (effW >= 24) {
-            ctx.fillStyle = docCol;
-            ctx.fillRect(ix, by0, 1.8, h1Sz + 1);
-            ctx.fillStyle = inkD;
-            ctx.font = `700 ${h1Sz}px ${serifFont}`;
-            ctx.textAlign = "left";
-            ctx.textBaseline = "top";
-            ctx.fillText(clipMicro(titleGuess, Math.max(8, iw - fold - 3), h1Sz, false), ix + 3.2, by0);
           } else {
-            ctx.fillStyle = inkD;
-            ctx.fillRect(ix, by0, Math.max(8, iw - fold), 2.4);
-          }
-          ctx.fillStyle = inkL;
-          for (let ly = by0 + h1Sz + 3.5; ly < by1 - 1; ly += 3.0) {
-            ctx.fillRect(ix, ly, iw * (0.55 + hash01(f.i * 19 + Math.round(ly)) * 0.42), 1.15);
-          }
-        }
-      } else if (kind === "data") {
-        // Tabular Data Sheet / Schema Block colored by exact Metabrowser format family (JSON teal, TOML sienna, YAML red-orange, JSONL emerald)!
-        const headCol = state.colorMode === "group" || state.colorMode === "cat" || state.colorMode === "filetype" ? mbFamilyColor(f, ds, pal) : accentCol;
-        rrect(ctx, x, y, cw, ch, 0);
-        ctx.fillStyle = pal.isDark ? "#1b2029" : "#ffffff";
-        ctx.fill();
-        ctx.fillStyle = hexA(headCol, pal.isDark ? 0.12 : 0.06);
-        ctx.fillRect(x, y, cw, ch);
-        ctx.strokeStyle = isHov ? pal.text : isConn ? headCol : hexA(headCol, pal.isDark ? 0.65 : 0.50);
-        ctx.lineWidth = isHov ? 2 : isConn ? 1.5 : 0.9;
-        ctx.stroke();
-
-        // Format header band + row count (Immediate Visibility!)
-        ctx.fillStyle = isHov ? hoverFill(headCol, pal) : headCol;
-        ctx.fillRect(x + 0.5, y + 0.5, cw - 1, 9.5);
-        ctx.fillStyle = "#ffffff";
-        ctx.font = `800 6px ${pal.fontMono}`;
-        ctx.textAlign = "left";
-        ctx.textBaseline = "middle";
-        const datHdr = (f.ft || "DAT").toUpperCase() + (f.dat?.r ? ` · ${fmtK(f.dat.r)}` : "");
-        ctx.fillText(fitText(ctx, datHdr, cw - 6), x + 3, y + 5.5);
-
-        // Key-tree ticks & tabular ledger stripes from REAL f.dat!
-        const ix = x + 3.5;
-        const iw = cw - 7;
-        const by0 = y + 12.5;
-        const by1 = y + ch - 13;
-        const keys = dedupeKeys(f.dat?.k || []);
-        const maxK = Math.min(keys.length, Math.max(2, Math.floor((by1 - by0) / 5.5)));
-
-        if (maxK > 0) {
-          ctx.fillStyle = hexA(headCol, 0.55);
-          ctx.fillRect(ix, by0, 1.2, maxK * 5.2);
-          for (let ki = 0; ki < maxK; ki++) {
-            const ky = by0 + ki * 5.2;
-            ctx.fillStyle = headCol;
-            ctx.fillRect(ix + 1.5, ky + 1.2, 2.2, 2.2);
-            if (cw * (state?.viewZoom || 1) >= 28) {
-              const kSz = cw >= 56 ? 5.4 : cw >= 40 ? 4.6 : 3.8;
-              ctx.fillStyle = pal.textMeta;
-              ctx.font = `500 ${kSz}px ${pal.fontMono}`;
-              ctx.textAlign = "left";
-              ctx.textBaseline = "middle";
-              ctx.fillText(clipMicro(keys[ki].key, iw - 6, kSz, true), ix + 5, ky + 2.4);
+            const titleGuess = shortName(f.n).replace(/[-_]+/g, " ");
+            if (rTitle.textAlpha > 0.02) {
+              c.fillStyle = docCol;
+              c.fillRect(ix, by0, 1.8, h1Sz + 1);
+              if (batch) batch.push(`700 ${h1Sz}px ${serifFont}`, inkD, rTitle.textAlpha, "top", "left", clipMicro(titleGuess, Math.max(8, iw - fold - 3), h1Sz, false), ix + 3.2, by0);
             } else {
-              ctx.fillStyle = hexA(headCol, pal.isDark ? 0.5 : 0.35);
-              ctx.fillRect(ix + 5, ky + 1.4, (iw - 6) * (0.45 + hash01(f.i + ki * 7) * 0.5), 1.8);
+              c.fillStyle = inkD;
+              c.fillRect(ix, by0, Math.max(8, iw - fold), 2.4);
+            }
+            c.fillStyle = inkL;
+            for (let ly = by0 + h1Sz + 3.5; ly < by1 - 1; ly += 3.0) {
+              c.fillRect(ix, ly, iw * (0.55 + hash01(f.i * 19 + Math.round(ly)) * 0.42), 1.15);
             }
           }
-          // Remaining grid rows
-          let gy = by0 + maxK * 5.2 + 2;
-          let ri = 0;
-          while (gy < by1 - 2) {
-            ctx.fillStyle = hexA(headCol, ri % 2 === 0 ? 0.16 : 0.08);
-            ctx.fillRect(ix, gy, iw, 2.4);
-            gy += 3.6;
-            ri++;
-          }
-        } else {
-          let gy = by0;
-          let ri = 0;
-          while (gy < by1 - 2) {
-            ctx.fillStyle = hexA(headCol, ri % 2 === 0 ? 0.22 : 0.10);
-            ctx.fillRect(ix, gy, iw, 2.6);
-            ctx.fillStyle = hexA(headCol, 0.48);
-            ctx.fillRect(ix + 1, gy + 0.5, iw * (0.3 + hash01(f.i * 17 + ri) * 0.55), 1.5);
-            gy += 4.2;
-            ri++;
-          }
-        }
-      } else {
-        // Code / Test / Lean Mini Code-Outline Card (crisp square corners, proportional prominence!)
-        const codeFamCol = state.colorMode === "group" || state.colorMode === "filetype" ? mbFamilyColor(f, ds, pal) : accentCol;
-        rrect(ctx, x, y, cw, ch, 0);
-        ctx.fillStyle = pal.isDark ? "#151d2b" : "#ffffff";
-        ctx.fill();
-        ctx.strokeStyle = isHov
-          ? pal.text
-          : f.st === "sorry"
-            ? "#dc2626"
-            : isConn
-              ? codeFamCol
-              : pal.border;
-        ctx.lineWidth = isHov ? 2 : f.st === "sorry" || isConn ? 1.5 : 0.85;
-        ctx.stroke();
+          if (batch) batch.flush(c);
+        } else if (kind === "data") {
+          const headCol = state.colorMode === "group" || state.colorMode === "cat" || state.colorMode === "filetype" ? mbFamilyColor(f, ds, pal) : accentCol;
+          rrect(c, 0, 0, wCard, hCard, 0);
+          c.fillStyle = pal.isDark ? "#1b2029" : "#ffffff";
+          c.fill();
+          c.fillStyle = hexA(headCol, pal.isDark ? 0.12 : 0.06);
+          c.fillRect(0, 0, wCard, hCard);
+          c.strokeStyle = hexA(headCol, pal.isDark ? 0.65 : 0.50);
+          c.lineWidth = 0.9;
+          c.stroke();
 
-        // Left coupling heat gutter!
-        const deg = (f.in || 0) + (f.out || 0);
-        ctx.fillStyle = heatColor(deg, pal);
-        ctx.fillRect(x + 0.8, y + 1, 3.2, ch - 2);
+          c.fillStyle = headCol;
+          c.fillRect(0.5, 0.5, wCard - 1, 9.5);
+          c.fillStyle = "#ffffff";
+          c.font = `800 6px ${pal.fontMono}`;
+          c.textAlign = "left";
+          c.textBaseline = "middle";
+          const datHdr = (f.ft || "DAT").toUpperCase() + (f.dat?.r ? ` · ${fmtK(f.dat.r)}` : "");
+          c.fillText(clipMicro(datHdr, wCard - 6, 6, true), 3, 5.5);
 
-        // Top Metabrowser file-type family accent micro-bar (Rust copper, Python blue, TS gold, Lean blue!)
-        ctx.fillStyle = isHov ? hoverFill(codeFamCol, pal) : codeFamCol;
-        ctx.fillRect(x + 4, y + 0.8, cw - 5, 2.4);
+          const ix = 3.5;
+          const iw = wCard - 7;
+          const by0 = 12.5;
+          const by1 = hCard - 13;
+          const keys = dedupeKeys(f.dat?.k || []);
+          const maxK = Math.min(keys.length, Math.max(2, Math.floor((by1 - by0) / 5.5)));
+          const kSz = wCard >= 56 ? 5.4 : wCard >= 40 ? 4.6 : 3.8;
+          const rKey = resolveEl("codeLandmark", kSz);
 
-        // Test diagonal corner badge
-        if (f.cat === "test") {
-          ctx.fillStyle = hexA((pal.isDark ? ds.catColorsDark?.test : ds.catColors?.test) || "#695eba", pal.isDark ? 0.35 : 0.22);
-          ctx.beginPath();
-          ctx.moveTo(x + cw - 9, y + 1);
-          ctx.lineTo(x + cw - 1, y + 1);
-          ctx.lineTo(x + cw - 1, y + 9);
-          ctx.closePath();
-          ctx.fill();
-        }
-
-        // Real vertical symbol-outline bars + Primary Landmark Declaration Names (Prominence + Visibility!)
-        const ix = x + 6.5;
-        const iw = cw - 9.5;
-        const by0 = y + 5.5;
-        const by1 = y + ch - 13;
-        const bhAvail = Math.max(8, by1 - by0);
-        const kCols = (pal.isDark && ds.kindColorsDark) ? ds.kindColorsDark : ds.kindColors;
-
-        if (f.syms && f.syms.length > 0) {
-          const maxL = Math.max(f.loc || 1, f.syms[f.syms.length - 1][2] || 1, 1);
-          // 1. Softened background rhythm bars (primary decls stronger, helper lines quieter)
-          const step = Math.max(1, Math.floor(f.syms.length / 26));
-          for (let si = 0; si < f.syms.length; si += step) {
-            const [code, l0, l1] = f.syms[si];
-            const isPrimary = code === 0 || (ds.isDag && (code === 3 || code === 4));
-            const sy = by0 + ((l0 - 1) / maxL) * bhAvail;
-            const sh = Math.max(1.2, Math.min(3.5, ((Math.max(1, l1 - l0 + 1)) / maxL) * bhAvail));
-            const ind = isPrimary ? 0 : 3;
-            ctx.fillStyle = kCols?.[code] || codeFamCol;
-            ctx.globalAlpha = isPrimary ? 0.72 : 0.26;
-            ctx.fillRect(ix + ind, sy, Math.max(4, (iw - ind) * (isPrimary ? 0.92 : 0.62)), Math.min(sh, by1 - sy));
-          }
-          ctx.globalAlpha = 1;
-
-          // 2. Render top 2–4 landmark declaration names directly in crisp Retina ink!
-          if (cw * (state?.viewZoom || 1) >= 28 && bhAvail >= 16) {
-            const landmarks = f.syms
-              .filter((s) => s[3])
-              .sort((a, b) => {
-                const pa = a[0] === 0 || (ds.isDag && (a[0] === 3 || a[0] === 4)) ? 0 : 1;
-                const pb = b[0] === 0 || (ds.isDag && (b[0] === 3 || b[0] === 4)) ? 0 : 1;
-                return pa - pb || (b[2] - b[1]) - (a[2] - a[1]);
-              })
-              .slice(0, bhAvail >= 48 ? 4 : bhAvail >= 32 ? 3 : 2);
-            const rowH = Math.min(10.5, bhAvail / Math.max(1, landmarks.length));
-            const lSz = cw >= 62 ? 5.4 : cw >= 44 ? 4.6 : 3.8;
-            landmarks.forEach(([code, _l0, _l1, nm], li) => {
-              const ly = by0 + li * rowH + 1;
-              if (ly + 5 > by1) return;
-              ctx.fillStyle = pal.isDark ? "rgba(21,29,43,0.78)" : "rgba(255,255,255,0.84)";
-              ctx.fillRect(ix - 0.5, ly - 0.5, iw + 1, Math.min(rowH - 1, lSz + 2.2));
-              ctx.fillStyle = kCols?.[code] || codeFamCol;
-              ctx.fillRect(ix, ly + 0.8, 1.8, Math.max(3.5, lSz));
-              ctx.fillStyle = pal.text;
-              ctx.font = `600 ${lSz}px ${pal.fontMono}`;
-              ctx.textAlign = "left";
-              ctx.textBaseline = "top";
-              ctx.fillText(clipMicro(nm, iw - 3.5, lSz, true), ix + 3.2, ly + 0.4);
-            });
-          }
-        } else if (f.bar && f.bar.some((b) => b >= 0)) {
-          const stepH = bhAvail / 10;
-          for (let bi = 0; bi < 10; bi++) {
-            const c = f.bar[bi * 2] >= 0 ? f.bar[bi * 2] : f.bar[bi * 2 + 1];
-            if (c >= 0) {
-              ctx.fillStyle = kCols?.[c] || codeFamCol;
-              ctx.globalAlpha = c === 0 ? 0.85 : 0.42;
-              ctx.fillRect(ix, by0 + bi * stepH, iw * (c === 0 ? 0.9 : 0.65), Math.max(1.5, stepH - 1.2));
+          if (maxK > 0) {
+            c.fillStyle = hexA(headCol, 0.55);
+            c.fillRect(ix, by0, 1.2, maxK * 5.2);
+            const batch = VZ ? VZ.createDrawBatch() : null;
+            for (let ki = 0; ki < maxK; ki++) {
+              const ky = by0 + ki * 5.2;
+              c.fillStyle = headCol;
+              c.fillRect(ix + 1.5, ky + 1.2, 2.2, 2.2);
+              if (rKey.sketchAlpha > 0.02) {
+                c.fillStyle = hexA(headCol, pal.isDark ? 0.5 : 0.35);
+                c.globalAlpha = rKey.sketchAlpha;
+                c.fillRect(ix + 5, ky + 1.4, (iw - 6) * (0.45 + hash01(f.i + ki * 7) * 0.5), 1.8);
+                c.globalAlpha = 1;
+              }
+              if (rKey.textAlpha > 0.02 && batch) {
+                batch.push(`500 ${kSz}px ${pal.fontMono}`, pal.textMeta, rKey.textAlpha, "middle", "left", clipMicro(keys[ki].key, iw - 6, kSz, true), ix + 5, ky + 2.4);
+              }
+            }
+            if (batch) batch.flush(c);
+            let gy = by0 + maxK * 5.2 + 2;
+            let ri = 0;
+            while (gy < by1 - 2) {
+              c.fillStyle = hexA(headCol, ri % 2 === 0 ? 0.16 : 0.08);
+              c.fillRect(ix, gy, iw, 2.4);
+              gy += 3.6;
+              ri++;
+            }
+          } else {
+            let gy = by0;
+            let ri = 0;
+            while (gy < by1 - 2) {
+              c.fillStyle = hexA(headCol, ri % 2 === 0 ? 0.22 : 0.10);
+              c.fillRect(ix, gy, iw, 2.6);
+              c.fillStyle = hexA(headCol, 0.48);
+              c.fillRect(ix + 1, gy + 0.5, iw * (0.3 + hash01(f.i * 17 + ri) * 0.55), 1.5);
+              gy += 4.2;
+              ri++;
             }
           }
-          ctx.globalAlpha = 1;
         } else {
-          // Fallback subtle code lines
-          ctx.fillStyle = pal.isDark ? "rgba(148,163,184,0.18)" : "rgba(15,23,42,0.13)";
-          for (let ly = by0; ly < by1 - 1; ly += 3.2) {
-            const ind = ((Math.round(ly) + f.i) % 3) * 2.5;
-            ctx.fillRect(ix + ind, ly, (iw - ind) * (0.45 + hash01(f.i + Math.round(ly)) * 0.5), 1.3);
+          const codeFamCol = state.colorMode === "group" || state.colorMode === "filetype" ? mbFamilyColor(f, ds, pal) : accentCol;
+          rrect(c, 0, 0, wCard, hCard, 0);
+          c.fillStyle = pal.isDark ? "#151d2b" : "#ffffff";
+          c.fill();
+          c.strokeStyle = f.st === "sorry" ? "#dc2626" : pal.border;
+          c.lineWidth = f.st === "sorry" ? 1.5 : 0.85;
+          c.stroke();
+
+          const deg = (f.in || 0) + (f.out || 0);
+          c.fillStyle = heatColor(deg, pal);
+          c.fillRect(0.8, 1, 3.2, hCard - 2);
+
+          c.fillStyle = codeFamCol;
+          c.fillRect(4, 0.8, wCard - 5, 2.4);
+
+          if (f.cat === "test") {
+            c.fillStyle = hexA((pal.isDark ? ds.catColorsDark?.test : ds.catColors?.test) || "#695eba", pal.isDark ? 0.35 : 0.22);
+            c.beginPath();
+            c.moveTo(wCard - 9, 1);
+            c.lineTo(wCard - 1, 1);
+            c.lineTo(wCard - 1, 9);
+            c.closePath();
+            c.fill();
+          }
+
+          const ix = 6.5;
+          const iw = wCard - 9.5;
+          const by0 = 5.5;
+          const by1 = hCard - 13;
+          const bhAvail = Math.max(8, by1 - by0);
+          const kCols = (pal.isDark && ds.kindColorsDark) ? ds.kindColorsDark : ds.kindColors;
+
+          if (f.syms && f.syms.length > 0) {
+            const maxL = Math.max(f.loc || 1, f.syms[f.syms.length - 1][2] || 1, 1);
+            const step = Math.max(1, Math.floor(f.syms.length / 26));
+            for (let si = 0; si < f.syms.length; si += step) {
+              const [code, l0, l1] = f.syms[si];
+              const isPrimary = code === 0 || (ds.isDag && (code === 3 || code === 4));
+              const sy = by0 + ((l0 - 1) / maxL) * bhAvail;
+              const sh = Math.max(1.2, Math.min(3.5, ((Math.max(1, l1 - l0 + 1)) / maxL) * bhAvail));
+              const ind = isPrimary ? 0 : 3;
+              c.fillStyle = kCols?.[code] || codeFamCol;
+              c.globalAlpha = isPrimary ? 0.72 : 0.26;
+              c.fillRect(ix + ind, sy, Math.max(4, (iw - ind) * (isPrimary ? 0.92 : 0.62)), Math.min(sh, by1 - sy));
+            }
+            c.globalAlpha = 1;
+
+            const lSz = wCard >= 62 ? 5.4 : wCard >= 44 ? 4.6 : 3.8;
+            const rLand = resolveEl("codeLandmark", lSz);
+            if (rLand.textAlpha > 0.02 && bhAvail >= 16) {
+              const landmarks = f.syms
+                .filter((s) => s[3])
+                .sort((a, b) => {
+                  const pa = a[0] === 0 || (ds.isDag && (a[0] === 3 || a[0] === 4)) ? 0 : 1;
+                  const pb = b[0] === 0 || (ds.isDag && (b[0] === 3 || b[0] === 4)) ? 0 : 1;
+                  return pa - pb || (b[2] - b[1]) - (a[2] - a[1]);
+                })
+                .slice(0, bhAvail >= 48 ? 4 : bhAvail >= 32 ? 3 : 2);
+              const rowH = Math.min(10.5, bhAvail / Math.max(1, landmarks.length));
+              const batch = VZ ? VZ.createDrawBatch() : null;
+              landmarks.forEach(([code, _l0, _l1, nm], li) => {
+                const ly = by0 + li * rowH + 1;
+                if (ly + 5 > by1) return;
+                c.fillStyle = pal.isDark ? "rgba(21,29,43,0.78)" : "rgba(255,255,255,0.84)";
+                c.fillRect(ix - 0.5, ly - 0.5, iw + 1, Math.min(rowH - 1, lSz + 2.2));
+                c.fillStyle = kCols?.[code] || codeFamCol;
+                c.fillRect(ix, ly + 0.8, 1.8, Math.max(3.5, lSz));
+                if (batch) batch.push(`600 ${lSz}px ${pal.fontMono}`, pal.text, rLand.textAlpha, "top", "left", clipMicro(nm, iw - 3.5, lSz, true), ix + 3.2, ly + 0.4);
+              });
+              if (batch) batch.flush(c);
+            }
+          } else if (f.bar && f.bar.some((b) => b >= 0)) {
+            const stepH = bhAvail / 10;
+            for (let bi = 0; bi < 10; bi++) {
+              const code = f.bar[bi * 2] >= 0 ? f.bar[bi * 2] : f.bar[bi * 2 + 1];
+              if (code >= 0) {
+                c.fillStyle = kCols?.[code] || codeFamCol;
+                c.globalAlpha = code === 0 ? 0.85 : 0.42;
+                c.fillRect(ix, by0 + bi * stepH, iw * (code === 0 ? 0.9 : 0.65), Math.max(1.5, stepH - 1.2));
+              }
+            }
+            c.globalAlpha = 1;
+          } else {
+            c.fillStyle = pal.isDark ? "rgba(148,163,184,0.18)" : "rgba(15,23,42,0.13)";
+            for (let ly = by0; ly < by1 - 1; ly += 3.2) {
+              const ind = ((Math.round(ly) + f.i) % 3) * 2.5;
+              c.fillRect(ix + ind, ly, (iw - ind) * (0.45 + hash01(f.i + Math.round(ly)) * 0.5), 1.3);
+            }
+          }
+
+          if (f.st === "sorry" || f.cyc) {
+            const fx = wCard - 11;
+            const fy = 4;
+            rrect(c, fx, fy, 9, 9, 2);
+            c.fillStyle = "#dc2626";
+            c.fill();
+            c.fillStyle = "#ffffff";
+            c.font = `800 7px ${pal.fontMono}`;
+            c.textAlign = "center";
+            c.textBaseline = "middle";
+            c.fillText(f.st === "sorry" ? "!" : "↻", fx + 4.5, fy + 4.8);
           }
         }
 
-        // Crimson sorry / cycle flag!
-        if (f.st === "sorry" || f.cyc) {
-          const fx = x + cw - 11;
-          const fy = y + 4;
-          rrect(ctx, fx, fy, 9, 9, 2);
-          ctx.fillStyle = "#dc2626";
-          ctx.fill();
-          ctx.fillStyle = "#ffffff";
-          ctx.font = `800 7px ${pal.fontMono}`;
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText(f.st === "sorry" ? "!" : "↻", fx + 4.5, fy + 4.8);
-        }
+        // Crisp filename footer strip inside cached base card
+        c.fillStyle = pal.isDark ? "rgba(15,23,42,0.82)" : "rgba(248,250,252,0.95)";
+        c.fillRect(1, hCard - 12, wCard - 2, 11);
+        c.fillStyle = pal.borderSubtle;
+        c.fillRect(1, hCard - 12, wCard - 2, 0.6);
+        c.fillStyle = pal.text;
+        c.font = `600 7.5px ${pal.fontSans}`;
+        c.textAlign = "left";
+        c.textBaseline = "middle";
+        c.fillText(clipMicro(shortName(f.n), wCard - 6, 7.5, false), 3, hCard - 6.2);
       }
 
-      // Crisp filename footer strip on every card (preserve natural identity — bold text ink on hover!)
-      ctx.fillStyle = pal.isDark ? "rgba(15,23,42,0.82)" : "rgba(248,250,252,0.95)";
-      ctx.fillRect(x + 1, y + ch - 12, cw - 2, 11);
-      ctx.fillStyle = pal.borderSubtle;
-      ctx.fillRect(x + 1, y + ch - 12, cw - 2, 0.6);
-      ctx.fillStyle = pal.text;
-      ctx.font = `${isHov ? "800" : "600"} 7.5px ${pal.fontSans}`;
-      ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-      ctx.fillText(fitText(ctx, shortName(f.n), cw - 6), x + 3, y + ch - 6.2);
+      if (cardAtlas) {
+        const docKey = `${ds.name || "ds"}:${f.i}`;
+        const cacheKey = `${docKey}|${Math.round(cw)}x${Math.round(ch)}|m${mipStep}|${pal.isDark ? "d" : "l"}|${state.colorMode}|${cardLodPolicy ? cardLodPolicy.hash() : "def"}`;
+        cardAtlas.drawCard(ctx, x, y, cw, ch, docKey, mipStep, cacheKey, plateDpr, renderCardBase, state.requestRepaint);
+      } else {
+        ctx.save();
+        ctx.translate(x, y);
+        renderCardBase(ctx, cw, ch, mipStep);
+        ctx.restore();
+      }
 
-      // Fresh birth warm highlight ring during timeline scrub
+      // Dynamic hover / connected / fresh-birth frame overlay (drawn above blitted slot!)
+      if (isHov || isConn) {
+        const hlCol = kind === "doc" || kind === "data" || kind === "code" ? mbFamilyColor(f, ds, pal) : accentCol;
+        if (kind === "doc") {
+          drawFoldedPagePath(ctx, x, y, cw, ch, Math.min(9, cw * 0.2), 0);
+        } else {
+          rrect(ctx, x, y, cw, ch, 0);
+        }
+        ctx.strokeStyle = isHov ? pal.text : hlCol;
+        ctx.lineWidth = isHov ? 2 : 1.5;
+        ctx.stroke();
+      }
+
       if (fresh) {
         rrect(ctx, x - 1.5, y - 1.5, cw + 3, ch + 3, 0);
         ctx.strokeStyle = "#f59e0b";

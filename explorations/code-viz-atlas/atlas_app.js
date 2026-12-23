@@ -269,6 +269,8 @@
     let isDark = false;
     let colorMode = "group";
     let lodMode = "retina";
+    const VZ = global.VizDoc || null;
+    let activeLodPolicy = VZ ? VZ.createLodPolicy(lodMode, window.devicePixelRatio || 1) : null;
     let timeT = 1.0;
     let playing = false;
     let playRaf = null;
@@ -810,6 +812,7 @@
         height: h,
         rawText: typeof rawText === "string" ? rawText : getCachedFullFileText(f),
         lod: lodMode,
+        lodPolicy: activeLodPolicy,
         isMinimap: true,
       });
       syncMinimapViewport();
@@ -1291,12 +1294,14 @@
       if (f && global.AtlasViews.drawLongThumbnail) {
         hoverThumbCol.classList.remove("is-empty");
         const rawTxt = getCachedFullFileText(f);
-        const tKey = `${activeDsKey}:${f.i}:${isDark}:${lodMode}:${rawTxt ? 1 : 0}`;
+        const lodSig = activeLodPolicy ? activeLodPolicy.hash() : lodMode;
+        const tKey = `${activeDsKey}:${f.i}:${isDark}:${lodSig}:${rawTxt ? 1 : 0}`;
         if (tKey !== lastThumbKey) {
           lastThumbKey = tKey;
           global.AtlasViews.drawLongThumbnail(hoverThumbCanvas, f, ds, getPalette(isDark), {
             rawText: rawTxt,
             lod: lodMode,
+            lodPolicy: activeLodPolicy,
           });
           hoverThumbCap.textContent =
             f.cat === "doc"
@@ -1354,6 +1359,7 @@
     function syncSharedState(st) {
       st.colorMode = colorMode;
       st.lodMode = lodMode;
+      st.lodPolicy = activeLodPolicy;
       st.activeCats = activeCats;
       st.timeT = timeT;
     }
@@ -1367,7 +1373,16 @@
       const nextCtx = nextBuf.getContext("2d");
       let lastCtrl = null;
       let animRaf = null;
+      let repaintQueued = false;
       let hasPainted = false;
+      st.requestRepaint = () => {
+        if (repaintQueued) return;
+        repaintQueued = true;
+        requestAnimationFrame(() => {
+          repaintQueued = false;
+          draw({ animate: false });
+        });
+      };
       let viewZoom = 1;
       let panX = 0;
       let panY = 0;
@@ -1929,6 +1944,7 @@
     const readerLodSel = document.getElementById("reader-lod-sel");
     function setLodMode(nextMode) {
       lodMode = nextMode || "retina";
+      if (VZ) activeLodPolicy = VZ.createLodPolicy(lodMode, window.devicePixelRatio || 1);
       if (selLod && selLod.value !== lodMode) selLod.value = lodMode;
       if (readerLodSel && readerLodSel.value !== lodMode) readerLodSel.value = lodMode;
       lastThumbKey = null;
@@ -1977,6 +1993,10 @@
     // then warm the gzipped full-content archive gently in idle time so first FLIP expand is 60fps!
     const paintInitial = () =>
       requestAnimationFrame(() => {
+        if (VZ && VZ.metrics) {
+          const p = getPalette(isDark);
+          VZ.metrics.calibrate({ sans: p.fontSans, serif: p.fontSerif, mono: p.fontMono });
+        }
         redrawAll(false);
         const warm = () => { loadContentArchive(); };
         if (typeof global.requestIdleCallback === "function") {
