@@ -702,9 +702,9 @@ experiment:
     new_dependencies: []
     new_unsafe_blocks: 2
     new_failure_modes:
-      - "Platform-gated unsafe CRC-32C intrinsics (2 unsafe blocks calling 2 target_feature helpers) could diverge from slicing-by-8 if misaligned/tail handling differed; mitigated by slice-bounded as_chunks::<8>() / split_first_chunk and exhaustive 129-length x 8-offset differential tests."
-      - "Unix PathSlotMap or unix_path_bytes_stay_inside_root could diverge from Path::components() on non-canonical paths; mitigated by reusing needs_normalization/normalized and differential unit tests."
-    notes: "Zero new dependencies. Two tightly scoped #[allow(unsafe_code)] blocks (aarch64 crc, x86_64 sse4.2) behind std::arch::is_*_feature_detected! with zero raw pointers; Unix PathSlotMap open-addressed table with HashMap fallback on non-Unix."
+      - "Platform-gated unsafe CRC-32C intrinsics (2 unsafe call sites to 2 target_feature helpers) could diverge from slicing-by-8 if misaligned/tail handling differed; mitigated by slice-bounded as_chunks::<8>() / split_first_chunk and exhaustive 129-length x 8-offset differential tests"
+      - "Unix PathSlotMap or unix_path_bytes_stay_inside_root could diverge from Path::components() on non-canonical paths; mitigated by reusing needs_normalization/normalized and differential unit tests"
+    notes: "Zero new dependencies. One #[allow(unsafe_code)] dispatch function with two tightly scoped unsafe blocks (aarch64 crc, x86_64 sse4.2) behind std::arch::is_*_feature_detected! with zero raw pointers; Unix PathSlotMap open-addressed table with HashMap fallback on non-Unix."
   verdict:
     decision: accepted
     primary_job: all-units-cache-hit
@@ -746,11 +746,12 @@ with zero new dependencies:
 
 - **`H212` (`snapshot.rs`):** Runtime-dispatched hardware CRC-32C (`aarch64` `crc` via
   `is_aarch64_feature_detected!("crc")` and `x86_64` `sse4.2` via
-  `is_x86_feature_detected!("sse4.2")`, with two tightly scoped `#[allow(unsafe_code)]`
-  blocks and two `#[target_feature]` `unsafe fn` helpers operating strictly on bounded
-  slices via `as_chunks::<8>()` and `split_first_chunk`), differential-tested against
-  slicing-by-8 across 129 lengths × 8 alignment offsets plus chunked updates, plus
-  `index.reserve_entries(expected_entries)` in `snapshot::load`.
+  `is_x86_feature_detected!("sse4.2")`, with one `#[allow(unsafe_code)]` dispatch
+  function holding two tightly scoped `unsafe` blocks calling two safe
+  `#[target_feature]` helpers operating strictly on bounded slices via
+  `as_chunks::<8>()` and `split_first_chunk`), differential-tested against slicing-by-8
+  across 129 lengths × 8 alignment offsets plus chunked updates, plus upfront
+  `index.try_reserve_entries(expected_entries)` in `snapshot::load`.
 - **`H213` (`classify.rs`, `content_cache.rs`):** Changed `FileTypeId` to
   `Cow<'static, str>`, added `STATIC_TYPE_IDS` O(1) interning for all compiled rule
   identifiers plus `"unknown"`, added `TypeRule.static_id`, and switched
@@ -765,8 +766,9 @@ with zero new dependencies:
   `std::thread::scope`.
 - **`H215` (`content_index.rs`, `content_cache.rs`, `index.rs`):** Replaced repeated
   `BTreeMap` inserts during sidecar restore with single-`Vec` `commit_restored_batch`
-  (in-place normalization, `sort_unstable_by`, O(N) sorted `BTreeMap::from_iter` bulk
-  construction), eliminated `remove`-before-`insert` in incremental `insert_record` via
+  (in-place normalization, deterministic stable sort, O(N) sorted `BTreeMap::from_iter`
+  bulk construction, enforcing `AdmittedRecord` tier identity inside `ContentIndex`),
+  eliminated `remove`-before-`insert` in incremental `insert_record` via
   `BTreeMap::entry`, and replaced `rebuild_rollups` with stack-allocated `[u64; 8]`
   `FastMetricTally`, byte-keyed `dir_index: HashMap<&[u8], usize>`, adjacent-sibling
   parent caching, and O(D) reverse-index bottom-up merging (`parent_idx < idx` by

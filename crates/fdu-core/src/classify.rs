@@ -239,7 +239,7 @@ fn family_from_name(name: &str) -> Option<ContentFamily> {
 /// reports are shared, so every name a rule classifies points at the rule's one copy
 /// rather than copying it; `Cow` lets the compiled default borrow its shebangs while a
 /// caller-supplied registry owns its own.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Debug)]
 struct TypeRule {
     id: Arc<str>,
     static_id: Option<&'static str>,
@@ -249,6 +249,21 @@ struct TypeRule {
     shebangs: Vec<Cow<'static, str>>,
     priority: u16,
 }
+
+impl PartialEq for TypeRule {
+    fn eq(&self, other: &Self) -> bool {
+        // `static_id` is an allocation hint for compiled rules; semantic equality compares
+        // only rule identity and behavior so runtime-parsed and compiled registries match.
+        self.id == other.id
+            && self.family == other.family
+            && self.display_family == other.display_family
+            && self.display_group == other.display_group
+            && self.shebangs == other.shebangs
+            && self.priority == other.priority
+    }
+}
+
+impl Eq for TypeRule {}
 
 /// One declared extension: the rule it selects, and its dotted spelling, shared by every
 /// classification that reports it as a canonical or logical extension.
@@ -395,13 +410,13 @@ pub struct TypeRegistry {
     fingerprint: u64,
 }
 
-/// O(1) lookup table from compiled rule identifiers (plus `"unknown"`) to their static
-/// `'static str` slices so cache restores and classification avoid per-file heap strings.
-static STATIC_TYPE_IDS: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
-    let mut table = HashMap::with_capacity(GENERATED_RULES.len() + 1);
-    table.insert("unknown", "unknown");
+/// O(1) lookup table of compiled rule identifiers (plus `"unknown"`) so cache restores and
+/// classification can borrow `'static str` slices instead of allocating per-file strings.
+static STATIC_TYPE_IDS: LazyLock<std::collections::HashSet<&'static str>> = LazyLock::new(|| {
+    let mut table = std::collections::HashSet::with_capacity(GENERATED_RULES.len() + 1);
+    table.insert("unknown");
     for rule in GENERATED_RULES {
-        table.insert(rule.id, rule.id);
+        table.insert(rule.id);
     }
     table
 });
@@ -1352,6 +1367,7 @@ mod tests {
         let compiled = TypeRegistry::compiled();
         let parsed = TypeRegistry::from_manifest(DEFAULT_MANIFEST).expect("parses at run time");
 
+        assert_eq!(&parsed, compiled, "runtime-parsed default must equal compiled registry");
         assert_eq!(parsed.fingerprint(), compiled.fingerprint(), "same text, same identity");
         assert_eq!(parsed.rule_count(), compiled.rule_count());
         assert_eq!(parsed.extension_count(), compiled.extension_count());

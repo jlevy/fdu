@@ -529,7 +529,7 @@ fn load_with_types_and_size_limit(
     // corruption: the parser may do work before the mismatch is known, and the
     // result is then discarded. Structural corruption is caught by the parser's own
     // bounds and consistency checks exactly as before, fail-closed either way.
-    // Buffer outside the CRC reader so slicing-by-8 hashes 64 KiB refills instead of
+    // Buffer outside the CRC reader so the CRC-32C hasher processes 64 KiB refills instead of
     // per-field 1-, 4-, and 8-byte reads. `file.take(payload_len)` bounds the stream to
     // the payload, and a successful `parse_stream` reads until EOF, so the running digest
     // still covers every payload byte identically.
@@ -606,9 +606,8 @@ fn crc32c_update(state: u32, bytes: &[u8]) -> u32 {
 }
 
 #[cfg(target_arch = "aarch64")]
-#[allow(unsafe_code)]
 #[target_feature(enable = "crc")]
-unsafe fn crc32c_update_aarch64(mut state: u32, bytes: &[u8]) -> u32 {
+fn crc32c_update_aarch64(mut state: u32, bytes: &[u8]) -> u32 {
     use core::arch::aarch64::{__crc32cb, __crc32cd, __crc32ch, __crc32cw};
 
     let (chunks, mut rest) = bytes.as_chunks::<8>();
@@ -630,9 +629,8 @@ unsafe fn crc32c_update_aarch64(mut state: u32, bytes: &[u8]) -> u32 {
 }
 
 #[cfg(target_arch = "x86_64")]
-#[allow(unsafe_code)]
 #[target_feature(enable = "sse4.2")]
-unsafe fn crc32c_update_x86_64(mut state: u32, bytes: &[u8]) -> u32 {
+fn crc32c_update_x86_64(mut state: u32, bytes: &[u8]) -> u32 {
     use core::arch::x86_64::{_mm_crc32_u8, _mm_crc32_u16, _mm_crc32_u32, _mm_crc32_u64};
 
     let (chunks, mut rest) = bytes.as_chunks::<8>();
@@ -940,9 +938,10 @@ fn parse_stream(
     }
 
     let mut index = Index::new_with_scope_and_types(&root_path, scope, types);
-    // Reserve the validated entry arena up front so loading avoids geometric regrowth.
+    // Fallibly reserve the validated entry arena up front so loading avoids geometric regrowth
+    // without panicking on a corrupt sparse file whose declared count cannot be allocated.
     let expected_entries = usize::try_from(count).unwrap_or(0);
-    index.reserve_entries(expected_entries);
+    index.try_reserve_entries(expected_entries).map_err(|()| ParseError::Invalid)?;
     // The facts below were verified by the pass that wrote them, not by this load.
     index.set_writing_pass_started_at_ns(writing_pass_started_at_ns);
     // Everything this loader inserts describes the tree as the snapshot found it, not

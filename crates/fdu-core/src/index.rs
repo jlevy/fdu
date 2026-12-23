@@ -5558,39 +5558,43 @@ impl Index {
         self.apply_analysis_record(observation)
     }
 
-    /// Check whether a restore candidate still refers to the same live file entry and
-    /// unwrap an admitted record against the prepared content tier's identity.
-    pub(crate) fn admit_restored_candidate(
+    /// Check whether a restore candidate still refers to the same live file entry and its
+    /// admitted record matches the prepared content tier's identity.
+    pub(crate) fn can_commit_restored_candidate(
         &self,
         candidate: &RestoreCandidate,
-        record: crate::stored_state::AdmittedRecord<'_>,
-    ) -> Option<crate::content::FileAnalysis> {
-        let entry = self.try_entry(candidate.entry_id)?;
+        record: &crate::stored_state::AdmittedRecord<'_>,
+    ) -> bool {
+        let Some(entry) = self.try_entry(candidate.entry_id) else {
+            return false;
+        };
         if entry.kind != EntryKind::File
             || entry.revision != candidate.revision
             || entry.attrs.fingerprint() != candidate.attrs.fingerprint()
         {
-            return None;
+            return false;
         }
-        let identity = self.content.as_ref()?.identity()?;
-        record.for_tier(identity)
+        self.content
+            .as_deref()
+            .and_then(ContentIndex::identity)
+            .is_some_and(|identity| record.is_admitted_for(identity))
     }
 
-    /// Bulk-commit already-validated restored records into the prepared content tier and
-    /// rebuild directory rollups in one linear pass.
+    /// Bulk-commit admitted restored records into the prepared content tier (re-checking
+    /// tier admission inside [`ContentIndex`]) and rebuild directory rollups in one linear pass.
     pub(crate) fn commit_restored_batch_and_rebuild(
         &mut self,
-        records: Vec<(PathBuf, crate::content::FileAnalysis)>,
+        records: Vec<(PathBuf, crate::stored_state::AdmittedRecord<'_>)>,
     ) {
         if let Some(content) = self.content.as_mut() {
-            content.commit_restored_batch(records);
+            let _ = content.commit_restored_batch(records);
             content.rebuild_rollups();
         }
     }
 
-    pub(crate) fn reserve_entries(&mut self, count: usize) {
+    pub(crate) fn try_reserve_entries(&mut self, count: usize) -> std::result::Result<(), ()> {
         let additional = count.saturating_sub(self.arena.len());
-        self.arena.reserve(additional);
+        self.arena.try_reserve(additional).map_err(|_| ())
     }
 
     /// Stage the outcomes some unit sets restored for `candidate`'s file, for the next

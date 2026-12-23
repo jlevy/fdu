@@ -416,14 +416,14 @@ experiment:
     new_dependencies: []
     new_unsafe_blocks: 2
     new_failure_modes:
-      - "Platform-gated unsafe CRC-32C intrinsics could fail to build or diverge on non-aarch64/x86_64 targets; verified across all 5 cross-lint targets (Darwin x86_64, Windows MSVC, Linux i686/musl/aarch64) and differential tests."
+      - "Platform-gated unsafe CRC-32C intrinsics could fail to build or diverge on non-aarch64/x86_64 targets; verified across all 5 cross-lint targets (Darwin x86_64, Windows MSVC, Linux i686/musl/aarch64) and differential tests"
     notes: Companion snapshot validation for Block 4 commit 1e7fe56d4 (lines_changed=110 covers snapshot.rs; shared 2 unsafe blocks with exp-243).
   verdict:
     decision: accepted
     primary_job: warm-snapshot-load
     primary_metric: component_ns
     change_pct: -5.419
-    reason: "Both pre-registered H88 / fdu-6kyn snapshot component signals clear the >=3% bar cleanly: warm-snapshot-load component -5.42% [-8.06%, -3.83%] (peak RSS -3.83%, minor faults -3.46%, wall -1.77% diluted by ~150 ms teardown/overhead) and cold-snapshot-save component -11.79% [-16.14%, -6.04%]; warm-revalidate guardrail is neutral (wall -0.41%, user CPU -1.46%) with exact digests across all 72 timed samples."
+    reason: "Both pre-registered H88 / fdu-6kyn snapshot component signals clear the at-least-3% bar cleanly: warm-snapshot-load component -5.42% [-8.06%, -3.83%] (peak RSS -3.83%, minor faults -3.46%, wall -1.77% diluted by ~150 ms teardown/overhead) and cold-snapshot-save component -11.79% [-16.14%, -6.04%]; warm-revalidate guardrail is neutral (wall -0.41%, user CPU -1.46%) with exact digests across all 72 timed samples."
     commit: 1e7fe56d4
     kept: candidate
 ---
@@ -467,9 +467,9 @@ identical `engine_digest` across all three jobs, zero tree mutations):
   user CPU **`263.6 → 260.3 ms` (−1.46% [−1.68%, −0.84%], noninferior)**, component
   `140.3 → 144.3 ms` (+3.03% [−1.06%, +11.85%], inconclusive under ambient load).
 
-Both snapshot save and load components clear the pre-registered `>=3%` `fdu-6kyn` / H88
-bar with 95% confidence intervals strictly below −3.8%, and peak RSS and minor faults on
-`warm-snapshot-load` also improve significantly.
+Both snapshot save and load components clear the pre-registered at-least-3% `fdu-6kyn` /
+H88 bar with 95% confidence intervals strictly below −3.8%, and peak RSS and minor
+faults on `warm-snapshot-load` also improve significantly.
 
 **Host regime note:** Exploratory run on bare-metal Apple M1 Pro on AC power
 (`thermal_pressure: normal`) under shared desktop ambient load (`cpu_busy_pct: 57.85%`,

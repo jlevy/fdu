@@ -492,7 +492,8 @@ pub fn load_content_cache(
         ..AnalysisRequest::default()
     });
     timed(&mut timings, false, || {
-        let mut batch: Vec<(PathBuf, FileAnalysis)> = Vec::with_capacity(slots.len());
+        let mut batch: Vec<(PathBuf, crate::stored_state::AdmittedRecord<'_>)> =
+            Vec::with_capacity(if loaded.usable { slots.len() } else { 0 });
         for slot in slots {
             let Some((candidate, record)) = slot.into_record() else { continue };
             if !record.matches_profile(wanted.analysis) {
@@ -506,8 +507,8 @@ pub fn load_content_cache(
             });
             let record_bytes = record.bytes;
             let Some(record) = UnitAdmission::compose(&admitted, record) else { continue };
-            if let Some(analysis) = index.admit_restored_candidate(&candidate, record) {
-                batch.push((candidate.relative_path, analysis));
+            if index.can_commit_restored_candidate(&candidate, &record) {
+                batch.push((candidate.relative_path, record));
                 loaded.hits = loaded.hits.saturating_add(1);
                 loaded.bytes = loaded.bytes.saturating_add(record_bytes);
                 loaded.coverage_exclusions =
@@ -1185,8 +1186,9 @@ fn parse_header<'a, 'identity>(
     Some(UnitStream { reader, remaining: count, admission })
 }
 
-/// Decode the next record of a unit's set: its path's encoded bytes, which
-/// [`record_path`] decodes and checks, its fingerprint, and the unit's outcome.
+/// Decode the next record of a unit's set: its path's encoded bytes (validated and looked
+/// up by `lookup_slot` on Unix or `record_path` elsewhere), its fingerprint, and the unit's
+/// outcome.
 fn read_unit_record<'a>(
     stream: &mut UnitStream<'a, '_>,
 ) -> Option<(&'a [u8], Fingerprint, UnitPart)> {
@@ -3413,6 +3415,8 @@ mod tests {
             b"src/nested/file..rs",
             b"a/\xff/b",
             b"a/\xff/../b",
+            b"a\0b",
+            b"a/\0/../b",
         ];
         for &raw in samples {
             let path = Path::new(OsStr::from_bytes(raw));

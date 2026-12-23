@@ -401,17 +401,29 @@ impl ContentIndex {
         true
     }
 
-    /// Bulk-restore pre-admitted sidecar records into the prepared content tier with zero
-    /// intermediate vector copies or merge-sort scratch buffers.
-    pub(crate) fn commit_restored_batch(&mut self, mut records: Vec<(PathBuf, FileAnalysis)>) {
+    /// Bulk-restore admitted sidecar records into the prepared content tier, enforcing
+    /// tier-identity admission inside [`ContentIndex`] and preserving deterministic
+    /// last-in-input-order semantics on normalized path aliases.
+    pub(crate) fn commit_restored_batch(
+        &mut self,
+        mut records: Vec<(PathBuf, crate::stored_state::AdmittedRecord<'_>)>,
+    ) -> usize {
+        let Some(identity) = self.identity.as_ref() else {
+            return 0;
+        };
         if self.files.is_empty() {
-            for (path, _) in &mut records {
+            records.retain_mut(|(path, record)| {
+                if !record.is_admitted_for(identity) {
+                    return false;
+                }
                 if let Cow::Owned(rebuilt) = normalized(path) {
                     *path = rebuilt;
                 }
-            }
-            records.sort_unstable_by(|left, right| path_bytes(&left.0).cmp(path_bytes(&right.0)));
-            // Dedup adjacent normalized aliases if any existed, preserving deterministic output.
+                true
+            });
+            // Stable sort preserves input order across equal normalized keys so the
+            // adjacent-dedup pass below is deterministic last-wins, matching `insert`.
+            records.sort_by(|left, right| path_bytes(&left.0).cmp(path_bytes(&right.0)));
             if records.windows(2).any(|pair| path_bytes(&pair[0].0) == path_bytes(&pair[1].0)) {
                 let mut write = 0;
                 for read in 0..records.len() {
@@ -427,12 +439,23 @@ impl ContentIndex {
                 }
                 records.truncate(write);
             }
-            self.files =
-                records.into_iter().map(|(path, analysis)| (PathKey(path), analysis)).collect();
+            let committed = records.len();
+            self.files = records
+                .into_iter()
+                .filter_map(|(path, record)| {
+                    record.for_tier(identity).map(|analysis| (PathKey(path), analysis))
+                })
+                .collect();
+            committed
         } else {
-            for (path, analysis) in records {
-                self.files.insert(PathKey::new(path), analysis);
+            let mut committed = 0;
+            for (path, record) in records {
+                if let Some(analysis) = record.for_tier(identity) {
+                    self.files.insert(PathKey::new(path), analysis);
+                    committed += 1;
+                }
             }
+            committed
         }
     }
 
@@ -1058,6 +1081,198 @@ mod tests {
                 rebuilt.rollup(Path::new(dir)),
                 incremental.rollup(Path::new(dir)),
                 "{dir:?} roll-up"
+            );
+        }
+        assert_eq!(rebuilt, incremental);
+    }
+
+    #[test]
+    fn commit_restored_batch_enforces_tier_admission_and_deterministic_alias_order() {
+        let wanted = identity_for(lines());
+        let proof = wanted.admit(&wanted).expect("exact identity");
+        let foreign_id = identity_for(AnalysisSet::ALL);
+        let foreign_proof = foreign_id.admit(&foreign_id).expect("exact foreign identity");
+
+        // Unprepared tier refuses everything.
+        let mut unprepared = ContentIndex::default();
+        assert_eq!(
+            unprepared.commit_restored_batch(vec![(
+                PathBuf::from("a.rs"),
+                proof.record(analysis("a.rs", 1)).expect("record"),
+            )]),
+            0
+        );
+        assert!(unprepared.is_empty());
+
+        // Empty tier: foreign records are skipped, normalized aliases deterministically keep last.
+        let mut batch_index = prepared();
+        let mut all_rec = analysis("foreign.rs", 99);
+        all_rec.code = Some(AnalyzerOutcome::unavailable(CoverageReason::Unsupported));
+        all_rec.words = Some(AnalyzerOutcome::unavailable(CoverageReason::Unsupported));
+        let committed = batch_index.commit_restored_batch(vec![
+            (PathBuf::from("b/z.rs"), proof.record(analysis("b/z.rs", 1)).expect("rec")),
+            (PathBuf::from("a/dup.rs"), proof.record(analysis("a/dup.rs", 2)).expect("rec")),
+            (PathBuf::from("a//dup.rs"), proof.record(analysis("a/dup.rs", 5)).expect("rec")),
+            (PathBuf::from("a/./dup.rs"), proof.record(analysis("a/dup.rs", 7)).expect("rec")),
+            (PathBuf::from("foreign.rs"), foreign_proof.record(all_rec).expect("foreign")),
+        ]);
+        assert_eq!(committed, 2);
+        batch_index.rebuild_rollups();
+        assert_eq!(batch_index.len(), 2);
+        assert!(batch_index.file(Path::new("foreign.rs")).is_none());
+        assert_eq!(
+            batch_index
+                .file(Path::new("a/dup.rs"))
+                .expect("last alias wins")
+                .lines
+                .value()
+                .expect("analyzed lines")
+                .physical_lines,
+            7
+        );
+
+        // Non-empty tier path also preserves last-wins and merges cleanly.
+        let committed2 = batch_index.commit_restored_batch(vec![
+            (PathBuf::from("a/dup.rs"), proof.record(analysis("a/dup.rs", 11)).expect("rec")),
+            (PathBuf::from("c.rs"), proof.record(analysis("c.rs", 3)).expect("rec")),
+        ]);
+        assert_eq!(committed2, 2);
+        batch_index.rebuild_rollups();
+        assert_eq!(batch_index.len(), 3);
+        assert_eq!(
+            batch_index.rollup(Path::new("")).expect("root").total.lines.metrics.physical_lines,
+            15
+        );
+    }
+
+    #[test]
+    fn fast_metric_tally_matches_incremental_across_all_units_and_coverage_reasons() {
+        use crate::content::{CodeMetrics, LogicalWordStats, WordMetrics};
+
+        // Verify exact slot bijection for every CoverageReason variant.
+        for (idx, &reason) in ALL_COVERAGE_REASONS.iter().enumerate() {
+            assert_eq!(coverage_slot(reason), idx, "{reason:?} slot mismatch");
+        }
+
+        let all_id = identity_for(AnalysisSet::ALL);
+        let proof = all_id.admit(&all_id).expect("exact all identity");
+        let mut incremental = ContentIndex::default();
+        incremental.prepare(all_id.clone());
+        let mut rebuilt = ContentIndex::default();
+        rebuilt.prepare(all_id.clone());
+
+        let cases = [
+            (
+                "src/lib.rs",
+                FileAnalysis {
+                    fingerprint: Fingerprint::default(),
+                    bytes: 100,
+                    detection: classify_path(Path::new("src/lib.rs")).into(),
+                    lines: AnalyzerOutcome::analyzed(BasicMetrics {
+                        physical_lines: 10,
+                        blank_lines: 2,
+                        nonblank_lines: 8,
+                        raw_words: 40,
+                    }),
+                    code: Some(AnalyzerOutcome::analyzed(CodeMetrics {
+                        code_lines: 6,
+                        comment_lines: 2,
+                        code_blank_lines: 2,
+                    })),
+                    words: Some(AnalyzerOutcome::analyzed(WordMetrics {
+                        paragraphs: 3,
+                        visible_words: 0,
+                        logical_word_stats: LogicalWordStats {
+                            wide_chars: 2,
+                            nonwide_tokens: 10,
+                            nonwide_chars: 50,
+                        },
+                        visible_logical_word_stats: LogicalWordStats::default(),
+                    })),
+                    error: None,
+                },
+            ),
+            (
+                "docs/huge.md",
+                FileAnalysis {
+                    fingerprint: Fingerprint::default(),
+                    bytes: 500,
+                    detection: classify_path(Path::new("docs/huge.md")).into(),
+                    lines: AnalyzerOutcome::analyzed(BasicMetrics {
+                        physical_lines: 20,
+                        blank_lines: 4,
+                        nonblank_lines: 16,
+                        raw_words: 80,
+                    }),
+                    code: Some(AnalyzerOutcome::unavailable(CoverageReason::Unsupported)),
+                    words: Some(AnalyzerOutcome::text_only(WordMetrics {
+                        paragraphs: 5,
+                        visible_words: 75,
+                        logical_word_stats: LogicalWordStats {
+                            wide_chars: 4,
+                            nonwide_tokens: 20,
+                            nonwide_chars: 100,
+                        },
+                        visible_logical_word_stats: LogicalWordStats {
+                            wide_chars: 4,
+                            nonwide_tokens: 18,
+                            nonwide_chars: 90,
+                        },
+                    })),
+                    error: None,
+                },
+            ),
+        ];
+
+        let mut batch = Vec::new();
+        for (path, rec) in cases {
+            assert!(incremental.commit(
+                PathBuf::from(path),
+                all_id.analysis,
+                &all_id.record_provenance(),
+                rec.clone()
+            ));
+            batch.push((PathBuf::from(path), proof.record(rec).expect("admitted")));
+        }
+
+        // Cover the remaining unavailable CoverageReason variants too.
+        for (i, reason) in [
+            CoverageReason::Binary,
+            CoverageReason::InvalidUtf8,
+            CoverageReason::UnsupportedEncoding,
+            CoverageReason::IoError,
+            CoverageReason::ChangedDuringRead,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = format!("src/sub/var_{i}.dat");
+            let rec = FileAnalysis {
+                fingerprint: Fingerprint::default(),
+                bytes: 17,
+                detection: classify_path(Path::new(&path)).into(),
+                lines: AnalyzerOutcome::unavailable(reason),
+                code: Some(AnalyzerOutcome::unavailable(reason)),
+                words: Some(AnalyzerOutcome::unavailable(reason)),
+                error: None,
+            };
+            assert!(incremental.commit(
+                PathBuf::from(&path),
+                all_id.analysis,
+                &all_id.record_provenance(),
+                rec.clone()
+            ));
+            batch.push((PathBuf::from(path), proof.record(rec).expect("admitted")));
+        }
+
+        rebuilt.commit_restored_batch(batch);
+        rebuilt.rebuild_rollups();
+
+        for dir in ["", "src", "src/sub", "docs"] {
+            assert_eq!(
+                rebuilt.rollup(Path::new(dir)),
+                incremental.rollup(Path::new(dir)),
+                "{dir:?} rollup mismatch across units and coverage variants"
             );
         }
         assert_eq!(rebuilt, incremental);

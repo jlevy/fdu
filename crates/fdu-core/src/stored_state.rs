@@ -432,6 +432,10 @@ impl AdmittedRecord<'_> {
     ) -> Option<crate::content::FileAnalysis> {
         wanted.admit(self.identity)?.record(self.record).map(AdmittedRecord::into_record)
     }
+
+    pub(crate) fn is_admitted_for(&self, wanted: &ContentTierIdentity) -> bool {
+        wanted.admit(self.identity).is_some() && self.record.matches_profile(wanted.analysis)
+    }
 }
 
 /// How a stored tier answers a request.

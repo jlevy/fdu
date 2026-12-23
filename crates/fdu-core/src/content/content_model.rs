@@ -978,7 +978,8 @@ impl PathSlotMap {
     }
 
     fn grow<T: HasRelativePath>(&mut self, slots: &[T]) {
-        let new_cap = (self.buckets.len().saturating_mul(2)).max(16);
+        let new_cap =
+            self.buckets.len().checked_mul(2).expect("PathSlotMap capacity overflow").max(16);
         let mask = new_cap - 1;
         let mut new_buckets = vec![Self::EMPTY; new_cap];
         for &entry in &self.buckets {
@@ -996,12 +997,12 @@ impl PathSlotMap {
     }
 
     pub(crate) fn insert<T: HasRelativePath>(&mut self, slots: &[T], slot_idx: usize) {
-        let Ok(slot_u32) = u32::try_from(slot_idx) else {
-            return;
-        };
-        if slot_u32 == Self::EMPTY {
-            return;
-        }
+        assert!(
+            slot_idx < Self::EMPTY as usize,
+            "PathSlotMap slot index {slot_idx} exceeds u32::MAX - 1"
+        );
+        #[allow(clippy::cast_possible_truncation)]
+        let slot_u32 = slot_idx as u32;
         if self.len.saturating_mul(10) >= self.buckets.len().saturating_mul(6) {
             self.grow(slots);
         }
@@ -1344,5 +1345,77 @@ mod tests {
         }
         assert_eq!(AnalysisSet::CODE_ONLY.union(AnalysisSet::WORDS_ONLY), AnalysisSet::ALL);
         assert_eq!(AnalysisSet::NONE.union(AnalysisSet::LINES_ONLY), AnalysisSet::LINES_ONLY);
+    }
+
+    #[test]
+    fn path_slot_map_grows_collapses_normalized_aliases_and_preserves_distinct_paths() {
+        use super::{HasRelativePath, PathSlotMap};
+        use std::path::{Path, PathBuf};
+
+        struct DummySlot(PathBuf);
+        impl HasRelativePath for DummySlot {
+            fn relative_path(&self) -> &Path {
+                &self.0
+            }
+        }
+
+        // Start tiny (initial capacity 16) and insert 48 distinct paths to force multiple grows.
+        let mut slots: Vec<DummySlot> = (0..48)
+            .map(|i| DummySlot(PathBuf::from(format!("dir{}/file_{i}.rs", i / 8))))
+            .collect();
+        // Add alias and non-alias edge cases.
+        let alias_cases = [
+            "a", "a/", // aliases "a"
+            "a/b", "a//b",  // aliases "a/b"
+            "a/./b", // aliases "a/b"
+            "./a",   // distinct from "a" under Path::eq
+            ".",     // distinct from ""
+            "",      // distinct from "."
+        ];
+        let base_idx = slots.len();
+        for path in alias_cases {
+            slots.push(DummySlot(PathBuf::from(path)));
+        }
+
+        let mut map = PathSlotMap::with_capacity(2);
+        for idx in 0..slots.len() {
+            map.insert(&slots, idx);
+        }
+
+        // All 48 generated files resolve to their exact slot after rehashes.
+        for idx in 0..48 {
+            assert_eq!(map.get_path(&slots, slots[idx].relative_path()), Some(idx));
+        }
+        // Last visited normalized alias wins.
+        assert_eq!(map.get_path(&slots, Path::new("a")), Some(base_idx + 1));
+        assert_eq!(map.get_path(&slots, Path::new("a/")), Some(base_idx + 1));
+        assert_eq!(map.get_path(&slots, Path::new("a/b")), Some(base_idx + 4));
+        assert_eq!(map.get_path(&slots, Path::new("a//b")), Some(base_idx + 4));
+        assert_eq!(map.get_path(&slots, Path::new("a/./b")), Some(base_idx + 4));
+        // Distinct Path::eq forms stay distinct.
+        assert_eq!(map.get_path(&slots, Path::new("./a")), Some(base_idx + 5));
+        assert_eq!(map.get_path(&slots, Path::new(".")), Some(base_idx + 6));
+        assert_eq!(map.get_path(&slots, Path::new("")), Some(base_idx + 7));
+        assert_eq!(map.get_path(&slots, Path::new("missing.rs")), None);
+        // 48 distinct + 5 unique from alias_cases ("a", "a/b", "./a", ".", "").
+        assert_eq!(map.len(), 53);
+
+        #[cfg(unix)]
+        {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt as _;
+
+            let non_utf8 = PathBuf::from(OsStr::from_bytes(b"bin/\xff/raw.dat"));
+            let nul_path = PathBuf::from(OsStr::from_bytes(b"weird/a\0b"));
+            let i_non_utf8 = slots.len();
+            slots.push(DummySlot(non_utf8));
+            map.insert(&slots, i_non_utf8);
+            let i_nul = slots.len();
+            slots.push(DummySlot(nul_path));
+            map.insert(&slots, i_nul);
+            assert_eq!(map.get_unix_bytes(&slots, b"bin/\xff/raw.dat"), Some(i_non_utf8));
+            assert_eq!(map.get_unix_bytes(&slots, b"bin/\xff//raw.dat"), Some(i_non_utf8));
+            assert_eq!(map.get_unix_bytes(&slots, b"weird/a\0b"), Some(i_nul));
+        }
     }
 }

@@ -61581,11 +61581,11 @@
     "lines_changed": 985,
     "new_dependencies": [],
     "new_failure_modes": [
-     "Platform-gated unsafe CRC-32C intrinsics (2 unsafe blocks calling 2 target_feature helpers) could diverge from slicing-by-8 if misaligned/tail handling differed; mitigated by slice-bounded as_chunks::<8>() / split_first_chunk and exhaustive 129-length x 8-offset differential tests.",
-     "Unix PathSlotMap or unix_path_bytes_stay_inside_root could diverge from Path::components() on non-canonical paths; mitigated by reusing needs_normalization/normalized and differential unit tests."
+     "Platform-gated unsafe CRC-32C intrinsics (2 unsafe call sites to 2 target_feature helpers) could diverge from slicing-by-8 if misaligned/tail handling differed; mitigated by slice-bounded as_chunks::<8>() / split_first_chunk and exhaustive 129-length x 8-offset differential tests",
+     "Unix PathSlotMap or unix_path_bytes_stay_inside_root could diverge from Path::components() on non-canonical paths; mitigated by reusing needs_normalization/normalized and differential unit tests"
     ],
     "new_unsafe_blocks": 2,
-    "notes": "Zero new dependencies. Two tightly scoped #[allow(unsafe_code)] blocks (aarch64 crc, x86_64 sse4.2) behind std::arch::is_*_feature_detected! with zero raw pointers; Unix PathSlotMap open-addressed table with HashMap fallback on non-Unix."
+    "notes": "Zero new dependencies. One #[allow(unsafe_code)] dispatch function with two tightly scoped unsafe blocks (aarch64 crc, x86_64 sse4.2) behind std::arch::is_*_feature_detected! with zero raw pointers; Unix PathSlotMap open-addressed table with HashMap fallback on non-Unix."
    },
    "control": "Block 3 engine (120d2c7ab)",
    "date": "2026-12-23",
@@ -62205,7 +62205,7 @@
     "lines_changed": 110,
     "new_dependencies": [],
     "new_failure_modes": [
-     "Platform-gated unsafe CRC-32C intrinsics could fail to build or diverge on non-aarch64/x86_64 targets; verified across all 5 cross-lint targets (Darwin x86_64, Windows MSVC, Linux i686/musl/aarch64) and differential tests."
+     "Platform-gated unsafe CRC-32C intrinsics could fail to build or diverge on non-aarch64/x86_64 targets; verified across all 5 cross-lint targets (Darwin x86_64, Windows MSVC, Linux i686/musl/aarch64) and differential tests"
     ],
     "new_unsafe_blocks": 2,
     "notes": "Companion snapshot validation for Block 4 commit 1e7fe56d4 (lines_changed=110 covers snapshot.rs; shared 2 unsafe blocks with exp-243)."
@@ -62546,7 +62546,7 @@
    "platform": "macOS",
    "primary_job": "warm-snapshot-load",
    "primary_metric": "component_ns",
-   "reason": "Both pre-registered H88 / fdu-6kyn snapshot component signals clear the >=3% bar cleanly: warm-snapshot-load component -5.42% [-8.06%, -3.83%] (peak RSS -3.83%, minor faults -3.46%, wall -1.77% diluted by ~150 ms teardown/overhead) and cold-snapshot-save component -11.79% [-16.14%, -6.04%]; warm-revalidate guardrail is neutral (wall -0.41%, user CPU -1.46%) with exact digests across all 72 timed samples.",
+   "reason": "Both pre-registered H88 / fdu-6kyn snapshot component signals clear the at-least-3% bar cleanly: warm-snapshot-load component -5.42% [-8.06%, -3.83%] (peak RSS -3.83%, minor faults -3.46%, wall -1.77% diluted by ~150 ms teardown/overhead) and cold-snapshot-save component -11.79% [-16.14%, -6.04%]; warm-revalidate guardrail is neutral (wall -0.41%, user CPU -1.46%) with exact digests across all 72 timed samples.",
    "reference_tools": [],
    "run_artifact": "docs/project/experiments/runs/exp-244/run.json.gz",
    "subject": "36ce9b22af9a:78353:c22aa6aa23c5",

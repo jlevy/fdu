@@ -7696,17 +7696,17 @@ Other jobs, wall time: `code-sloc-cache-hit` -7.7%, `content-alternating-units` 
 `content-cache-hit` -8.3%, `document-cache-hit` -8.6%.
 
 Cost to carry: 985 lines; no new dependencies; 2 unsafe blocks; new failure mode:
-Platform-gated unsafe CRC-32C intrinsics (2 unsafe blocks calling 2 target_feature
+Platform-gated unsafe CRC-32C intrinsics (2 unsafe call sites to 2 target_feature
 helpers) could diverge from slicing-by-8 if misaligned/tail handling differed; mitigated
 by slice-bounded as_chunks::<8>() / split_first_chunk and exhaustive 129-length x
-8-offset differential tests.; new failure mode: Unix PathSlotMap or
+8-offset differential tests; new failure mode: Unix PathSlotMap or
 unix_path_bytes_stay_inside_root could diverge from Path::components() on non-canonical
-paths; mitigated by reusing needs_normalization/normalized and differential unit tests..
+paths; mitigated by reusing needs_normalization/normalized and differential unit tests.
 
 Zero new dependencies.
-Two tightly scoped #[allow(unsafe_code)] blocks (aarch64 crc, x86_64 sse4.2) behind
-std::arch::is_*_feature_detected! with zero raw pointers; Unix PathSlotMap
-open-addressed table with HashMap fallback on non-Unix.
+One #[allow(unsafe_code)] dispatch function with two tightly scoped unsafe blocks
+(aarch64 crc, x86_64 sse4.2) behind std::arch::is_*_feature_detected! with zero raw
+pointers; Unix PathSlotMap open-addressed table with HashMap fallback on non-Unix.
 
 **Accepted:** All 5 warm sidecar jobs accepted cleanly on wall, component, and peak RSS:
 all-units-cache-hit wall -9.21% [-9.34%, -8.16%] / component -11.60% / RSS -6.03%;
@@ -7743,14 +7743,14 @@ Other jobs, wall time: `cold-snapshot-save` -3.3% (n.s.), `warm-revalidate` -0.4
 Cost to carry: 110 lines; no new dependencies; 2 unsafe blocks; new failure mode:
 Platform-gated unsafe CRC-32C intrinsics could fail to build or diverge on
 non-aarch64/x86_64 targets; verified across all 5 cross-lint targets (Darwin x86_64,
-Windows MSVC, Linux i686/musl/aarch64) and differential tests..
+Windows MSVC, Linux i686/musl/aarch64) and differential tests.
 
 Companion snapshot validation for Block 4 commit 1e7fe56d4 (lines_changed=110 covers
 snapshot.rs; shared 2 unsafe blocks with exp-243).
 
 **Accepted:** Both pre-registered H88 / fdu-6kyn snapshot component signals clear the
->=3% bar cleanly: warm-snapshot-load component -5.42% [-8.06%, -3.83%] (peak RSS -3.83%,
-minor faults -3.46%, wall -1.77% diluted by ~150 ms teardown/overhead) and
+at-least-3% bar cleanly: warm-snapshot-load component -5.42% [-8.06%, -3.83%] (peak RSS
+-3.83%, minor faults -3.46%, wall -1.77% diluted by ~150 ms teardown/overhead) and
 cold-snapshot-save component -11.79% [-16.14%, -6.04%]; warm-revalidate guardrail is
 neutral (wall -0.41%, user CPU -1.46%) with exact digests across all 72 timed samples.
 
