@@ -1081,9 +1081,9 @@ impl DirectoryEntry {
 ///
 /// Every field is sized for the slot, which every entry of every index pays for
 /// (`reusable_entry_keeps_directory_state_out_of_line` holds the budget): the parent link
-/// and extension take four bytes of tag-free optional each, the name is a boxed slice
-/// without a spare capacity word, and the generation and revision are `u32`s that never
-/// repeat a value (`Index::free`, `Index::bump_revision`).
+/// takes eight bytes and the extension takes four bytes of tag-free optional, the name is a
+/// boxed slice without a spare capacity word, and the generation and revision are `u32`s
+/// that never repeat a value (`Index::free`, `Index::bump_revision`).
 #[derive(Clone, Debug)]
 struct Entry {
     parent: Option<EntryId>,
@@ -1613,7 +1613,7 @@ pub struct Index {
     live: u64,
     /// The high half of every revision stamp (`Self::revision_stamp`): how many times an
     /// entry's `u32` revision has wrapped.
-    revision_epoch: u64,
+    revision_epoch: u32,
     clock: Clock,
     journal: VecDeque<Commit>,
     journal_cost: usize,
@@ -4995,7 +4995,7 @@ impl Index {
         }
     }
 
-    fn remove_serving_entry(&mut self, path: &Path, kind: EntryKind, _attrs: Attrs, _id: EntryId) {
+    fn remove_serving_entry(&mut self, path: &Path, kind: EntryKind) {
         if path.as_os_str().is_empty() {
             return;
         }
@@ -6581,7 +6581,7 @@ impl Index {
     /// producer re-observes, as after any race. A stamp could repeat only after 2^32
     /// epochs, each of them four billion updates of one entry.
     fn revision_stamp(&self, entry: &Entry) -> u64 {
-        (self.revision_epoch << 32) | u64::from(entry.revision)
+        (u64::from(self.revision_epoch) << 32) | u64::from(entry.revision)
     }
 
     /// Record one direct metadata update of `id` for its guards.
@@ -7432,7 +7432,7 @@ impl Index {
                 if kind == EntryKind::File {
                     self.remove_serving_file_semantics(path, id, previous_attrs);
                 }
-                self.remove_serving_entry(path, kind, previous_attrs, id);
+                self.remove_serving_entry(path, kind);
                 let (held_maximum, lowered) = if kind == EntryKind::File {
                     let held = self.file_may_hold_maximum(parent, &previous_attrs, entry_ignored);
                     self.unmerge_file_upward(
@@ -7529,6 +7529,7 @@ impl Index {
         expected_entries: usize,
     ) -> std::result::Result<(), ()> {
         debug_assert_eq!(self.arena.len(), 1, "snapshot load runs on a fresh index");
+        debug_assert!(self.serving.is_none(), "snapshot load runs on a non-serving index");
         self.try_reserve_entries(expected_entries)?;
         self.entry_mut(EntryId::ROOT).directory_mut().children =
             DirectoryChildren::Sorted(Vec::new());
@@ -7550,6 +7551,7 @@ impl Index {
         kind: EntryKind,
         attrs: Attrs,
     ) -> Option<EntryId> {
+        debug_assert!(self.serving.is_none(), "bulk snapshot load runs on a non-serving index");
         let parent_entry = self.try_entry(parent)?;
         if parent_entry.kind != EntryKind::Dir {
             return None;
@@ -7624,6 +7626,7 @@ impl Index {
     /// guaranteed because snapshot records serialize parents before their children into a
     /// fresh arena).
     pub(crate) fn finish_snapshot_load(&mut self) {
+        debug_assert!(self.free_head.is_none(), "snapshot load arena has no free slots");
         for slot in (1..self.arena.len()).rev() {
             let id = EntryId::at(slot, 0);
             if !self.entry(id).kind.is_dir() {
@@ -7754,7 +7757,7 @@ impl Index {
             for (name, child) in children {
                 queue.push_back((child, path.join(name)));
             }
-            self.remove_serving_entry(&path, kind, attrs, node);
+            self.remove_serving_entry(&path, kind);
             effects.change(|| EffectiveChange::Removed { path, kind, attrs });
             // Give the extension back before the entry itself goes, so the interner
             // holds only what the tree still contains.

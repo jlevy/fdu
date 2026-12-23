@@ -997,7 +997,7 @@ fn parse_stream(
         // it. Resolving a path to rediscover that parent, and then searching the parent's
         // children to rediscover the id just created, were both work the format had
         // already answered. A snapshot naming the same path twice, or parenting an entry
-        // to a non-directory, is corrupt, and `insert_loaded_child` fails closed on both.
+        // to a non-directory, is corrupt, and `insert_loaded_child_bulk` fails closed on both.
         let id =
             index.insert_loaded_child_bulk(parent, name, kind, attrs).ok_or(ParseError::Invalid)?;
         ids.push(id);
