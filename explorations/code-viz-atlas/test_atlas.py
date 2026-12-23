@@ -6,6 +6,8 @@ import base64
 import gzip
 import json
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -35,12 +37,24 @@ class TestCodeVizAtlas(unittest.TestCase):
         slash = "/"
         personal_re = re.compile(rf"{slash}(?:Users|home|Volumes){slash}")
         for path in sorted(HERE.iterdir()):
-            if path.is_file() and path.suffix in {".py", ".js", ".css", ".md"}:
+            if path.is_file() and path.suffix in {".py", ".js", ".mjs", ".css", ".md"}:
                 text = path.read_text(encoding="utf-8")
                 self.assertIsNone(
                     personal_re.search(text),
                     f"Found machine-specific absolute path in {path.name}",
                 )
+
+    def test_vizdoc_contract_suite(self) -> None:
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node is not installed")
+        res = subprocess.run(
+            [node, "--test", str(HERE / "test_vizdoc.mjs")],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, f"test_vizdoc.mjs failed:\n{res.stdout}\n{res.stderr}")
 
     def test_build_atlas_end_to_end(self) -> None:
         with tempfile.TemporaryDirectory(prefix="fdu-code-viz-atlas-") as tmp:
@@ -68,6 +82,7 @@ class TestCodeVizAtlas(unittest.TestCase):
             self.assertIn("hoverFill", html)
             self.assertIn("openFileReader", html)
             self.assertIn("renderDistBar", html)
+            self.assertIn("vizdoc-ir/1", html)
 
             match = re.search(
                 r'<script id="atlas-data" type="application/json">(.*?)</script>',
