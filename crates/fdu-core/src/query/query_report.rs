@@ -4714,7 +4714,13 @@ fn file_row_accessors<R: Fn(&FileRow) -> usize>(
         },
         count: |row: &FileRow| row.files.unwrap_or(1),
         time: |row: &FileRow| Some(row.times),
-        name: borrowed_name(|row: &FileRow| row.path.to_string_lossy()),
+        // The text `to_string_lossy` borrows for a UTF-8 path, which nearly every path is,
+        // found by `to_str`'s validator: the lossy decoder steps through a path byte by
+        // byte at every compared pair, which was 15% of a JSON listing's instructions on
+        // linux-v6.12.
+        name: borrowed_name(|row: &FileRow| {
+            row.path.to_str().map_or_else(|| row.path.to_string_lossy(), std::borrow::Cow::Borrowed)
+        }),
         content_metric: |row: &FileRow, _: &MetricDef| row.sort_value,
         rank,
     }
