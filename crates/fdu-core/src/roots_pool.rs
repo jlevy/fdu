@@ -438,10 +438,12 @@ mod tests {
     fn a_promotion_waits_for_the_shares_and_holds_new_ones_off() {
         use std::sync::atomic::AtomicBool;
         let pool = Pool::new(3, CALLER, None);
-        let whole = AtomicBool::new(false);
+        let (whole, late_shared) = (AtomicBool::new(false), AtomicBool::new(false));
         let (shared_tx, shared_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         std::thread::scope(|scope| {
+            // Owned here, so that a failed assertion lets root 0 finish rather than hang.
+            let release_tx = release_tx;
             // Root 0 holds a share until told to finish.
             let pool_ref = &pool;
             scope.spawn(move || {
@@ -464,15 +466,18 @@ mod tests {
             // Root 2 cannot take a share while the promotion waits.
             let late = scope.spawn(|| {
                 let _claimed = pool.claim().expect("root 2");
+                late_shared.store(true, Ordering::SeqCst);
                 assert!(!whole.load(Ordering::SeqCst), "a share beside the whole gate");
             });
             std::thread::sleep(Duration::from_millis(20));
+            assert!(!late_shared.load(Ordering::SeqCst), "a share taken while a promotion waits");
             assert!(!whole.load(Ordering::SeqCst), "promoted while a share was held");
             assert_eq!(pool.gate.lock().shared, 1, "only root 0's share");
             release_tx.send(()).expect("finish root 0");
             promoter.join().expect("the promotion ran");
             late.join().expect("root 2 ran after it");
         });
+        assert!(late_shared.load(Ordering::SeqCst), "root 2 took its share in the end");
         let state = pool.gate.lock();
         assert_eq!((state.shared, state.whole, state.waiting), (0, false, 0));
     }

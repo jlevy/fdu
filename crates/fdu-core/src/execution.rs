@@ -6198,6 +6198,11 @@ mod tests {
     /// threshold since, is promoted part-way through its reconciliation and answers, caches,
     /// and performs as the sequential route has it. As many roots as workers, so the pool is
     /// in its tail from the start.
+    ///
+    /// One new directory of new directories passes the threshold in its own listing, so the
+    /// reconciliation is handed over with them queued and the last of their own entries in
+    /// the batch not yet committed: the handover commits that batch before the caller's
+    /// workers read under them.
     #[test]
     fn a_root_grown_past_the_threshold_since_its_snapshot_answers_as_the_sequential_route() {
         let (_base, roots) = sized_roots(&[40, 12, 12, 12]);
@@ -6210,10 +6215,23 @@ mod tests {
             assert!(seeded.expect("seed").pending.join_all().is_empty(), "seeded");
         }
         sized_root(&roots.first().path.join("grown"), 3 * PROMOTE_ENTRIES);
+        // Not a multiple of any batch size, so the last of them are in the batch.
+        let fan = roots.first().path.join("fan");
+        for directory in 0..2 * PROMOTE_ENTRIES + 5 {
+            let directory = fan.join(format!("d{directory:05}"));
+            fs::create_dir_all(&directory).expect("fan directory");
+            fs::write(directory.join("f.rs"), b"fn fan() {}\n").expect("fan file");
+        }
+        // Read after the handover, by the caller's workers: two at once, where the sequential
+        // route's one worker never has two. Wave workers claim four directories at a time,
+        // so twelve span two claims in whichever wave holds most of them.
+        sided_root(&roots.first().path.join("pair"), 12);
         crate::test_support::settle_allocations(&roots.first().path);
+        let (_hook, _, meeting) = counting_rendezvous(&roots.first().path);
         let [in_pool, in_sequence] = [0, 1].map(|cache| under(caches[cache].path(), &delivery));
         assert_same_runs(&request, &pooled(&in_pool), &sequential(&in_sequence), "grown");
         assert_eq!(snapshots_in(caches[0].path(), &roots), snapshots_in(caches[1].path(), &roots));
+        assert!(meeting.0.lock().expect("meeting").1, "handed over to the caller's workers");
     }
 
     /// A failure before or after a promoted root fails the run as the sequential route fails
