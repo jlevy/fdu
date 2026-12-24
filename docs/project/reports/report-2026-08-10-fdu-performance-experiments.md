@@ -66,15 +66,15 @@ without it, is in [the platform tuning guide](../guides/platform-tuning.md).
 
 | platform | host | cache state | experiments |
 | --- | --- | --- | ---: |
-| Darwin 25.5.0, apfs | bare-metal | warm-steady | 99 |
+| Darwin 25.5.0, apfs | bare-metal | warm-steady | 100 |
 | Darwin 25.5.0, apfs | unrecorded | warm-steady | 57 |
 | Linux 6.12.94+, ext4 | virtualized | warm-steady | 18 |
 | Linux 6.18.44-fc-v49, ext4 | virtualized | warm-steady | 16 |
 | Linux 6.18.44-fc-v37, ext4 | virtualized | warm-steady | 11 |
+| Darwin 25.5.0, hfs | bare-metal | warm-steady | 7 |
 | Linux 6.18.44-fc-v114, ext4 | virtualized | warm-steady | 7 |
 | Linux 6.18.44-fc-v50, ext4 | virtualized | warm-steady | 7 |
 | Linux 6.18.5-fc-v20 | unrecorded | warm-steady | 7 |
-| Darwin 25.5.0, hfs | bare-metal | warm-steady | 6 |
 | Linux 6.18.44-fc-v21 | unrecorded | warm-steady | 2 |
 | Linux 6.18.44-fc-v22, ext4 | virtualized | warm-steady | 1 |
 | Linux 6.18.44-fc-v24, ext4 | virtualized | warm-steady | 1 |
@@ -318,6 +318,8 @@ dead end.
 | 244 | [Block 4 (H212): hardware CRC-32C and upfront arena reservation on snapshot load, save, and warm revalidate (rustup-toolchains)](#exp-244--block-4-h212-hardware-crc-32c-and-upfront-arena-reservation-on-snapshot-load-save-and-warm-revalidate-rustup-toolchains) | H212 | `warm-snapshot-load` | -5.4% | ✅ accepted |
 | 245 | [Block 5 (H216-H219): 96-byte Slot, arena fit, lazy unignored, sorted ExtTallyMap, compact snapshot load, and Q13 dead-serving retirement (rustup-toolchains)](#exp-245--block-5-h216-h219-96-byte-slot-arena-fit-lazy-unignored-sorted-exttallymap-compact-snapshot-load-and-q13-dead-serving-retirement-rustup-toolchains) | H216, H217, H218, H219 | `warm-snapshot-load` | -18.7% | ✅ accepted |
 | 246 | [Block 5 (H216-H219): warm all-units content sidecar and snapshot memory contraction validation (cargo-registry-src-frozen)](#exp-246--block-5-h216-h219-warm-all-units-content-sidecar-and-snapshot-memory-contraction-validation-cargo-registry-src-frozen) | H216, H217, H218, H219 | `all-units-cache-hit` | -7.2% | ✅ accepted |
+| 247 | [Block 6 (H220-H223): EntryId unfiltered row measures, borrowed macos_bulk listing, and zero-clone watch report (rustup-toolchains)](#exp-247--block-6-h220-h223-entryid-unfiltered-row-measures-borrowed-macos_bulk-listing-and-zero-clone-watch-report-rustup-toolchains) | H220, H221, H222, H223 | `row-measures-type-mix` | -18.7% | ✅ accepted |
+| 248 | [Block 6 (H222): shared multi-root worker pool and inline single-worker walk across 520 crate roots (cargo-crates-520-frozen)](#exp-248--block-6-h222-shared-multi-root-worker-pool-and-inline-single-worker-walk-across-520-crate-roots-cargo-crates-520-frozen) | H222, H221 | `roots-default-tree` | -52.1% | ✅ accepted |
 
 ## The experiments
 
@@ -7850,6 +7852,86 @@ across all 72 timed samples.
 Full record:
 [`exp-246-block-5-h216-h219-warm-all-units-content-sidecar-and-snapsho.md`](../experiments/exp-246-block-5-h216-h219-warm-all-units-content-sidecar-and-snapsho.md)
 
+### exp-247 — Block 6 (H220-H223): EntryId unfiltered row measures, borrowed macos_bulk listing, and zero-clone watch report (rustup-toolchains)
+
+✅ accepted · 2026-12-23 · H220, H221, H222, H223 · commit `93bd69e5a`
+
+Control: Block 5 reviewed engine (60cbbf736)
+
+Candidate: Block 6 EntryId row measures, borrowed macos_bulk, shared multi-root pool,
+zero-clone watch report (93bd69e5a)
+
+**`row-measures-type-mix`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 355.1 | 288.2 | -18.68% | [-23.76%, -16.05%] |
+| component (ms) | 100.7 | 25.2 | -74.97% | [-75.45%, -74.67%] |
+| cpu (ms) | 849.8 | 766.2 | -9.86% | [-12.63%, -5.57%] |
+| user (ms) | 273.8 | 196.8 | -28.04% | [-28.75%, -27.24%] |
+| system (ms) | 574.4 | 567.2 | -0.83% (n.s.) | [-5.53%, +5.68%] |
+| peak rss (MiB) | 51.1 | 29.3 | -43.36% | [-44.30%, -41.59%] |
+
+Other jobs, wall time: `aggregate-summary` +4.3% (n.s.), `cold-scan-index` -1.9% (n.s.),
+`default-tree` +0.1% (n.s.).
+
+Cost to carry: 1677 lines; no new dependencies; new failure mode: EntryId-keyed DFS
+pruning could miss target directories when ROOT is not displayed (caught and fixed via
+needed_dirs including target dir ids and pinned by unit test), and oversized macos_bulk
+scratch caps could pin per-worker RSS (mitigated by 8 KiB / 256-entry caps plus
+immediate trim_scratch).
+
+**Accepted:** Decisive 4.00x query speedup and RSS contraction on row-measures-type-mix
+(component 100.7 to 25.2 ms -74.97% [-75.45%, -74.67%], wall 355.1 to 288.2 ms -18.68%
+[-23.76%, -16.05%], peak RSS 51.1 to 29.3 MiB -43.36%, minor faults -40.37%, user CPU
+-28.04%); borrowed macos_bulk cut user CPU -16.91% on aggregate-summary, -13.21% on
+default-tree, and total CPU -5.79% on cold-scan-index with flat/noninferior RSS after
+tightening scratch caps to 8 KiB / 256 entries; zero-clone Session::report unit-verified
+for Tree and Volumes; exact digests and tallies across all 96 timed samples
+(uncontrolled host cpu_busy_pct 54.56%, load_1m 17.06 to 14.92).
+
+Full record:
+[`exp-247-block-6-h220-h223-entryid-unfiltered-row-measures-borrowed-m.md`](../experiments/exp-247-block-6-h220-h223-entryid-unfiltered-row-measures-borrowed-m.md)
+
+### exp-248 — Block 6 (H222): shared multi-root worker pool and inline single-worker walk across 520 crate roots (cargo-crates-520-frozen)
+
+✅ accepted · 2026-12-23 · H222, H221 · commit `93bd69e5a`
+
+Control: Block 5 reviewed engine (60cbbf736)
+
+Candidate: Block 6 shared bounded multi-root worker pool + inline single-worker walk
+(93bd69e5a)
+
+**`roots-default-tree`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 327.9 | 152.3 | -52.12% | [-54.76%, -43.54%] |
+| component (ms) | 315.1 | 143.1 | -53.54% | [-55.38%, -47.15%] |
+| cpu (ms) | 777.6 | 703.9 | -7.59% (n.s.) | [-10.00%, +2.51%] |
+| user (ms) | 105.6 | 54.2 | -48.68% | [-49.23%, -47.47%] |
+| system (ms) | 670.4 | 649.3 | -1.17% (n.s.) | [-3.78%, +10.97%] |
+| peak rss (MiB) | 21.2 | 21.7 | +2.05% (regression) | [+0.99%, +3.08%] |
+
+Other jobs, wall time: `roots-summary` -54.7%.
+
+Cost to carry: 1677 lines; no new dependencies; new failure mode: Companion multi-root
+validation of commit 93bd69e5a over 520 disjoint roots: parallel worker pool preserves
+deterministic request-order results, earliest-index failure and alias-overlap reporting,
+pre-failure snapshot saves only, and bounded thread budgets.
+
+**Accepted:** Resolves fdu-ich9 across 520 separate crate roots (--child-roots):
+roots-default-tree wall 327.9 to 152.3 ms (-52.12% [-54.76%, -43.54%], 2.15x), component
+-53.54%, user CPU -48.68%, minor faults -65.25%, invol ctx switches 16,932 to 1,452
+(-91.27%), adaptive SUPERIOR; roots-summary wall 305.5 to 137.2 ms (-54.67%
+[-55.53%, -54.26%], 2.23x), component -56.28%, user CPU -56.44%, peak RSS -0.16%, minor
+faults -68.70%, invol ctx switches 15,782 to 1,089 (-93.35%), adaptive SUPERIOR; exact
+tallies across all 48 timed samples (uncontrolled host cpu_busy_pct 41.51%, load_1m
+14.45 to 13.54).
+
+Full record:
+[`exp-248-block-6-h222-shared-multi-root-worker-pool-and-inline-single.md`](../experiments/exp-248-block-6-h222-shared-multi-root-worker-pool-and-inline-single.md)
+
 ## Absolute timings
 
 What each experiment’s primary job actually cost, in milliseconds, for the runs above.
@@ -8273,6 +8355,19 @@ state rather than a change.
 | 171 | macOS ignore-aware transient summary cuts peak RSS 58% on a tree with no .gitignore | `aggregate-summary` | 129.7 | 126.0 | -3.9% | ✅ accepted |
 | 172 | macOS whole-listing hold keeps only 17% RSS saving on wide directories | `aggregate-summary` | 119.4 | 122.4 | +2.9% | ↩︎ superseded |
 
+### rustup-toolchains (78,337 entries) — Darwin 25.5.0, apfs, bare-metal, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 245 | Block 5 (H216-H219): 96-byte Slot, arena fit, lazy unignored, sorted ExtTallyMap, compact snapshot load, and Q13 dead-serving retirement (rustup-toolchains) | `warm-snapshot-load` | 244.1 | 192.1 | -18.7% | ✅ accepted |
+| 247 | Block 6 (H220-H223): EntryId unfiltered row measures, borrowed macos_bulk listing, and zero-clone watch report (rustup-toolchains) | `row-measures-type-mix` | 355.1 | 288.2 | -18.7% | ✅ accepted |
+
+### cargo-crates-520-frozen (32,523 entries) — Darwin 25.5.0, hfs, bare-metal, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 248 | Block 6 (H222): shared multi-root worker pool and inline single-worker walk across 520 crate roots (cargo-crates-520-frozen) | `roots-default-tree` | 327.9 | 152.3 | -52.1% | ✅ accepted |
+
 ### cargo-registry-src (13,020 entries) — Linux 6.18.44-fc-v21, unrecorded, warm-steady
 
 | # | experiment | job | before | after | change | verdict |
@@ -8416,12 +8511,6 @@ state rather than a change.
 | # | experiment | job | before | after | change | verdict |
 | --- | --- | --- | ---: | ---: | ---: | --- |
 | 105 | Post-0.1.0 uncontrolled baseline on the rustup store | `default-tree` | 149.8 | — | — | 📏 baseline |
-
-### rustup-toolchains (78,337 entries) — Darwin 25.5.0, apfs, bare-metal, warm-steady
-
-| # | experiment | job | before | after | change | verdict |
-| --- | --- | --- | ---: | ---: | ---: | --- |
-| 245 | Block 5 (H216-H219): 96-byte Slot, arena fit, lazy unignored, sorted ExtTallyMap, compact snapshot load, and Q13 dead-serving retirement (rustup-toolchains) | `warm-snapshot-load` | 244.1 | 192.1 | -18.7% | ✅ accepted |
 
 ### selfhost-content (307 entries) — Darwin 25.5.0, apfs, unrecorded, warm-steady
 

@@ -528,12 +528,26 @@ impl Session {
     /// the future. The windows the request selects by do not move: they were resolved to
     /// absolute bounds when it was built, and only the age reference is re-read.
     pub fn report(&self, generated_at: std::time::SystemTime) -> Result<Report> {
-        let index = self.index.snapshot()?;
         let request = self.request_at(generated_at);
         // Each answer observes capacity anew when it shows `volumes`. A watch answers when
-        // its tree changes, so free space is read then, not as it moves.
-        let capacity = crate::query::observe_volumes(&[&index], &request);
-        crate::query::report(&index, &request, generated_at, capacity.as_ref())
+        // its tree changes, so free space is read then, not as it moves. Release the index
+        // read guard around the filesystem calls, just as `OpenedIndex` does, and borrow
+        // the index directly instead of cloning it (`fdu-xhge`, H223).
+        let capacity = if request.query.views.contains(&crate::query::ViewSpec::Volumes) {
+            let root_path = self.index.read_with(|index| index.root_path().to_path_buf())?;
+            let live = crate::query::root_devices([root_path.as_path()]);
+            let (root_devices, entries) = self.index.read_with(|index| {
+                let root_devices = crate::query::root_keys(&[index], &live);
+                let entries = crate::query::volume_entries(&[index], &root_devices);
+                (root_devices, entries)
+            })?;
+            Some(crate::query::observe_entries(root_devices, &live, &entries))
+        } else {
+            None
+        };
+        self.index.read_with(|index| {
+            crate::query::report(index, &request, generated_at, capacity.as_ref())
+        })?
     }
 
     /// The session's request, read at `at`: the same question, with its ages measured
@@ -2474,6 +2488,85 @@ mod tests {
                     &format!("seed {seed:#x}, step {step}, trace {trace:?}"),
                 );
             }
+        }
+    }
+
+    #[test]
+    fn session_report_without_index_clone_matches_snapshot_report_including_volumes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("sub")).expect("dir");
+        std::fs::write(dir.path().join("a.rs"), b"fn main() {}\n").expect("file");
+        std::fs::write(dir.path().join("sub/b.txt"), b"hello world").expect("file");
+
+        for views in [
+            vec![crate::query::ViewSpec::Tree],
+            vec![crate::query::ViewSpec::Tree, crate::query::ViewSpec::Volumes],
+        ] {
+            let includes_volumes = views.contains(&crate::query::ViewSpec::Volumes);
+            let query = Query { views, ..Query::default() };
+            let (session, _sender) = scripted_session(dir.path(), query);
+            let at = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+            let mut live = session.report(at).expect("live read_with report");
+            let snapshot = session.index.snapshot().expect("snapshot");
+            let request = session.request_at(at);
+            let capacity = crate::query::observe_volumes(&[&snapshot], &request);
+            let mut expected =
+                crate::query::report(&snapshot, &request, at, capacity.as_ref()).expect("expected");
+            take_observation_instants(&mut live);
+            take_observation_instants(&mut expected);
+            if includes_volumes {
+                let mut live_volumes = None;
+                let mut expected_volumes = None;
+                for section in &mut live.sections {
+                    if let crate::query::Section::Volumes(section) = section {
+                        live_volumes = Some(
+                            section
+                                .rows
+                                .iter()
+                                .map(|row| {
+                                    (
+                                        row.device,
+                                        row.path.clone(),
+                                        row.counted.files,
+                                        row.counted.bytes,
+                                        row.capacity.is_some(),
+                                    )
+                                })
+                                .collect::<Vec<_>>(),
+                        );
+                        section.rows.clear();
+                    }
+                }
+                for section in &mut expected.sections {
+                    if let crate::query::Section::Volumes(section) = section {
+                        expected_volumes = Some(
+                            section
+                                .rows
+                                .iter()
+                                .map(|row| {
+                                    (
+                                        row.device,
+                                        row.path.clone(),
+                                        row.counted.files,
+                                        row.counted.bytes,
+                                        row.capacity.is_some(),
+                                    )
+                                })
+                                .collect::<Vec<_>>(),
+                        );
+                        section.rows.clear();
+                    }
+                }
+                assert!(live_volumes.as_ref().is_some_and(|rows| !rows.is_empty()));
+                assert_eq!(live_volumes, expected_volumes);
+            }
+            let live_json =
+                crate::report_format::render(&live, crate::report_format::Format::Json, false)
+                    .expect("live json");
+            let expected_json =
+                crate::report_format::render(&expected, crate::report_format::Format::Json, false)
+                    .expect("expected json");
+            assert_eq!(live_json, expected_json);
         }
     }
 }

@@ -269,6 +269,26 @@ impl Progress {
         self.cells.root.0.store(packed, Ordering::Relaxed);
     }
 
+    /// Monotonically advance the active root position for a parallel multi-root walk over
+    /// `count` roots so live pollers never see `ProgressSnapshot::root` move backwards.
+    pub(crate) fn enter_root_monotonic(&self, position: usize, count: usize) {
+        let half = |value: usize| u64::try_from(value).unwrap_or(u64::MAX).min(u64::from(u32::MAX));
+        let count_low = half(count);
+        let packed = (half(position.saturating_add(1)) << 32) | count_low;
+        let mut current = self.cells.root.0.load(Ordering::Relaxed);
+        while current == 0 || (current & u64::from(u32::MAX)) != count_low || packed > current {
+            match self.cells.root.0.compare_exchange_weak(
+                current,
+                packed,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
     /// Begin a second pass at `phase`, with the walk counters back at zero.
     ///
     /// Only a watch start runs two passes: its closing verification walks the tree again,
@@ -398,6 +418,15 @@ mod tests {
         let snapshot = progress.snapshot();
         assert_eq!((snapshot.root, snapshot.analysis), (Some((2, 3)), Some((2, 7))));
         assert!(format!("{progress:?}").ends_with("analysis: Some((2, 7)), root: (2, 3) }"));
+
+        // Monotonic root updates ignore out-of-order lower positions within the same count.
+        let parallel = Progress::new();
+        parallel.enter_root_monotonic(5, 12);
+        assert_eq!(parallel.snapshot().root, Some((5, 12)));
+        parallel.enter_root_monotonic(2, 12);
+        assert_eq!(parallel.snapshot().root, Some((5, 12)));
+        parallel.enter_root_monotonic(9, 12);
+        assert_eq!(parallel.snapshot().root, Some((9, 12)));
     }
 
     #[test]

@@ -675,6 +675,22 @@ impl TypeRegistry {
             .or_else(|| key.rsplit_once('.').and_then(|(_, suffix)| self.by_extension.get(suffix)))
     }
 
+    /// Classify one filename's `(file_type, family)` without inspecting content or path
+    /// flags, matching [`classify_with`]`(self, path, None)` on `file_type` and `family`.
+    pub(crate) fn classify_type_and_family(&self, name: &OsStr) -> (FileTypeId, ContentFamily) {
+        if let Some(rule) = name.to_str().and_then(|name| self.by_filename(name)) {
+            return (rule_file_type_id(rule), rule.family);
+        }
+        if let Some((_, rule)) = self.extension_match(name) {
+            return (rule_file_type_id(rule), rule.family);
+        }
+        let file_type = derive_ext(name).map_or_else(
+            || FileTypeId(Cow::Borrowed("unknown")),
+            |ext| FileTypeId(Cow::Owned(format!("unknown:{ext}"))),
+        );
+        (file_type, ContentFamily::Unknown)
+    }
+
     /// Every stable type identifier it can produce, in manifest order.
     pub fn type_ids(&self) -> impl Iterator<Item = &str> {
         self.rules.iter().map(|rule| rule.id.as_ref())
@@ -936,15 +952,17 @@ pub fn classify_with(
     with_flags(path, Some(prefix), classification)
 }
 
+fn rule_file_type_id(rule: &TypeRule) -> FileTypeId {
+    FileTypeId(rule.static_id.map_or_else(|| Cow::Owned(rule.id.to_string()), Cow::Borrowed))
+}
+
 fn classified(
     rule: &TypeRule,
     source: DetectionSource,
     confidence: DetectionConfidence,
 ) -> Classification {
     Classification {
-        file_type: FileTypeId(
-            rule.static_id.map_or_else(|| Cow::Owned(rule.id.to_string()), Cow::Borrowed),
-        ),
+        file_type: rule_file_type_id(rule),
         family: rule.family,
         source,
         confidence,

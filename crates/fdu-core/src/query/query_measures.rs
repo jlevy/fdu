@@ -545,7 +545,8 @@ struct RowTally {
 /// from the files the selection counts.
 pub(super) struct RowTallies {
     measuring: RowMeasuring,
-    slots: HashMap<Vec<u8>, RowTally>,
+    tallies: Vec<Option<RowTally>>,
+    slots: HashMap<Vec<u8>, usize>,
 }
 
 impl RowTallies {
@@ -555,28 +556,89 @@ impl RowTallies {
         rows: impl Iterator<Item = (&'p Path, EntryKind)>,
     ) -> Self {
         let analysis = measuring.analysis;
-        let slots = rows
-            // A type mix alone has no value on a non-directory row, so it must not
-            // allocate a tally there or send files through discarded accumulation.
-            .filter(|(_, kind)| measuring.metrics || *kind == EntryKind::Dir)
-            .map(|(path, kind)| {
-                let tally = RowTally {
-                    measures: Populations::empty(analysis),
-                    estimates: analysis
-                        .includes_words()
-                        .then(|| Box::new((Estimate::empty(analysis), Estimate::empty(analysis)))),
-                    unknown: false,
-                    types: (kind == EntryKind::Dir && measuring.type_mix.is_some())
-                        .then(BTreeMap::new),
-                };
-                (path.as_os_str().as_encoded_bytes().to_vec(), tally)
-            })
-            .collect();
-        Self { measuring, slots }
+        let mut tallies = Vec::new();
+        let mut slots = HashMap::new();
+        // A type mix alone has no value on a non-directory row, so it must not
+        // allocate a tally there or send files through discarded accumulation.
+        for (path, kind) in rows.filter(|(_, kind)| measuring.metrics || *kind == EntryKind::Dir) {
+            let key = path.as_os_str().as_encoded_bytes().to_vec();
+            let tally = RowTally {
+                measures: Populations::empty(analysis),
+                estimates: analysis
+                    .includes_words()
+                    .then(|| Box::new((Estimate::empty(analysis), Estimate::empty(analysis)))),
+                unknown: false,
+                types: (kind == EntryKind::Dir && measuring.type_mix.is_some()).then(BTreeMap::new),
+            };
+            if let Some(&slot) = slots.get(&key) {
+                tallies[slot] = Some(tally);
+            } else {
+                let slot = tallies.len();
+                tallies.push(Some(tally));
+                slots.insert(key, slot);
+            }
+        }
+        Self { measuring, tallies, slots }
     }
 
     pub(super) fn is_empty(&self) -> bool {
         self.slots.is_empty()
+    }
+
+    /// Direct slot index for a displayed row at `path`, if it carries a requested measure.
+    pub(super) fn slot_of(&self, path: &Path) -> Option<usize> {
+        self.slots.get(bytes_of(path)).copied()
+    }
+
+    /// Add one counted regular file directly into pre-resolved ancestor directory slots
+    /// (`active_slots`) and an optional file-row slot (`extra_slot`), avoiding per-file
+    /// path construction and ancestor hash-table lookups (`H220`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn add_file_to_slots<'a>(
+        &mut self,
+        active_slots: &[usize],
+        extra_slot: Option<usize>,
+        bytes: u64,
+        allocated: u64,
+        ignored: Option<bool>,
+        record: impl FnOnce() -> Option<&'a FileAnalysis>,
+        classify: impl FnOnce() -> (FileTypeId, ContentFamily),
+    ) {
+        if active_slots.is_empty() && extra_slot.is_none() {
+            return;
+        }
+        let measuring = self.measuring;
+        let record = record();
+        let mut classification: Option<(FileTypeId, ContentFamily)> = None;
+        let mut classify = Some(classify);
+        let needs_word_type = measuring.analysis.includes_words()
+            && record.and_then(|r| r.words).and_then(AnalyzerOutcome::value).is_some();
+        let file_type = if needs_word_type {
+            classification
+                .get_or_insert_with(|| {
+                    classify.take().expect("a counted file is classified at most once")()
+                })
+                .0
+                .as_str()
+        } else {
+            ""
+        };
+        let values = FileValues::of(measuring.analysis, bytes, allocated, record, file_type);
+        let unignored = ignored == Some(false);
+        let unknown = ignored.is_none();
+        for slot in active_slots.iter().copied().chain(extra_slot) {
+            let Some(tally) = self.tallies[slot].as_mut() else { continue };
+            accumulate_tally(
+                tally,
+                measuring,
+                &values,
+                unignored,
+                unknown,
+                record,
+                &mut classification,
+                &mut classify,
+            );
+        }
     }
 
     /// Add one counted regular file into every displayed row among its ancestors, itself
@@ -593,14 +655,19 @@ impl RowTallies {
         let measuring = self.measuring;
         let mut record_lookup = Some(record);
         let mut resolved_record: Option<Option<&'a FileAnalysis>> = None;
-        let mut classify = Some(classify);
+        let mut classify = Some(move || {
+            let named = classify();
+            (named.file_type, named.family)
+        });
         // Computed at the first displayed ancestor, so a file no row counts costs only the
         // lookups that find none -- neither `held.file()` nor `index.classify()` runs.
         let mut found: Option<FileValues> = None;
-        let mut classification = None;
+        let mut classification: Option<(FileTypeId, ContentFamily)> = None;
         let unignored = ignored == Some(false);
+        let unknown = ignored.is_none();
         for ancestor in path.ancestors() {
-            let Some(tally) = self.slots.get_mut(bytes_of(ancestor)) else { continue };
+            let Some(&slot) = self.slots.get(bytes_of(ancestor)) else { continue };
+            let Some(tally) = self.tallies[slot].as_mut() else { continue };
             let record = *resolved_record.get_or_insert_with(|| {
                 record_lookup.take().expect("a counted file looks up its record at most once")()
             });
@@ -614,41 +681,23 @@ impl RowTallies {
                         .get_or_insert_with(|| {
                             classify.take().expect("a counted file is classified at most once")()
                         })
-                        .file_type
+                        .0
                         .as_str()
                 } else {
                     ""
                 };
                 FileValues::of(measuring.analysis, bytes, allocated, record, file_type)
             });
-            tally.measures.add(values, unignored);
-            if let Some(estimates) = &mut tally.estimates {
-                estimates.0.add(values);
-                if unignored {
-                    estimates.1.add(values);
-                }
-            }
-            tally.unknown |= ignored.is_none();
-            if let Some(types) = &mut tally.types {
-                // Document-word projection and metric sorting remain name-based. Only
-                // the mix follows the file row's retained detection and fallback, so a
-                // file with a retained content record never needs `index.classify` here.
-                let (file_type, family) = if let Some(record) = record {
-                    (&record.detection.file_type, record.detection.family)
-                } else {
-                    let named = classification.get_or_insert_with(|| {
-                        classify.take().expect("a counted file is classified at most once")()
-                    });
-                    (&named.file_type, named.family)
-                };
-                if let Some((_, populations)) = types.get_mut(file_type) {
-                    populations.add(values, unignored);
-                } else {
-                    let mut populations = Populations::empty(measuring.analysis);
-                    populations.add(values, unignored);
-                    types.insert(file_type.clone(), (family, populations));
-                }
-            }
+            accumulate_tally(
+                tally,
+                measuring,
+                values,
+                unignored,
+                unknown,
+                record,
+                &mut classification,
+                &mut classify,
+            );
         }
     }
 
@@ -658,7 +707,8 @@ impl RowTallies {
     /// A file row carries no type mix: its classification is its type. `None` when the
     /// row has nothing the request asked for: a file row under a type mix alone.
     pub(super) fn finish(&mut self, path: &Path, known: bool) -> Option<Box<RowMeasures>> {
-        let tally = self.slots.remove(bytes_of(path))?;
+        let slot = self.slots.remove(bytes_of(path))?;
+        let tally = self.tallies[slot].take()?;
         let known = known && !tally.unknown;
         let measures = tally.measures.finish(known);
         let type_mix = match (self.measuring.type_mix, tally.types) {
@@ -675,6 +725,49 @@ impl RowTallies {
         };
         let any = row.metrics.is_some() || row.estimates.is_some() || row.type_mix.is_some();
         any.then(|| Box::new(row))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn accumulate_tally<F>(
+    tally: &mut RowTally,
+    measuring: RowMeasuring,
+    values: &FileValues,
+    unignored: bool,
+    unknown: bool,
+    record: Option<&FileAnalysis>,
+    classification: &mut Option<(FileTypeId, ContentFamily)>,
+    classify: &mut Option<F>,
+) where
+    F: FnOnce() -> (FileTypeId, ContentFamily),
+{
+    tally.measures.add(values, unignored);
+    if let Some(estimates) = &mut tally.estimates {
+        estimates.0.add(values);
+        if unignored {
+            estimates.1.add(values);
+        }
+    }
+    tally.unknown |= unknown;
+    if let Some(types) = &mut tally.types {
+        // Document-word projection and metric sorting remain name-based. Only
+        // the mix follows the file row's retained detection and fallback, so a
+        // file with a retained content record never needs `index.classify` here.
+        let (file_type, family) = if let Some(record) = record {
+            (&record.detection.file_type, record.detection.family)
+        } else {
+            let (file_type, family) = classification.get_or_insert_with(|| {
+                classify.take().expect("a counted file is classified at most once")()
+            });
+            (&*file_type, *family)
+        };
+        if let Some((_, populations)) = types.get_mut(file_type) {
+            populations.add(values, unignored);
+        } else {
+            let mut populations = Populations::empty(measuring.analysis);
+            populations.add(values, unignored);
+            types.insert(file_type.clone(), (family, populations));
+        }
     }
 }
 
@@ -789,7 +882,7 @@ mod tests {
                 .expect("type mix requested");
             let mut file_only = RowTallies::new(measuring, [(path, EntryKind::File)].into_iter());
             assert_eq!(file_only.is_empty(), !analysis.is_enabled());
-            assert!(file_only.slots.values().all(|slot| slot.types.is_none()));
+            assert!(file_only.tallies.iter().flatten().all(|slot| slot.types.is_none()));
             file_only.add_file(
                 path,
                 12,
