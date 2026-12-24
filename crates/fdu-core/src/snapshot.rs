@@ -288,7 +288,8 @@ pub fn save(index: &Index, path: &Path) -> Result<()> {
 
     // Pre-order, so a parent's record always precedes its children's and the loader can
     // rebuild the tree in one forward pass with no fixups.
-    let mut records: Vec<(u32, EntryId)> = Vec::new();
+    let estimated_entries = usize::try_from(index.len()).unwrap_or(0);
+    let mut records: Vec<(u32, EntryId)> = Vec::with_capacity(estimated_entries);
     let mut stack: Vec<(u32, EntryId)> = vec![(NO_PARENT, EntryId::ROOT)];
     while let Some((parent_slot, id)) = stack.pop() {
         let slot = u32::try_from(records.len())
@@ -304,6 +305,9 @@ pub fn save(index: &Index, path: &Path) -> Result<()> {
 
     let count = u64::try_from(records.len())
         .map_err(|_| Error::Snapshot("snapshot entry count overflow".into()))?;
+    if let Some(cap) = records.len().checked_mul(72).and_then(|n| n.checked_add(28)) {
+        let _ = buf.try_reserve(cap);
+    }
     buf.extend_from_slice(&count.to_le_bytes());
 
     for (parent_slot, id) in records {
@@ -525,13 +529,21 @@ fn load_with_types_and_size_limit(
     // corruption: the parser may do work before the mismatch is known, and the
     // result is then discarded. Structural corruption is caught by the parser's own
     // bounds and consistency checks exactly as before, fail-closed either way.
-    let mut reader = Crc32cReader::new(BufReader::new(file.take(payload_len)));
+    // Buffer outside the CRC reader so slicing-by-8 hashes 64 KiB refills instead of
+    // per-field 1-, 4-, and 8-byte reads. `file.take(payload_len)` bounds the stream to
+    // the payload, and a successful `parse_stream` reads until EOF, so the running digest
+    // still covers every payload byte identically.
+    let mut reader = BufReader::with_capacity(64 * 1024, Crc32cReader::new(file.take(payload_len)));
     let outcome = parse_stream(&mut reader, payload_len, types, wanted);
     match outcome {
         Ok(outcome) => {
             // A successful parse consumed every payload byte (the trailing-byte check
             // proves it), so the running digest covers the whole image.
-            if reader.finish() == expected_checksum { Ok(outcome) } else { Ok(LoadOutcome::Absent) }
+            if reader.into_inner().finish() == expected_checksum {
+                Ok(outcome)
+            } else {
+                Ok(LoadOutcome::Absent)
+            }
         }
         Err(ParseError::Invalid) => Ok(LoadOutcome::Absent),
         Err(ParseError::Io(source)) => Err(Error::io(path, source)),
@@ -873,14 +885,7 @@ fn parse_stream(
         let parent_slot = read_u32(reader)?;
         let kind = EntryKind::from_u8(read_u8(reader)?).ok_or(ParseError::Invalid)?;
         let name = read_os_string(reader)?;
-        let attrs = Attrs {
-            size: read_u64(reader)?,
-            allocated: read_u64(reader)?,
-            mtime_ns: read_i64(reader)?,
-            ctime_ns: read_i64(reader)?,
-            inode: read_u64(reader)?,
-            dev: read_u64(reader)?,
-        };
+        let attrs = read_attrs(reader)?;
 
         if parent_slot == NO_PARENT {
             if slot != 0 || kind != EntryKind::Dir || !name.is_empty() {
@@ -1079,9 +1084,31 @@ fn read_control_bytes(reader: &mut impl Read) -> ParseResult<Vec<u8>> {
     }
 }
 
+fn read_attrs(reader: &mut impl Read) -> ParseResult<Attrs> {
+    let raw = read_array::<_, 48>(reader)?;
+    Ok(Attrs {
+        size: u64::from_le_bytes([raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]]),
+        allocated: u64::from_le_bytes([
+            raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15],
+        ]),
+        mtime_ns: i64::from_le_bytes([
+            raw[16], raw[17], raw[18], raw[19], raw[20], raw[21], raw[22], raw[23],
+        ]),
+        ctime_ns: i64::from_le_bytes([
+            raw[24], raw[25], raw[26], raw[27], raw[28], raw[29], raw[30], raw[31],
+        ]),
+        inode: u64::from_le_bytes([
+            raw[32], raw[33], raw[34], raw[35], raw[36], raw[37], raw[38], raw[39],
+        ]),
+        dev: u64::from_le_bytes([
+            raw[40], raw[41], raw[42], raw[43], raw[44], raw[45], raw[46], raw[47],
+        ]),
+    })
+}
+
 #[cfg(unix)]
 fn read_os_string(reader: &mut impl Read) -> ParseResult<OsString> {
-    Ok(os_string_from_bytes(&read_bytes(reader)?))
+    Ok(std::os::unix::ffi::OsStringExt::from_vec(read_bytes(reader)?))
 }
 
 #[cfg(not(unix))]
@@ -1211,12 +1238,6 @@ pub(crate) fn put_os_str(buf: &mut Vec<u8>, value: &OsStr) -> Result<()> {
         .to_str()
         .ok_or_else(|| Error::Snapshot("path is not valid UTF-8 on this platform".into()))?;
     put_bytes(buf, text.as_bytes())
-}
-
-#[cfg(unix)]
-fn os_string_from_bytes(bytes: &[u8]) -> OsString {
-    use std::os::unix::ffi::OsStringExt;
-    OsString::from_vec(bytes.to_vec())
 }
 
 #[cfg(windows)]
@@ -4229,5 +4250,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn multi_refill_snapshot_round_trip_and_second_refill_crc_corruption() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let snap = dir.path().join("large.fdu");
+        let mut index = Index::new(dir.path());
+        // >1,200 entries * ~72 bytes > 86 KiB, spanning multiple 64 KiB BufReader refills.
+        let ops: Vec<_> = (0..1_200_u64)
+            .map(|i| Op::Upsert {
+                path: PathBuf::from(format!("entry_{i:05}_padding_name.txt")),
+                kind: EntryKind::File,
+                attrs: Attrs {
+                    size: i * 17,
+                    allocated: 4096,
+                    mtime_ns: 1_700_000_000_000_000_000 + i64::try_from(i).expect("i64"),
+                    ctime_ns: 1_700_000_000_000_000_000,
+                    inode: i + 100,
+                    dev: 1,
+                },
+            })
+            .collect();
+        index.apply(&crate::Observation::new(ops)).expect("apply");
+        save(&index, &snap).expect("save");
+        let raw = std::fs::read(&snap).expect("read snapshot");
+        assert!(raw.len() > 64 * 1024, "snapshot must span multiple 64 KiB BufReader refills");
+
+        let loaded = load(&snap).expect("load").expect("present");
+        assert_eq!(loaded.len(), index.len());
+
+        // Flip 1 bit inside the second 64 KiB refill window; CRC-32C must reject it.
+        let mut corrupt = raw;
+        corrupt[70 * 1024] ^= 0x01;
+        std::fs::write(&snap, corrupt).expect("write corrupt");
+        assert!(load(&snap).expect("clean miss").is_none());
     }
 }

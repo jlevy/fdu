@@ -2,34 +2,47 @@
 
 use std::fmt;
 
+/// Case-insensitive check for YAML 1.1 reserved booleans, null, and float words without
+/// allocating a lowercased `String` on every emitted scalar.
+fn is_yaml11_reserved(value: &str) -> bool {
+    if value.len() > 5 {
+        return false;
+    }
+    value.eq_ignore_ascii_case("true")
+        || value.eq_ignore_ascii_case("false")
+        || value.eq_ignore_ascii_case("null")
+        || value.eq_ignore_ascii_case("yes")
+        || value.eq_ignore_ascii_case("no")
+        || value.eq_ignore_ascii_case("on")
+        || value.eq_ignore_ascii_case("off")
+        || value.eq_ignore_ascii_case("y")
+        || value.eq_ignore_ascii_case("n")
+        || value == "~"
+        || value.eq_ignore_ascii_case(".inf")
+        || value.eq_ignore_ascii_case(".nan")
+}
+
 /// Whether YAML 1.1 and 1.2 both resolve `value` as the same string.
 pub(crate) fn is_plain_safe(value: &str) -> bool {
-    let dot_safe = !value.starts_with('.')
-        || value.starts_with("./")
-        || value.starts_with("../")
-        || value.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic);
-    !value.is_empty()
-        && value
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '/' | '-' | '+'))
-        && !value.starts_with(|ch: char| ch.is_ascii_digit() || matches!(ch, '-' | '+'))
-        && dot_safe
+    let bytes = value.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if first.is_ascii_digit() || matches!(first, b'-' | b'+') {
+        return false;
+    }
+    if first == b'.'
+        && !value.starts_with("./")
+        && !value.starts_with("../")
+        && !bytes.get(1).is_some_and(u8::is_ascii_alphabetic)
+    {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-' | b'+'))
+        && !is_yaml11_reserved(value)
         && !is_yaml11_exponent_float(value)
-        && !matches!(
-            value.to_ascii_lowercase().as_str(),
-            "true"
-                | "false"
-                | "null"
-                | "yes"
-                | "no"
-                | "on"
-                | "off"
-                | "y"
-                | "n"
-                | "~"
-                | ".inf"
-                | ".nan"
-        )
 }
 
 /// Whether YAML 1.1 reads `value` as an exponent float.
@@ -57,44 +70,140 @@ fn is_yaml11_exponent_float(value: &str) -> bool {
         && digits_or_underscores(fraction)
 }
 
-/// Append one JSON string, escaping the YAML-forbidden characters too.
+/// Write `depth * 2` indentation spaces in chunks rather than two bytes per loop.
+pub(crate) fn write_indent(out: &mut impl fmt::Write, depth: usize) {
+    const SPACES: &str = "                                ";
+    let mut remaining = depth.saturating_mul(2);
+    while remaining > 0 {
+        let take = remaining.min(SPACES.len());
+        let _ = out.write_str(&SPACES[..take]);
+        remaining -= take;
+    }
+}
+
+/// Format an unsigned 64-bit integer into a stack buffer and emit it in one write.
+pub(crate) fn write_u64(out: &mut impl fmt::Write, mut value: u64) {
+    let mut buf = [0u8; 20];
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    if let Ok(text) = std::str::from_utf8(&buf[pos..]) {
+        let _ = out.write_str(text);
+    }
+}
+
+/// Format a signed 64-bit integer into a stack buffer and emit it in one write.
+pub(crate) fn write_i64(out: &mut impl fmt::Write, value: i64) {
+    let mut buf = [0u8; 21];
+    let mut pos = buf.len();
+    let mut abs = value.unsigned_abs();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (abs % 10) as u8;
+        abs /= 10;
+        if abs == 0 {
+            break;
+        }
+    }
+    if value < 0 {
+        pos -= 1;
+        buf[pos] = b'-';
+    }
+    if let Ok(text) = std::str::from_utf8(&buf[pos..]) {
+        let _ = out.write_str(text);
+    }
+}
+
+/// Format a signed 128-bit integer into a stack buffer and emit it in one write.
+pub(crate) fn write_i128(out: &mut impl fmt::Write, value: i128) {
+    let mut buf = [0u8; 40];
+    let mut pos = buf.len();
+    let mut abs = value.unsigned_abs();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (abs % 10) as u8;
+        abs /= 10;
+        if abs == 0 {
+            break;
+        }
+    }
+    if value < 0 {
+        pos -= 1;
+        buf[pos] = b'-';
+    }
+    if let Ok(text) = std::str::from_utf8(&buf[pos..]) {
+        let _ = out.write_str(text);
+    }
+}
+
+/// Append one JSON string, escaping the YAML-forbidden characters too, while flushing
+/// clean runs in bulk rather than calling `write_char` per character.
 pub(crate) fn write_json_string(out: &mut impl fmt::Write, text: &str) {
-    let _ = out.write_char('"');
-    for ch in text.chars() {
-        match ch {
-            '"' => {
-                let _ = out.write_str("\\\"");
+    let _ = out.write_str("\"");
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if byte < 0x80 {
+            let escaped = match byte {
+                b'"' => Some("\\\""),
+                b'\\' => Some("\\\\"),
+                0x08 => Some("\\b"),
+                0x0c => Some("\\f"),
+                b'\n' => Some("\\n"),
+                b'\r' => Some("\\r"),
+                b'\t' => Some("\\t"),
+                0x00..=0x1f | 0x7f => {
+                    if start < i {
+                        let _ = out.write_str(&text[start..i]);
+                    }
+                    let _ = write!(out, "\\u{byte:04x}");
+                    i += 1;
+                    start = i;
+                    continue;
+                }
+                _ => None,
+            };
+            if let Some(replacement) = escaped {
+                if start < i {
+                    let _ = out.write_str(&text[start..i]);
+                }
+                let _ = out.write_str(replacement);
+                i += 1;
+                start = i;
+            } else {
+                i += 1;
             }
-            '\\' => {
-                let _ = out.write_str("\\\\");
-            }
-            '\u{8}' => {
-                let _ = out.write_str("\\b");
-            }
-            '\u{c}' => {
-                let _ = out.write_str("\\f");
-            }
-            '\n' => {
-                let _ = out.write_str("\\n");
-            }
-            '\r' => {
-                let _ = out.write_str("\\r");
-            }
-            '\t' => {
-                let _ = out.write_str("\\t");
-            }
-            ch if (ch as u32) < 0x20
-                || ('\u{7f}'..='\u{9f}').contains(&ch)
-                || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}') =>
+        } else {
+            let Some(ch) = text[i..].chars().next() else {
+                break;
+            };
+            let len = ch.len_utf8();
+            if ('\u{7f}'..='\u{9f}').contains(&ch)
+                || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}')
             {
+                if start < i {
+                    let _ = out.write_str(&text[start..i]);
+                }
                 let _ = write!(out, "\\u{:04x}", ch as u32);
-            }
-            ch => {
-                let _ = out.write_char(ch);
+                i += len;
+                start = i;
+            } else {
+                i += len;
             }
         }
     }
-    let _ = out.write_char('"');
+    if start < bytes.len() {
+        let _ = out.write_str(&text[start..]);
+    }
+    let _ = out.write_str("\"");
 }
 
 /// Append one scalar that round-trips as a string in strict YAML 1.1 and 1.2.
@@ -332,5 +441,29 @@ mod tests {
         sink.event(Event::EndSeq);
         let yaml = sink.finish();
         assert_eq!(yaml, include_str!("../testdata/yaml-scalar-corpus.yaml"));
+    }
+
+    #[test]
+    fn stack_integer_and_indent_helpers_match_display_across_extremes() {
+        for value in [0u64, 1, 9, 10, 999, u64::MAX] {
+            let mut out = String::new();
+            write_u64(&mut out, value);
+            assert_eq!(out, value.to_string());
+        }
+        for value in [i64::MIN, -1, 0, 1, i64::MAX] {
+            let mut out = String::new();
+            write_i64(&mut out, value);
+            assert_eq!(out, value.to_string());
+        }
+        for value in [i128::MIN, -1, 0, 1, i128::MAX] {
+            let mut out = String::new();
+            write_i128(&mut out, value);
+            assert_eq!(out, value.to_string());
+        }
+        for depth in [0usize, 1, 16, 17, 40] {
+            let mut out = String::new();
+            write_indent(&mut out, depth);
+            assert_eq!(out, "  ".repeat(depth));
+        }
     }
 }
