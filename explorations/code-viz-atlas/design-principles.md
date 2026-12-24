@@ -105,18 +105,25 @@ VizDoc preview cards on dense canvases (`tooltip_dock.js`):
 
 ## 5. Restrained Motion and Identity-Preserving Hover
 
-Borrowed from `metabrowser`’s motion and data-mark hover system
-(`--transition-fast: 150ms ease`, `--motion-reveal: 180ms cubic-bezier(0.2, 0, 0, 1)`,
-`--viz-data-mark-hover-filter`):
+Borrowed directly from `metabrowser`’s `static/styles.css` motion and data-mark hover
+system (`--viz-hover-duration: 120ms`, `--viz-hover-ease: ease`,
+`--viz-layout-duration: 180ms`, `--transition-fast: 150ms ease`,
+`--motion-reveal: 180ms cubic-bezier(0.2, 0, 0, 1)`, and
+`--viz-data-mark-hover-filter`), enforced across both DOM controls and Canvas2D plates
+through the shared `CanvasMotion` compositor (`canvas_motion.js`):
 
 - **Never Recolor an Item’s Identity Hue on Hover:** Hovering a green, copper, yellow,
   or violet data mark must never turn it into generic blue.
   Preserve the item’s natural hue and express hover focus by scaling larger, deepening
-  its own hue (Light theme) or lifting its own hue (Dark theme), and framing it with a
-  crisp high-contrast outline ring.
-- **Restrained Transitions:** Tooltip fades, anchor glides, popover reveals, theme
-  changes, and Canvas2D hover sightlines cross-dissolve smoothly in `150–180 ms` and
-  respect `prefers-reduced-motion`.
+  its own hue in Light theme (`brightness(0.7) saturate(1.35)`) or lifting its own hue
+  in Dark theme (`brightness(1.3) saturate(1.25)`), and framing it with a crisp
+  high-contrast outline ring.
+- **Consistent Token-Driven Transitions Everywhere:** Every interactive DOM control and
+  distribution segment transitions via `--transition-fast` or `--viz-hover-duration`
+  with zero un-transitioned `:hover` snaps, and every Canvas2D stage (both inline plates
+  and full-screen modals across both atlases) cross-dissolves hover changes on
+  `--viz-hover-duration` (`120 ms` CSS `ease`) and drill/axis/filter/theme transitions
+  on `--viz-layout-duration` (`180 ms`), respecting `prefers-reduced-motion: reduce`.
 
 ## 6. Typography and Architectural Geometry
 

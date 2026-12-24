@@ -55,6 +55,72 @@ class TestMathlib4Atlas(unittest.TestCase):
         assert m is not None
         self.assertGreaterEqual(int(m.group(1)), 5)
 
+    def test_canvas_motion_contract_suite(self) -> None:
+        node = shutil.which("node")
+        self.assertIsNotNone(node, "node must be installed to run test_canvas_motion.mjs")
+        assert node is not None
+        res = subprocess.run(
+            [node, "--test", str(HERE / "test_canvas_motion.mjs")],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, f"test_canvas_motion.mjs failed:\n{res.stdout}\n{res.stderr}")
+        m = re.search(r"pass\s+(\d+)", res.stdout)
+        self.assertIsNotNone(m, f"Expected pass count in node --test output:\n{res.stdout}")
+        assert m is not None
+        self.assertGreaterEqual(int(m.group(1)), 2)
+
+    def test_motion_design_system_consistency(self) -> None:
+        css = (HERE / "atlas.css").read_text(encoding="utf-8")
+        # 1. Metabrowser motion tokens must be defined in atlas.css
+        for tok in (
+            "--transition-fast:",
+            "--motion-reveal:",
+            "--transition-theme:",
+            "--viz-hover-duration:",
+            "--viz-hover-ease:",
+            "--viz-layout-duration:",
+            "--viz-layout-ease:",
+            "--viz-data-mark-hover-filter:",
+        ):
+            self.assertIn(tok, css, f"Missing Metabrowser motion token {tok} in atlas.css")
+
+        # 2. Zero hardcoded transition millisecond literals outside :root and prefers-reduced-motion
+        no_comments = re.sub(r"/\*[\s\S]*?\*/", "", css)
+        no_root = re.sub(r":root\s*\{[^}]*\}", "", no_comments)
+        no_reduce = re.sub(r"@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\}\s*\}", "", no_root)
+        for m in re.finditer(r"transition\s*:([^;]+);", no_reduce):
+            val = m.group(1)
+            # Allow `0s` instant visibility flips on reveal; forbid hardcoded non-zero ms/s durations
+            bad = re.findall(r"(?<![A-Za-z0-9_-])(?:[1-9]\d*(?:\.\d+)?|0\.\d+)(?:ms|s)\b", val)
+            self.assertEqual(bad, [], f"Hardcoded transition duration in atlas.css: transition:{val}")
+
+        # 3. Every :hover rule's base selector must declare a transition in atlas.css
+        blocks = {}
+        for sel, body in re.findall(r"([^{}]+)\{([^{}]+)\}", no_comments):
+            for part in sel.split(","):
+                k = part.strip()
+                blocks[k] = blocks.get(k, "") + "\n" + body
+        for sel in blocks:
+            if ":hover" not in sel:
+                continue
+            base = re.sub(r":hover\b", "", sel).strip()
+            # Descendant hover animations (e.g. `.hover-thumb-col:hover .hover-thumb-frame`)
+            # are checked against their target element's own base rule.
+            target = base.split()[-1] if " " in base else base
+            self.assertIn(
+                "transition",
+                blocks.get(target, ""),
+                f"Hover selector `{sel}` target `{target}` has no transition declaration in atlas.css",
+            )
+
+        # 4. Both atlas shells must use shared CanvasMotion.createStageCompositor
+        for js_name in ("atlas_app.js", "mathlib4_app.js"):
+            js = (HERE / js_name).read_text(encoding="utf-8")
+            self.assertIn("CanvasMotion", js, f"{js_name} must wire shared CanvasMotion")
+            self.assertIn("createStageCompositor", js, f"{js_name} must use CanvasMotion.createStageCompositor")
+
     def test_extract_and_build_synthetic_mathlib4_repo_with_security_guards(self) -> None:
         with tempfile.TemporaryDirectory(prefix="fdu-mathlib4-test-") as tmp:
             tmp_root = Path(tmp)

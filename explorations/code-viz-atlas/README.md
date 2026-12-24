@@ -64,9 +64,12 @@ exploration follows the seven invariants recorded in
    sibling items, zero border repulsion, and a safe-triangle hover corridor so moving
    across intervening marks onto the tooltip always reaches its expandable VizDoc
    thumbnail.
-5. **Identity-Preserving Hover and Restrained Motion:** Hover focus scales larger and
-   deepens or lifts the mark’s own hue (`hoverFill`) without swapping natural colors to
-   blue, paired with `150–180 ms` transitions.
+5. **Identity-Preserving Hover and Unified Motion:** Every DOM control, distribution
+   segment, and Canvas2D plate across both atlases shares `metabrowser`’s motion tokens
+   (`--viz-hover-duration: 120ms`, `--viz-layout-duration: 180ms`,
+   `--transition-fast: 150ms`, `--motion-reveal: 180ms`, `--viz-data-mark-hover-filter`)
+   via `canvas_motion.js`, deepening or lifting a mark’s own hue without recoloring and
+   respecting `prefers-reduced-motion`.
 6. **Typography and Architectural Geometry:** `Source Sans 3` (with `tabular-nums`) for
    all data information, telemetry, UI chrome, chrome prose, tables, and filenames;
    `PT Serif` strictly for rendered document text and appropriate editorial titles;

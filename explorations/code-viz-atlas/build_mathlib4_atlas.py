@@ -58,7 +58,10 @@ button.dist-item {
   font-family: var(--font-sans);
   font-size: 12px;
   cursor: pointer;
-  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
 }
 button.dist-item:hover {
   background: var(--hover-bg);
@@ -273,6 +276,7 @@ def build_mathlib4_atlas(
     js_files = [
         "vizdoc.js",
         "tooltip_dock.js",
+        "canvas_motion.js",
         "code_river.js",
         "mathlib4_views_a.js",
         "mathlib4_views_b.js",

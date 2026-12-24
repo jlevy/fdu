@@ -340,7 +340,7 @@
           }
           renderContinentBar();
           syncAllToolbars();
-          redrawAll();
+          redrawAll("layout");
         });
       });
     };
@@ -403,7 +403,7 @@
       document.documentElement.dataset.theme = isDark ? "dark" : "light";
       themeBtn.textContent = isDark ? "☀ Light" : "☾ Dark";
       renderContinentBar();
-      redrawAll();
+      redrawAll("layout");
       if (readerOpen && readerActiveFile) {
         renderReaderChrome(readerActiveFile, readerActiveRawText);
       }
@@ -1028,15 +1028,19 @@
   // =========================================================================
   const controllers = [];
   const toolbarSyncers = [];
+  const CM = global.CanvasMotion;
   function syncAllToolbars() {
     for (const fn of toolbarSyncers) fn();
   }
-  function redrawAll() {
-    for (const c of controllers) c.draw();
-    if (modalCtrl) modalCtrl.draw();
+  function redrawAll(transition) {
+    const mode = transition || "none";
+    for (const c of controllers) c.draw(mode);
+    if (modalCtrl) modalCtrl.draw(mode);
   }
 
   function bindCanvas(plate, canvas, stage) {
+    const compositor = CM ? CM.createStageCompositor(canvas) : null;
+    const fallbackCtx = canvas.getContext("2d");
     let zoom = 1;
     let panX = 0;
     let panY = 0;
@@ -1049,6 +1053,7 @@
     let spy = 0;
     let lastApi = null;
     let rafId = null;
+    let pendingTransition = "none";
 
     function clampPan(w, h) {
       if (zoom <= 1.001) {
@@ -1065,37 +1070,62 @@
       panY = Math.max(minY, Math.min(maxY, panY));
     }
 
-    function drawNow() {
+    function drawNow(transition) {
+      const mode = transition || "none";
       const rect = stage.getBoundingClientRect();
       const w = Math.max(320, Math.round(rect.width));
       const h = Math.max(280, Math.round(rect.height || plate.height));
       const dpr = Math.min(3, global.devicePixelRatio || 1);
       const cw = Math.round(w * dpr);
       const ch = Math.round(h * dpr);
-      if (canvas.width !== cw || canvas.height !== ch) {
-        canvas.width = cw;
-        canvas.height = ch;
+      const resized = canvas.width !== cw || canvas.height !== ch;
+      if (resized) {
         canvas.style.width = `${w}px`;
         canvas.style.height = `${h}px`;
       }
       clampPan(w, h);
-      const ctx = canvas.getContext("2d");
-      ctx.save();
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const pal = getPalette();
-      ctx.fillStyle = pal.surface;
-      ctx.fillRect(0, 0, w, h);
-      ctx.translate(panX, panY);
-      ctx.scale(zoom, zoom);
-      lastApi = plate.render(ctx, w, h, state, pal) || null;
-      ctx.restore();
+      const paint = (targetCtx) => {
+        targetCtx.save();
+        targetCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        targetCtx.fillStyle = pal.surface;
+        targetCtx.fillRect(0, 0, w, h);
+        targetCtx.translate(panX, panY);
+        targetCtx.scale(zoom, zoom);
+        const api = plate.render(targetCtx, w, h, state, pal) || null;
+        targetCtx.restore();
+        return api;
+      };
+
+      if (compositor) {
+        lastApi = compositor.render({
+          tw: cw,
+          th: ch,
+          resized,
+          transition: playTimer ? "none" : mode,
+          paint,
+        });
+      } else {
+        if (resized) {
+          canvas.width = cw;
+          canvas.height = ch;
+        }
+        lastApi = paint(fallbackCtx);
+      }
     }
 
-    function scheduleDraw() {
+    function scheduleDraw(transition) {
+      const mode = transition || "none";
+      // Upgrade pending transition priority: layout > hover > none
+      if (mode === "layout" || (mode === "hover" && pendingTransition === "none")) {
+        pendingTransition = mode;
+      }
       if (rafId != null) return;
       rafId = requestAnimationFrame(() => {
         rafId = null;
-        drawNow();
+        const t = pendingTransition;
+        pendingTransition = "none";
+        drawNow(t);
       });
     }
 
@@ -1178,7 +1208,7 @@
           scheduleHideTooltip();
         }
         if (prevHov !== state.hoverId || prevSer !== state.hoverSeries || prevBkt !== state.hoverBucket) {
-          scheduleDraw();
+          scheduleDraw("hover");
         }
       };
 
@@ -1206,7 +1236,7 @@
             state.hoverId = null;
             state.hoverSeries = null;
             state.hoverBucket = -1;
-            scheduleDraw();
+            scheduleDraw("hover");
           }
         }
       }, 280);
@@ -1251,7 +1281,7 @@
       if (handled) {
         updateTimeReadout();
         syncAllToolbars();
-        redrawAll();
+        redrawAll("layout");
         return;
       }
       // Deliberate click on a file mark or hub opens the Lean 4 VizDoc Source Reader!
@@ -1306,6 +1336,7 @@
       destroy() {
         if (rafId != null) cancelAnimationFrame(rafId);
         rafId = null;
+        if (compositor) compositor.destroy();
         canvas.removeEventListener("mousemove", onMouseMove);
         canvas.removeEventListener("mouseleave", onMouseLeave);
         canvas.removeEventListener("mousedown", onMouseDown);
@@ -1381,7 +1412,7 @@
         b.addEventListener("click", () => {
           setVal(val);
           syncAllToolbars();
-          redrawAll();
+          redrawAll("layout");
         });
         grp.appendChild(b);
         return [val, b];
@@ -1401,7 +1432,7 @@
       b.addEventListener("click", () => {
         toggleVal();
         syncAllToolbars();
-        redrawAll();
+        redrawAll("layout");
       });
       toolbarSyncers.push(() => b.classList.toggle("is-on", !!getVal()));
       left.appendChild(b);
@@ -1445,7 +1476,7 @@
         state.zoomArea = null;
         state.zoomPkg = null;
         syncAllToolbars();
-        redrawAll();
+        redrawAll("layout");
       });
       left.appendChild(resetDrill);
     } else if (plate.id === "axiomatic_backbone") {
@@ -1622,7 +1653,7 @@
       isDark = !!dark;
       document.documentElement.dataset.theme = isDark ? "dark" : "light";
       renderContinentBar();
-      redrawAll();
+      redrawAll("layout");
     },
   };
 })(window);

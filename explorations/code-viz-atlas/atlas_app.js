@@ -1609,26 +1609,22 @@
       st.timeT = timeT;
     }
 
-    // ── Canvas Binding with Live Vector Zoom/Pan (1× → 4×) & GPU Crossfade ──
+    // ── Canvas Binding with Live Vector Zoom/Pan (1× → 4×) & Unified CanvasMotion ──
+    const CM = global.CanvasMotion;
     function bindCanvas(canvas, plateId, st, zoomReadoutEl) {
-      const ctx = canvas.getContext("2d");
-      const prevBuf = document.createElement("canvas");
-      const nextBuf = document.createElement("canvas");
-      const prevCtx = prevBuf.getContext("2d");
-      const nextCtx = nextBuf.getContext("2d");
+      const compositor = CM ? CM.createStageCompositor(canvas) : null;
+      const fallbackCtx = canvas.getContext("2d");
       let lastCtrl = null;
-      let animRaf = null;
       let repaintRaf = null;
       let repaintQueued = false;
       let destroyed = false;
-      let hasPainted = false;
       const repaintFn = () => {
         if (destroyed || repaintQueued) return;
         repaintQueued = true;
         repaintRaf = requestAnimationFrame(() => {
           repaintRaf = null;
           repaintQueued = false;
-          if (!destroyed) draw({ animate: false });
+          if (!destroyed) draw({ transition: "none" });
         });
       };
       if (!st._repaintFns) st._repaintFns = new Set();
@@ -1702,16 +1698,8 @@
         };
       }
 
-      function cancelAnim() {
-        if (animRaf != null) {
-          cancelAnimationFrame(animRaf);
-          animRaf = null;
-        }
-      }
-
       function draw(opts) {
-        const animate = !!(opts && opts.animate) && hasPainted && !playing && !prefersReducedMotion();
-        const duration = (opts && opts.duration) || 155;
+        if (destroyed) return;
         syncSharedState(st);
         st.viewZoom = viewZoom;
 
@@ -1726,64 +1714,39 @@
         const tw = Math.round(w * dpr);
         const th = Math.round(h * dpr);
         const resized = canvas.width !== tw || canvas.height !== th;
-        if (resized) {
-          canvas.width = tw;
-          canvas.height = th;
-        }
 
         const fn = global.AtlasViews[plateId];
         if (!fn) return;
 
-        cancelAnim();
-
-        if (!animate || resized) {
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
-          ctx.clearRect(0, 0, tw, th);
-          ctx.setTransform(dpr * viewZoom, 0, 0, dpr * viewZoom, panX * dpr, panY * dpr);
-          lastCtrl = fn(ctx, w, h, DATASETS[activeDsKey], st, getPalette(isDark));
-          hasPainted = true;
-          return;
+        let transition = "none";
+        if (!playing && opts) {
+          if (opts.transition) transition = opts.transition;
+          else if (opts.animate) transition = opts.duration && opts.duration <= 150 ? "hover" : "layout";
         }
 
-        // Snapshot current frame into prevBuf, render new frame ONCE into nextBuf, then GPU cross-dissolve!
-        if (prevBuf.width !== tw || prevBuf.height !== th) {
-          prevBuf.width = tw;
-          prevBuf.height = th;
-        }
-        if (nextBuf.width !== tw || nextBuf.height !== th) {
-          nextBuf.width = tw;
-          nextBuf.height = th;
-        }
-        prevCtx.setTransform(1, 0, 0, 1, 0, 0);
-        prevCtx.clearRect(0, 0, tw, th);
-        prevCtx.drawImage(canvas, 0, 0);
-
-        nextCtx.setTransform(1, 0, 0, 1, 0, 0);
-        nextCtx.clearRect(0, 0, tw, th);
-        nextCtx.setTransform(dpr * viewZoom, 0, 0, dpr * viewZoom, panX * dpr, panY * dpr);
-        lastCtrl = fn(nextCtx, w, h, DATASETS[activeDsKey], st, getPalette(isDark));
-        hasPainted = true;
-
-        const t0 = performance.now();
-        const step = (now) => {
-          const p = Math.min(1, (now - t0) / duration);
-          const a = easeOutCubic(p);
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
-          ctx.clearRect(0, 0, tw, th);
-          if (p < 1) {
-            ctx.globalAlpha = 1;
-            ctx.drawImage(prevBuf, 0, 0);
-            ctx.globalAlpha = a;
-            ctx.drawImage(nextBuf, 0, 0);
-            ctx.globalAlpha = 1;
-            animRaf = requestAnimationFrame(step);
-          } else {
-            ctx.globalAlpha = 1;
-            ctx.drawImage(nextBuf, 0, 0);
-            animRaf = null;
-          }
+        const paint = (targetCtx) => {
+          targetCtx.setTransform(dpr * viewZoom, 0, 0, dpr * viewZoom, panX * dpr, panY * dpr);
+          return fn(targetCtx, w, h, DATASETS[activeDsKey], st, getPalette(isDark));
         };
-        step(t0);
+
+        if (compositor) {
+          lastCtrl = compositor.render({
+            tw,
+            th,
+            resized,
+            transition,
+            duration: opts && opts.duration,
+            paint,
+          });
+        } else {
+          if (resized) {
+            canvas.width = tw;
+            canvas.height = th;
+          }
+          fallbackCtx.setTransform(1, 0, 0, 1, 0, 0);
+          fallbackCtx.clearRect(0, 0, tw, th);
+          lastCtrl = paint(fallbackCtx);
+        }
       }
 
       let draggingScrub = false;
@@ -1896,7 +1859,7 @@
           const nidx = nextHit && nextHit.idx != null ? nextHit.idx : null;
           st.hoverId = nid;
           st.hoverIdx = nidx;
-          draw({ animate: true, duration: 150 });
+          draw({ transition: "hover" });
           showHover(projectHitToViewport(nextHit), canvas, plateId, false, nextPtr);
         };
 
@@ -1924,7 +1887,7 @@
             if (st.hoverId != null || st.hoverIdx != null) {
               st.hoverId = null;
               st.hoverIdx = null;
-              draw({ animate: true, duration: 150 });
+              draw({ transition: "hover" });
             }
           }
         }, 280);
@@ -1987,17 +1950,13 @@
         destroy: () => {
           if (destroyed) return;
           destroyed = true;
-          cancelAnim();
+          if (compositor) compositor.destroy();
           if (repaintRaf != null) {
             cancelAnimationFrame(repaintRaf);
             repaintRaf = null;
           }
           window.removeEventListener("mouseup", onWindowMouseUp);
           if (st._repaintFns) st._repaintFns.delete(repaintFn);
-          prevBuf.width = 0;
-          prevBuf.height = 0;
-          nextBuf.width = 0;
-          nextBuf.height = 0;
           canvas.width = 0;
           canvas.height = 0;
         },
