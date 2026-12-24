@@ -238,6 +238,9 @@ fn analyze_pass(
     let types = index.types_shared();
     let workers =
         worker_count(request.workers, usize::try_from(report.candidates).unwrap_or(usize::MAX));
+    // The work queue allocates and touches its bound up front, so a pass of few candidates
+    // takes a batch of no more than it has: several pooled roots each hold a pass at once.
+    let batch = batch.min(usize::try_from(report.candidates).unwrap_or(usize::MAX));
     let pass = Pass { request, limits, workers, batch: batch.max(1) };
     analyze_candidates(index, &types, pass, (&mut report, &mut fresh), progress);
     report.elapsed_ns = elapsed_ns(started);

@@ -237,7 +237,8 @@ struct Counts {
     enumeration_calls: u64,
     /// The entries the listing may read, or `None` for all of them ([`super::EntryCap`]).
     allowed: Option<u64>,
-    /// The listing stopped at an entry past `allowed`, which it neither stated nor yields.
+    /// The listing stopped at a chunk that would pass `allowed`, whose entries it neither
+    /// stated nor yields.
     stopped: bool,
 }
 
@@ -404,6 +405,22 @@ impl Reader {
             probe_errno: self.probe_errno,
         };
         let listing = &self.names[..self.filled];
+        if let Some(allowed) = counts.allowed {
+            // A chunk that would pass the cap is not stated at all: the listing is stopped
+            // either way, and the stats are its cost.
+            let mut records = 0_u64;
+            let mut offset = start;
+            while offset < listing.len() {
+                let record = parse_record(listing, offset)?;
+                let name = &listing[offset + RECORD_HEADER..][..record.name_len];
+                records += u64::from(name != b"." && name != b"..");
+                offset += record.reclen;
+            }
+            if counts.entries + records > allowed {
+                counts.stopped = true;
+                return Some(());
+            }
+        }
         let mut offset = start;
         while offset < listing.len() {
             let record = parse_record(listing, offset)?;
@@ -413,10 +430,6 @@ impl Reader {
             let name = &name_with_nul[..record.name_len];
             if name == b"." || name == b".." {
                 continue;
-            }
-            if counts.allowed == Some(counts.entries) {
-                counts.stopped = true;
-                return Some(());
             }
             counts.entries += 1;
             #[cfg(test)]
@@ -1506,11 +1519,11 @@ mod tests {
         crate::counters::enable(false);
     }
 
-    /// Under an entry cap a listing stops at the entry that would pass it, before stating
-    /// it, wherever the cap falls among the `getdents64` chunks of a large directory, and
+    /// Under an entry cap a listing stops at the `getdents64` chunk that would pass it,
+    /// before stating any of that chunk, wherever the cap falls in a large directory, and
     /// spends the cap by what it read; within the cap it reads every entry.
     #[test]
-    fn a_listing_stops_at_the_entry_past_its_cap_before_stating_it() {
+    fn a_listing_stops_at_the_chunk_past_its_cap_before_stating_it() {
         use std::sync::atomic::{AtomicU64, Ordering};
         let directory = tempfile::tempdir().expect("temporary directory");
         // About three chunks of short names.
@@ -1518,14 +1531,7 @@ mod tests {
         for file in 0..files {
             fs::write(directory.path().join(format!("f{file:05}")), b"").expect("file");
         }
-        for (limit, stopped) in [
-            (0, true),
-            (10, true),
-            (3_000, true),
-            (files - 1, true),
-            (files, false),
-            (files + 5, false),
-        ] {
+        for limit in [0, 10, 3_000, files - 1, files, files + 5] {
             let mut reader = Reader::new();
             let stated = std::sync::Arc::new(AtomicU64::new(0));
             let counted = std::sync::Arc::clone(&stated);
@@ -1536,12 +1542,16 @@ mod tests {
             let listed = reader.read(directory.path(), INDEX).expect("readable").count() as u64;
             let left = super::super::entry_cap();
             let passed = cap.finish();
-            let read = limit.min(files);
-            assert_eq!(
-                (listed, stated.load(Ordering::Relaxed), passed, left),
-                (read, read, stopped, Some(limit - read)),
-                "a cap of {limit}"
-            );
+            let label = format!("a cap of {limit}: {listed} listed");
+            assert_eq!(stated.load(Ordering::Relaxed), listed, "{label}: each entry stated once");
+            assert_eq!(left, Some(limit - listed), "{label}: the cap spent by what was read");
+            assert_eq!(passed, limit < files, "{label}");
+            if limit < files {
+                // Stopped at a chunk's start: no more than one chunk short of the cap.
+                assert!(listed <= limit && limit - listed < 3_000, "{label}");
+            } else {
+                assert_eq!(listed, files, "{label}");
+            }
         }
     }
 

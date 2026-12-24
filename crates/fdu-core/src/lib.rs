@@ -927,14 +927,14 @@ fn run_facts(
 }
 
 /// Fail as a walk past this thread's entry cap fails ([`scan::EntryCap`]) when the files an
-/// analysis has still to read are more, or larger, than one pooled worker should read, before
-/// it reads any: such a root is given back to be analyzed with the caller's own workers.
+/// analysis has still to read hold more than one pooled worker should read, before it reads
+/// any: such a root is given back to be analyzed with the caller's own workers.
 fn within_analysis_cap(index: &Index, request: content::AnalysisRequest) -> Result<()> {
     if scan::entry_cap().is_none() || !request.profile.is_enabled() {
         return Ok(());
     }
-    let (files, bytes) = index.pending_analysis_load(request);
-    if files > execution::POOLED_ROOT_CANDIDATES || bytes > execution::POOLED_ROOT_BYTES {
+    let (_, bytes) = index.pending_analysis_load(request);
+    if bytes > execution::POOLED_ROOT_BYTES {
         return Err(scan::pass_entry_cap(index.root_path()));
     }
     Ok(())
