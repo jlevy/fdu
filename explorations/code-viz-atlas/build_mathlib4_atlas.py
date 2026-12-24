@@ -38,16 +38,6 @@ def build_font_css(fonts_dir: Path | None) -> tuple[str, str]:
     return css, f"embedded fonts from {resolved.name}/"
 
 
-def escape_json_script(raw_json: str) -> str:
-    return (
-        raw_json.replace("<", "\\u003c")
-        .replace(">", "\\u003e")
-        .replace("&", "\\u0026")
-        .replace("\u2028", "\\u2028")
-        .replace("\u2029", "\\u2029")
-    )
-
-
 MATHLIB_EXTRA_CSS = """
 /* Mathlib4 Atlas focused layout extensions on top of shared atlas.css */
 .hero-top {
@@ -477,7 +467,7 @@ def build_mathlib4_atlas(
         "__FONTS_CSS__": fonts_css,
         "__BASE_CSS__": base_css,
         "__EXTRA_CSS__": extra_css,
-        "__DATA_JSON__": escape_json_script(raw_data),
+        "__DATA_JSON__": build_atlas.escape_json_script(raw_data),
         "__CONTENT_GZ_B64__": content_gz_b64,
         "__JS_BUNDLE__": js_bundle,
     }

@@ -17,6 +17,7 @@ import posixpath
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -185,6 +186,9 @@ def classify_pr_subject(subj: str) -> int:
     return 6
 
 
+_LEAN_CHAR_LIT_RE = re.compile(r"'(?:\\(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|.)|[^'\\\n])'")
+
+
 def _strip_lean_comments_preserving_newlines(text: str) -> str:
     """Strip nested Lean 4 block comments (/- ... -/) and -- line comments while preserving
     string literals and line breaks so declaration and sorry regexes never match docs."""
@@ -238,6 +242,15 @@ def _strip_lean_comments_preserving_newlines(text: str) -> str:
             out.append("  ")
             i += 2
             continue
+
+        # Skip Lean 4 character literals ('a', '\n', '"', '\x22', '\u0022') so '"' does not enter string mode
+        if ch == "'" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] in ("_", "'"))):
+            m_chr = _LEAN_CHAR_LIT_RE.match(text, i)
+            if m_chr is not None:
+                span = m_chr.end() - i
+                out.append(" " * span)
+                i = m_chr.end()
+                continue
 
         if ch == '"':
             in_str = True
@@ -360,116 +373,121 @@ def extract_git_history(
         "--format=@@@%ct|%s",
         "--name-status",
     ]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
-    assert proc.stdout is not None and proc.stderr is not None
+    with tempfile.SpooledTemporaryFile(max_size=262_144, mode="w+", encoding="utf-8", errors="replace") as stderr_file:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=stderr_file, text=True, errors="replace")
+        assert proc.stdout is not None
 
-    file_hist: dict[str, dict[str, int]] = {}
-    alive_files: set[str] = set()
-    monthly_commits: dict[str, int] = Counter()
-    monthly_prs: dict[str, int] = Counter()
-    monthly_pr_kinds: dict[str, list[int]] = defaultdict(lambda: [0] * len(PR_KIND_META))
-    monthly_added: dict[str, int] = Counter()
-    monthly_modified: dict[str, int] = Counter()
-    monthly_deleted: dict[str, int] = Counter()
-    monthly_alive_snap: dict[str, set[str]] = {}
-    monthly_area_churn: dict[str, Counter[str]] = defaultdict(Counter)
-    top_pr_bursts: list[tuple[int, str, str]] = []  # (files_touched, month, subject)
+        file_hist: dict[str, dict[str, int]] = {}
+        alive_files: set[str] = set()
+        monthly_commits: dict[str, int] = Counter()
+        monthly_prs: dict[str, int] = Counter()
+        monthly_pr_kinds: dict[str, list[int]] = defaultdict(lambda: [0] * len(PR_KIND_META))
+        monthly_added: dict[str, int] = Counter()
+        monthly_modified: dict[str, int] = Counter()
+        monthly_deleted: dict[str, int] = Counter()
+        monthly_alive_snap: dict[str, set[str]] = {}
+        monthly_area_churn: dict[str, Counter[str]] = defaultdict(Counter)
+        top_pr_bursts: list[tuple[int, str, str]] = []  # (files_touched, month, subject)
 
-    cur_ts = 0
-    cur_month = ""
-    cur_is_pr = False
-    cur_pr_kind = 6
-    cur_subj = ""
-    cur_touched = 0
-    total_commits = 0
-    total_prs = 0
-    min_ts = 0
-    max_ts = 0
-
-    def finish_commit() -> None:
-        nonlocal cur_touched
-        if cur_touched >= 80 and cur_subj:
-            top_pr_bursts.append((cur_touched, cur_month, cur_subj[:110]))
+        cur_ts = 0
+        cur_month = ""
+        cur_is_pr = False
+        cur_pr_kind = 6
+        cur_subj = ""
         cur_touched = 0
+        total_commits = 0
+        total_prs = 0
+        min_ts = 0
+        max_ts = 0
 
-    for line in proc.stdout:
-        line = line.rstrip("\n")
-        if not line:
-            continue
-        if line.startswith("@@@"):
-            finish_commit()
-            rest = line[3:]
-            bar = rest.find("|")
-            if bar < 0:
+        def finish_commit() -> None:
+            nonlocal cur_touched
+            if cur_touched >= 80 and cur_subj:
+                top_pr_bursts.append((cur_touched, cur_month, cur_subj[:110]))
+            cur_touched = 0
+
+        for line in proc.stdout:
+            line = line.rstrip("\n")
+            if not line:
                 continue
-            ts = int(rest[:bar])
-            subj = rest[bar + 1 :]
-            if min_ts == 0 or ts < min_ts:
-                min_ts = ts
-            if ts > max_ts:
-                max_ts = ts
-            month = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m")
-            if cur_month and month != cur_month:
-                monthly_alive_snap[cur_month] = set(alive_files)
-            cur_ts = ts
-            cur_month = month
-            cur_subj = subj
-            cur_is_pr = bool(PR_NUM_RE.search(subj))
-            cur_pr_kind = classify_pr_subject(subj)
-            total_commits += 1
-            monthly_commits[month] += 1
-            if cur_is_pr:
-                total_prs += 1
-                monthly_prs[month] += 1
-            monthly_pr_kinds[month][cur_pr_kind] += 1
-            continue
-
-        tab = line.find("\t")
-        if tab < 0:
-            continue
-        status = line[:tab]
-        rel = line[tab + 1 :].strip()
-        if not rel.endswith(".lean"):
-            continue
-        cur_touched += 1
-        area, _, _, _ = classify_path_hierarchy(rel)
-        monthly_area_churn[cur_month][area] += 1
-
-        if status.startswith("A"):
-            alive_files.add(rel)
-            monthly_added[cur_month] += 1
-            rec = file_hist.get(rel)
-            if rec is None:
-                file_hist[rel] = {"bt": cur_ts, "mt": cur_ts, "cm": 1, "prs": 1 if cur_is_pr else 0}
-            else:
-                rec["mt"] = cur_ts
-                rec["cm"] += 1
+            if line.startswith("@@@"):
+                finish_commit()
+                rest = line[3:]
+                bar = rest.find("|")
+                if bar < 0:
+                    continue
+                ts = int(rest[:bar])
+                subj = rest[bar + 1 :]
+                if min_ts == 0 or ts < min_ts:
+                    min_ts = ts
+                if ts > max_ts:
+                    max_ts = ts
+                month = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m")
+                if cur_month and month != cur_month:
+                    monthly_alive_snap[cur_month] = set(alive_files)
+                cur_ts = ts
+                cur_month = month
+                cur_subj = subj
+                cur_is_pr = bool(PR_NUM_RE.search(subj))
+                cur_pr_kind = classify_pr_subject(subj)
+                total_commits += 1
+                monthly_commits[month] += 1
                 if cur_is_pr:
-                    rec["prs"] += 1
-        elif status.startswith("D"):
-            alive_files.discard(rel)
-            monthly_deleted[cur_month] += 1
-        else:
-            alive_files.add(rel)
-            monthly_modified[cur_month] += 1
-            rec = file_hist.get(rel)
-            if rec is None:
-                file_hist[rel] = {"bt": cur_ts, "mt": cur_ts, "cm": 1, "prs": 1 if cur_is_pr else 0}
-            else:
-                rec["mt"] = cur_ts
-                rec["cm"] += 1
-                if cur_is_pr:
-                    rec["prs"] += 1
+                    total_prs += 1
+                    monthly_prs[month] += 1
+                monthly_pr_kinds[month][cur_pr_kind] += 1
+                continue
 
-    finish_commit()
-    if cur_month:
-        monthly_alive_snap[cur_month] = set(alive_files)
-    err_out = proc.stderr.read().strip()
-    proc.stdout.close()
-    proc.stderr.close()
-    rc = proc.wait()
-    if rc != 0 and total_commits == 0 and err_out:
-        print(f"  git log returned {rc} (continuing with empty git history): {err_out.splitlines()[0]}")
+            tab = line.find("\t")
+            if tab < 0:
+                continue
+            status = line[:tab]
+            rel = line[tab + 1 :].strip()
+            if not rel.endswith(".lean"):
+                continue
+            cur_touched += 1
+            area, _, _, _ = classify_path_hierarchy(rel)
+            monthly_area_churn[cur_month][area] += 1
+
+            if status.startswith("A"):
+                alive_files.add(rel)
+                monthly_added[cur_month] += 1
+                rec = file_hist.get(rel)
+                if rec is None:
+                    file_hist[rel] = {"bt": cur_ts, "mt": cur_ts, "cm": 1, "prs": 1 if cur_is_pr else 0}
+                else:
+                    rec["mt"] = cur_ts
+                    rec["cm"] += 1
+                    if cur_is_pr:
+                        rec["prs"] += 1
+            elif status.startswith("D"):
+                alive_files.discard(rel)
+                monthly_deleted[cur_month] += 1
+            else:
+                alive_files.add(rel)
+                monthly_modified[cur_month] += 1
+                rec = file_hist.get(rel)
+                if rec is None:
+                    file_hist[rel] = {"bt": cur_ts, "mt": cur_ts, "cm": 1, "prs": 1 if cur_is_pr else 0}
+                else:
+                    rec["mt"] = cur_ts
+                    rec["cm"] += 1
+                    if cur_is_pr:
+                        rec["prs"] += 1
+
+        finish_commit()
+        if cur_month:
+            monthly_alive_snap[cur_month] = set(alive_files)
+        proc.stdout.close()
+        rc = proc.wait()
+        stderr_file.seek(0)
+        err_out = stderr_file.read().strip()
+
+    if rc != 0:
+        err_first = err_out.splitlines()[0] if err_out else f"exit code {rc}"
+        if total_commits > 0:
+            raise RuntimeError(f"git log aborted mid-stream after {total_commits} commits (rc={rc}): {err_first}")
+        print(f"  git log returned {rc} (continuing with empty git history): {err_first}")
 
     # Build ordered monthly Code River series!
     months = sorted(monthly_commits.keys())

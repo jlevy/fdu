@@ -173,14 +173,20 @@ class TestMathlib4Atlas(unittest.TestCase):
                 "-/\r\n"
                 "theorem real_theorem : True := by\r\n"
                 "  sorry\r\n"
+                "def quoteChar : Char := '\"'\r\n"
+                "def f' := g' + '\\x22'\r\n"
+                "theorem after_char_lit : True := by\r\n"
+                "  sorry\r\n"
             )
             fp.write_bytes(content.encode("utf-8"))
             loc, _nb, ents, _ax, sorries, imports, syms = extract_mathlib4.scan_lean_file(fp)
-            self.assertEqual(loc, 7)
+            self.assertEqual(loc, 11)
             self.assertEqual(imports, ["Mathlib.Init"])
-            self.assertEqual(ents[0], 1, "docstring theorem must not be counted")
-            self.assertEqual(sorries, 1, "only live sorry outside docstring must count")
+            self.assertEqual(ents[0], 2, "both real theorems must count and docstring theorem must not")
+            self.assertEqual(sorries, 2, "live sorries before and after '\"' char literal must count")
             self.assertEqual(syms[0][1], 6, "CRLF line numbering for real_theorem must be exact (line 6)")
+            sym_names = [s[2] for s in syms]
+            self.assertIn("after_char_lit", sym_names, "declaration after '\"' char literal must not be blanked")
 
     def test_non_ascii_paths_zero_commit_repo_and_import_cycles(self) -> None:
         with tempfile.TemporaryDirectory(prefix="fdu-mathlib4-edge-") as tmp:

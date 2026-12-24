@@ -247,6 +247,13 @@ test("M3 and M6 on-canvas pills mutate live state directly (A1) and highlightLea
   assert.ok(!lineWithQuotesInComment.includes("\x00T"), `leaked sentinel: ${lineWithQuotesInComment}`);
   assert.ok(lineWithQuotesInComment.includes('<span class="tok-comment">-- &quot;a&quot; and &quot;b&quot;</span>'));
 
+  // Lean 4 double-quote char literal '"' must not toggle string mode (B1), while f' + g' stays primed
+  const charLitLine = hl(`def quoteChar : Char := '"' -- comment after char lit`, hlState);
+  assert.ok(charLitLine.includes('<span class="tok-string">&#39;&quot;&#39;</span>'), `expected char lit token: ${charLitLine}`);
+  assert.ok(charLitLine.includes('<span class="tok-comment">-- comment after char lit</span>'), `char lit broke comment: ${charLitLine}`);
+  const primedLine = hl("def f' := g' + α' + β'", hlState);
+  assert.ok(!primedLine.includes("tok-string"), `primed identifiers must not parse as char lit: ${primedLine}`);
+
   const doc1 = hl("/-! Header", hlState);
   const doc2 = hl("  theorem fake 123", hlState);
   const doc3 = hl("-/", hlState);

@@ -413,7 +413,6 @@
   let hoverHideTimer = null;
   let hoverAnchorKey = null;
   let hoverActiveFile = null;
-  let hoverPinned = false;
   const POINTER_CLEAR = 14;
 
   function overlapsPoint(left, top, w, h, px, py, pad) {
@@ -604,7 +603,6 @@
   }
 
   function scheduleHideTooltip() {
-    if (hoverPinned) return;
     if (hoverHideTimer) clearTimeout(hoverHideTimer);
     hoverHideTimer = setTimeout(() => {
       hoverPanel.classList.remove("is-vis");
@@ -613,7 +611,6 @@
   }
 
   function hideTooltipNow() {
-    hoverPinned = false;
     if (hoverHideTimer) clearTimeout(hoverHideTimer);
     hoverHideTimer = null;
     if (hoverPanel) hoverPanel.classList.remove("is-vis");
@@ -739,6 +736,17 @@
         }
         parts.push(`<span class="tok-comment">${escHtml(s.slice(start, i))}</span>`);
         continue;
+      }
+
+      // Skip Lean 4 character literals ('a', '\n', '"', '\x22', '\u0022') so '"' does not enter string mode
+      if (s[i] === "'" && (i === 0 || !/[\p{L}\p{N}_']/u.test(s[i - 1]))) {
+        const mChr = /^'(?:\\(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|.)|[^'\\\n])'/.exec(s.slice(i));
+        if (mChr) {
+          flushCode();
+          parts.push(`<span class="tok-string">${escHtml(mChr[0])}</span>`);
+          i += mChr[0].length;
+          continue;
+        }
       }
 
       if (s[i] === '"') {
@@ -1094,8 +1102,11 @@
 
     function onMouseMove(ev) {
       if (scrubbing && lastApi && typeof lastApi.onDrag === "function") {
-        const { mx, my } = toModel(ev);
+        const dx = ev.clientX - dsx;
+        const dy = ev.clientY - dsy;
+        if (!dragMoved && Math.abs(dx) + Math.abs(dy) <= 3) return;
         dragMoved = true;
+        const { mx, my } = toModel(ev);
         if (lastApi.onDrag(mx, my)) {
           updateTimeReadout();
           redrawAll();
