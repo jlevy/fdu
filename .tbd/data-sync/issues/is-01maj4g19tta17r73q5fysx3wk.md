@@ -5,7 +5,7 @@ title: "Tier 2 Linux Cloud Execution: validate v0.8.0 -> post-Tier-1, refresh in
 kind: epic
 status: in_progress
 priority: 1
-version: 32
+version: 33
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
 delegate: claude-code@vm
 labels:
@@ -23,7 +23,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-23T19:01:53.079Z
-updated_at: 2026-12-24T13:00:14.133Z
+updated_at: 2026-12-24T14:03:45.462Z
 started_at: 2026-12-23T19:28:12.970Z
 ---
 Execute Performance Campaign 3 Tier 2 on a dedicated quiet Linux cloud instance (x86_64 or arm64, local ext4/xfs NVMe) following docs/project/guides/performance-tier-2-linux-handoff.md: Phase A paired validation (exp-249..exp-253), Phase B floor scoreboard (fdu-z2h6) + peer comparisons + Linux performance index (fdu-iwmq), Phase C Linux-only 1-hour blocks (H197/fdu-tzv3, H177, H170/fdu-lz25, conditional fdu-78q6, fdu-dmcv, fdu-pdne PGO), and Phase D public docs refresh (README.md#speed and docs/performance-measurements.md).
@@ -87,3 +87,4 @@ STATE 12:0x UTC: head 42f3ceb9 pushed (exp-249..257 recorded, subjects doc, H222
 12:2x UTC: head f7dbdc80 (test bound fix, evidence corrections; review E answered). GATE RUNNING there (gate-final2.sh). Gate pass at 42f3ceb9 had 12/13 with only check failing, stopped in check. Graph total limit 2M definitions: 26M-line graph is incomplete on both versions, tell user. Waiting on user: Mac run; whether +5%/0.5 ms on 1 tiny+31 and deep nesting block the merge.
 12:50 UTC: CI green 21/21 at f7dbdc80 (incl. arm64, supply-chain). Gate in 'check' step. Stack PRs #496-#504 are all marked ready (not draft), clean; #506 draft. /var/tmp/target-main deleted (rebuildable).
 13:1x UTC: GATE PASSED at f7dbdc80, automount 7/7, CI green, review E answered; result posted on #506. Only two things left before merge, both the user's: macOS run, and whether +5%/0.5 ms (1 tiny+31) and deep nesting (+4% at 400, +13% at 800) are acceptable. Then mark #506 ready, land bottom-up with merge commits, check tree hashes. Do NOT push to the branch before landing: it would change the gated head. Hourly check-in deleted; PR #506 activity still wakes this session.
+14:2x UTC: macOS review posted (comment 8035391518): clean apart from small items; findings fdu-6hh2 (Windows spelling, already in v0.8.0) and fdu-6d97 (capped refresh, harmless) don't hold the merge. Mac agent plans Layers 10 (records exp-258..262) and 11 (fixes) on top. ONLY the user's decision on the slower shapes is left, then land #496-#506.
