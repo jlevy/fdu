@@ -5,7 +5,7 @@ title: "Tier 2 Linux Cloud Execution: validate v0.8.0 -> post-Tier-1, refresh in
 kind: epic
 status: in_progress
 priority: 1
-version: 20
+version: 21
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
 delegate: claude-code@vm
 labels:
@@ -23,7 +23,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-23T19:01:53.079Z
-updated_at: 2026-12-23T22:12:37.983Z
+updated_at: 2026-12-24T00:10:32.935Z
 started_at: 2026-12-23T19:28:12.970Z
 ---
 Execute Performance Campaign 3 Tier 2 on a dedicated quiet Linux cloud instance (x86_64 or arm64, local ext4/xfs NVMe) following docs/project/guides/performance-tier-2-linux-handoff.md: Phase A paired validation (exp-249..exp-253), Phase B floor scoreboard (fdu-z2h6) + peer comparisons + Linux performance index (fdu-iwmq), Phase C Linux-only 1-hour blocks (H197/fdu-tzv3, H177, H170/fdu-lz25, conditional fdu-78q6, fdu-dmcv, fdu-pdne PGO), and Phase D public docs refresh (README.md#speed and docs/performance-measurements.md).
@@ -67,3 +67,4 @@ After the redesign: second review round (kind=follow-up) by an agent that did no
 GOAL AND ORDER (maintainer, 2026-12-23 ~22:10 UTC), overrides "no new optimizations before the stack lands": find the best Linux performance, keep the macOS gains, in the simplest shared code; a per-platform switch only if measurements require one. Use the experiment loop, the ledger's rejected experiments, and parallel subagents. Order: fix and verify all on Linux; then write a handoff for the macOS agent to rerun its experiments (jobs of exp-239..248, v0.8.0 vs final build); the maintainer starts that run. HOLD THE MERGE until the macOS results are back clean, in addition to (a)-(d).
 GRAPH MEMORY: graph-extract peak RSS rose with the parallel extractor (#499): fdu-source 43.7 to 109.9 MiB on Linux, 48.7 to 131.8 on macOS (exp-241); crates 334 to 364 MiB Linux, 325 to 509 macOS (exp-242). A real peak-memory regression against v0.8.0 bought for about 3x speed. Reduce it, then ask the maintainer about what remains; do not merge it as "no regressions" unasked.
 Linux quick readings (indicative, eabdadd9 vs v0.8.0): graph -65%/-63% wall; default tree kernel -5.7%; JSON kernel -13.4%; ages -2.5% wall, -24.5% RSS; --analyze code crates -16.9%.
+STATE 2026-12-24 00:1x UTC: graph memory work (fdu-2v1u) merged and pushed at 2411f0afb, not yet independently reviewed. fdu-source peak 113.5 to 87.8 MiB (v0.8.0 44.0), crates 361-483 to 358-360 (v0.8.0 334), faster than before, CPU level. The remainder is inherent to parsing in parallel: DECISION FOR THE MAINTAINER (asked): accept it for about 2x to 3x speed, or lower the allowance (128K: 71 MiB, about 25% slower), or one worker (v0.8.0 memory and speed). Linux screening prototype 42ecaf0c on wip/linux-screen: control classification by byte-keyed ancestors, -56% to -66% instructions on warm load, revalidate, --ignored exclude. /var/tmp/graphmem can be deleted after review.
