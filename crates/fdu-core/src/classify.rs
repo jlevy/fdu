@@ -633,16 +633,6 @@ impl TypeRegistry {
         self.by_filename.len()
     }
 
-    /// Exact basename keys declared by this registry.
-    ///
-    /// The serving index uses this closed vocabulary to maintain bounded basename
-    /// tallies without changing the classification cascade or retaining arbitrary file
-    /// names. Callers that need case-insensitive presentation may normalize these keys;
-    /// classification itself keeps its existing exact spelling contract.
-    pub(crate) fn exact_filenames(&self) -> impl Iterator<Item = &str> {
-        self.by_filename.keys().map(AsRef::as_ref)
-    }
-
     /// Distinct extensions it claims.
     pub fn extension_count(&self) -> usize {
         self.by_extension.len()
@@ -1054,6 +1044,56 @@ pub fn derive_ext(name: &OsStr) -> Option<String> {
 /// ```
 pub fn ext_bucket(name: &OsStr) -> String {
     derive_ext(name).unwrap_or_else(|| NO_EXTENSION.to_string())
+}
+
+/// Extension-view label for `name` (see [`ext_bucket`]), borrowing a stack buffer for
+/// typical extensions (≤64 bytes) or [`NO_EXTENSION`] so index insertion avoids one heap
+/// `String` allocation per file.
+pub(crate) fn ext_bucket_with<R>(name: &OsStr, f: impl FnOnce(&str) -> R) -> R {
+    let bytes: &[u8] = {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            name.as_bytes()
+        }
+        #[cfg(not(unix))]
+        {
+            let Some(text) = name.to_str() else {
+                return f(&ext_bucket(name));
+            };
+            text.as_bytes()
+        }
+    };
+    let searchable = bytes.strip_prefix(b".").unwrap_or(bytes);
+    let Some(dot_index) = searchable.iter().rposition(|&b| b == b'.') else {
+        return f(NO_EXTENSION);
+    };
+    let (stem, last) = searchable.split_at(dot_index);
+    if last.len() <= 1 {
+        return f(NO_EXTENSION);
+    }
+    let has_tar = stem
+        .iter()
+        .rposition(|&b| b == b'.')
+        .is_some_and(|inner| stem[inner..].eq_ignore_ascii_case(b".tar"));
+    let total_len = last.len() + if has_tar { 4 } else { 0 };
+    if total_len <= 64 {
+        let mut buf = [0u8; 64];
+        let mut pos = 0;
+        if has_tar {
+            buf[..4].copy_from_slice(b".tar");
+            pos = 4;
+        }
+        for &b in last {
+            buf[pos] = b.to_ascii_lowercase();
+            pos += 1;
+        }
+        return match std::str::from_utf8(&buf[..pos]) {
+            Ok(ext) => f(ext),
+            Err(_) => f(NO_EXTENSION),
+        };
+    }
+    f(&ext_bucket(name))
 }
 
 /// Extension-view label for files whose name carries no extension.
@@ -1632,6 +1672,47 @@ priority = 100
             let classification = classify_path(Path::new(name));
             assert_eq!(classification.source, DetectionSource::Unknown);
             assert_eq!(classification.family, ContentFamily::Unknown);
+        }
+    }
+
+    #[test]
+    fn ext_bucket_with_matches_ext_bucket_across_edge_cases() {
+        use super::ext_bucket_with;
+        let long_ext = format!("archive.{}", "X".repeat(80));
+        let samples = [
+            "",
+            ".",
+            "..",
+            ".gitignore",
+            ".env.LOCAL",
+            "Makefile",
+            "trailing.",
+            "lib.rs",
+            "UPPER.RS",
+            "archive.tar.gz",
+            "archive.TAR.BZ2",
+            ".hidden.tar.xz",
+            "not.tar.only.",
+            "café.MD",
+            "naïve.日本語",
+            long_ext.as_str(),
+        ];
+        for sample in samples {
+            let name = OsStr::new(sample);
+            assert_eq!(
+                ext_bucket_with(name, str::to_owned),
+                ext_bucket(name),
+                "mismatch for {sample:?}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            for raw in [&b"bad\xff.RS"[..], &b"bad\xff.TAR.GZ"[..], &b"file.\xff"[..], &b"\xff"[..]]
+            {
+                let name = OsStr::from_bytes(raw);
+                assert_eq!(ext_bucket_with(name, str::to_owned), ext_bucket(name));
+            }
         }
     }
 

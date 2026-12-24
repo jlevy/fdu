@@ -62552,6 +62552,947 @@
    "subject": "36ce9b22af9a:78353:c22aa6aa23c5",
    "title": "Block 4 (H212): hardware CRC-32C and upfront arena reservation on snapshot load, save, and warm revalidate (rustup-toolchains)",
    "trials": 12
+  },
+  {
+   "anchored": false,
+   "candidate": "Block 5 index memory contraction + compact snapshot loader + Q13 serving cleanup (a2e154b00)",
+   "change_pct": -18.726,
+   "commit": "a2e154b00",
+   "compares": true,
+   "complexity": {
+    "lines_changed": 1896,
+    "new_dependencies": [],
+    "new_failure_modes": [
+     "u32 generation or revision wrap could weaken ABA guards if slots reused wrapped values; mitigated by retiring spent u32::MAX slots and bumping Index::revision_epoch on u32 revision wrap, proven by dedicated unit tests",
+     "Lazy unignored Option<Box<InternedRollUp>> could diverge from eager dual roll-ups across control changes or incremental mutations; mitigated by manual PartialEq, collapse-on-rebuild, and exhaustive unit and differential index tests",
+     "Out-of-order or duplicate snapshot child records could break Sorted child invariants; mitigated by per-insert ordering check, automatic mutable promotion, and fail-closed duplicate refusal"
+    ],
+    "new_unsafe_blocks": 0,
+    "notes": "Zero new dependencies and zero new unsafe blocks. Integrates fdu-5d6e (arena fit) and fdu-xp09 (96 B slot) with lazy unignored, sorted ExtTallyMap, compact bottom-up snapshot loading, stack-buffered ext_bucket_with, and Q13 retirement of write-only recent_files and exact_name_by_directory."
+   },
+   "control": "Block 4 reviewed engine (23dfb6084)",
+   "date": "2026-12-23",
+   "decision": "accepted",
+   "entries": 78337,
+   "family": "macOS:63a6945ccbaf",
+   "hypotheses": [
+    "H216",
+    "H217",
+    "H218",
+    "H219"
+   ],
+   "id": "exp-245",
+   "interleaved": true,
+   "jobs": [
+    {
+     "invalid_samples": 0,
+     "job": "cold-scan-index",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 166372312.5,
+        "control": 159355375
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 4.479,
+        "ci95_high_pct": 8.672,
+        "ci95_low_pct": 0.279,
+        "evidence": "regressed",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 761115000,
+        "control": 760800000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 0.793,
+        "ci95_high_pct": 4.823,
+        "ci95_low_pct": -3.171,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 23240704,
+        "control": 28491776
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -19.769,
+        "ci95_high_pct": -16.91,
+        "ci95_low_pct": -21.329,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 578081500,
+        "control": 567520500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 2.807,
+        "ci95_high_pct": 8.814,
+        "ci95_low_pct": -2.853,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 182452500,
+        "control": 192857000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -5.492,
+        "ci95_high_pct": -3.817,
+        "ci95_low_pct": -6.722,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 382602166.5,
+        "control": 379783542
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -2.899,
+        "ci95_high_pct": 6.182,
+        "ci95_low_pct": -8.878,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 4884.054361285216,
+      "control": 4848.073605065295
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "cold-snapshot-save",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 24433958,
+        "control": 25067979.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -1.316,
+        "ci95_high_pct": 3.167,
+        "ci95_low_pct": -10.499,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 643527500,
+        "control": 661357000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -4.262,
+        "ci95_high_pct": 3.298,
+        "ci95_low_pct": -6.818,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 28565504,
+        "control": 35389440
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -19.57,
+        "ci95_high_pct": -17.716,
+        "ci95_low_pct": -21.306,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 460390500,
+        "control": 466387000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -3.337,
+        "ci95_high_pct": 7.554,
+        "ci95_low_pct": -6.667,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 182369500,
+        "control": 194825500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -6.913,
+        "ci95_high_pct": -4.859,
+        "ci95_low_pct": -7.54,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 323635583.5,
+        "control": 324554250
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -0.422,
+        "ci95_high_pct": 4.899,
+        "ci95_low_pct": -4.66,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 4131.3247060775875,
+      "control": 4143.051814595912
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "opened-discovery",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 1063209834,
+        "control": 1241869625
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -14.62,
+        "ci95_high_pct": 4.887,
+        "ci95_low_pct": -20.521,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 1426165500,
+        "control": 1519327500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -5.51,
+        "ci95_high_pct": -2.291,
+        "ci95_low_pct": -7.331,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 84320256,
+        "control": 109617152
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -22.934,
+        "ci95_high_pct": -22.281,
+        "ci95_low_pct": -24.055,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 456819500,
+        "control": 478155000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -4.359,
+        "ci95_high_pct": 1.535,
+        "ci95_low_pct": -8.012,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 975490500,
+        "control": 1040738500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -5.726,
+        "ci95_high_pct": -4.41,
+        "ci95_low_pct": -7.326,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 1564430583.5,
+        "control": 1692805458.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -6.383,
+        "ci95_high_pct": 0.988,
+        "ci95_low_pct": -11.88,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 19970.519467173875,
+      "control": 21609.27095114697
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "warm-revalidate",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 174101625,
+        "control": 167487000
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 1.899,
+        "ci95_high_pct": 11.701,
+        "ci95_low_pct": -14.075,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 614321000,
+        "control": 649773500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -5.169,
+        "ci95_high_pct": -3.347,
+        "ci95_low_pct": -7.877,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 26812416,
+        "control": 41730048
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -35.844,
+        "ci95_high_pct": -33.761,
+        "ci95_low_pct": -38.992,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 397696000,
+        "control": 393443500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 0.92,
+        "ci95_high_pct": 3.941,
+        "ci95_low_pct": -2.627,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 218263500,
+        "control": 255583000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -14.646,
+        "ci95_high_pct": -14.06,
+        "ci95_low_pct": -15.224,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 356123937.5,
+        "control": 395369687.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -10.022,
+        "ci95_high_pct": -4.48,
+        "ci95_low_pct": -21.776,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 4546.050238073963,
+      "control": 5047.03636212773
+     },
+     "start_state": "warm"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "warm-snapshot-load",
+     "metrics": {
+      "blocked_ns": {
+       "absolute": {
+        "candidate": 35043396,
+        "control": 45269062.5
+       },
+       "metric": "blocked_ns",
+       "paired": {
+        "change_pct": -19.816,
+        "ci95_high_pct": 65.142,
+        "ci95_low_pct": -66.152,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "component_ns": {
+       "absolute": {
+        "candidate": 20951541.5,
+        "control": 66503354.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -69.268,
+        "ci95_high_pct": -64.314,
+        "ci95_low_pct": -71.862,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 157090500,
+        "control": 199978500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -21.863,
+        "ci95_high_pct": -19.878,
+        "ci95_low_pct": -23.847,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 16097280,
+        "control": 31154176
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -48.263,
+        "ci95_high_pct": -48.144,
+        "ci95_low_pct": -48.447,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 6725500,
+        "control": 9503500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -29.802,
+        "ci95_high_pct": -20.336,
+        "ci95_low_pct": -37.672,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 149934500,
+        "control": 190580500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -21.257,
+        "ci95_high_pct": -20.05,
+        "ci95_low_pct": -23.105,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 192057521,
+        "control": 244086062.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -18.726,
+        "ci95_high_pct": -12.07,
+        "ci95_low_pct": -33.457,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 2451.6833807779212,
+      "control": 3115.8464391028506
+     },
+     "start_state": "warm"
+    }
+   ],
+   "kept": "candidate",
+   "number": 245,
+   "path": "exp-245-block-5-h216-h219-96-byte-slot-arena-fit-lazy-unignored-sort.md",
+   "platform": "macOS",
+   "primary_job": "warm-snapshot-load",
+   "primary_metric": "wall_ns",
+   "reason": "Decisive wall, component, and peak RSS wins with zero new dependencies or unsafe blocks: warm-snapshot-load wall -18.73% [-33.46%, -12.07%] / component -69.27% (66.5 to 21.0 ms, 3.17x) / peak RSS -48.26% (29.7 to 15.4 MiB); warm-revalidate wall -10.02% / RSS -35.84%; opened-discovery RSS -22.93% (104.5 to 80.4 MiB) / user CPU -5.73%; cold-scan-index RSS -19.77% / user CPU -5.49%, with exact engine and commit digests across all 120 timed samples.",
+   "reference_tools": [],
+   "run_artifact": "docs/project/experiments/runs/exp-245/run.json.gz",
+   "subject": "63a6945ccbaf:78337:2fe862be9a65",
+   "title": "Block 5 (H216-H219): 96-byte Slot, arena fit, lazy unignored, sorted ExtTallyMap, compact snapshot load, and Q13 dead-serving retirement (rustup-toolchains)",
+   "trials": 12
+  },
+  {
+   "anchored": false,
+   "candidate": "Block 5 index memory contraction + compact snapshot loader (a2e154b00)",
+   "change_pct": -7.169,
+   "commit": "a2e154b00",
+   "compares": true,
+   "complexity": {
+    "lines_changed": 1896,
+    "new_dependencies": [],
+    "new_failure_modes": [
+     "Companion validation of commit a2e154b00 over warm content sidecar restore and external HFS+ metadata walks"
+    ],
+    "new_unsafe_blocks": 0,
+    "notes": "Companion run for Block 5 commit a2e154b00 on cargo-registry-src-frozen (shared diff with exp-245; zero new dependencies or unsafe blocks)."
+   },
+   "control": "Block 4 reviewed engine (23dfb6084)",
+   "date": "2026-12-23",
+   "decision": "accepted",
+   "entries": 32526,
+   "family": "macOS:be903b596cf8",
+   "hypotheses": [
+    "H216",
+    "H217",
+    "H218",
+    "H219"
+   ],
+   "id": "exp-246",
+   "interleaved": true,
+   "jobs": [
+    {
+     "invalid_samples": 0,
+     "job": "all-units-cache-hit",
+     "metrics": {
+      "blocked_ns": {
+       "absolute": {
+        "candidate": 11499916.5,
+        "control": 10665896.5
+       },
+       "metric": "blocked_ns",
+       "paired": {
+        "change_pct": 7.883,
+        "ci95_high_pct": 30.937,
+        "ci95_low_pct": -23.083,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "component_ns": {
+       "absolute": {
+        "candidate": 152171854,
+        "control": 164082270.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -8.478,
+        "ci95_high_pct": -6.462,
+        "ci95_low_pct": -12.038,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 201781000,
+        "control": 217415500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -7.363,
+        "ci95_high_pct": -6.659,
+        "ci95_low_pct": -9.348,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 56991744,
+        "control": 65896448
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -13.59,
+        "ci95_high_pct": -13.165,
+        "ci95_low_pct": -13.777,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 15097500,
+        "control": 15018500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -3.964,
+        "ci95_high_pct": 0.585,
+        "ci95_low_pct": -12.471,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 187347500,
+        "control": 202206000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -8.068,
+        "ci95_high_pct": -6.986,
+        "ci95_low_pct": -8.945,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 212826937,
+        "control": 227831125
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -7.169,
+        "ci95_high_pct": -5.624,
+        "ci95_low_pct": -10.389,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 6543.286509254135,
+      "control": 7004.584793703499
+     },
+     "start_state": "warm"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "cold-scan-index",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 144690604,
+        "control": 144640062.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 0.397,
+        "ci95_high_pct": 3.605,
+        "ci95_low_pct": -4.72,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 683888000,
+        "control": 694747000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -3.448,
+        "ci95_high_pct": 1.087,
+        "ci95_low_pct": -7.01,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 13180928,
+        "control": 17203200
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -23.253,
+        "ci95_high_pct": -21.775,
+        "ci95_low_pct": -24.089,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 586492000,
+        "control": 588224000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -2.884,
+        "ci95_high_pct": 2.646,
+        "ci95_low_pct": -7.065,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 96462500,
+        "control": 104258500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -7.484,
+        "ci95_high_pct": -7.247,
+        "ci95_low_pct": -9.006,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 199301208.5,
+        "control": 200778375.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -0.398,
+        "ci95_high_pct": 2.498,
+        "ci95_low_pct": -4.115,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 6127.442922585009,
+      "control": 6172.85788292443
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "warm-snapshot-load",
+     "metrics": {
+      "blocked_ns": {
+       "absolute": {
+        "candidate": 7266500.5,
+        "control": 7506791.5
+       },
+       "metric": "blocked_ns",
+       "paired": {
+        "change_pct": 4.904,
+        "ci95_high_pct": 47.418,
+        "ci95_low_pct": -26.703,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "component_ns": {
+       "absolute": {
+        "candidate": 93172958.5,
+        "control": 110074187.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -14.773,
+        "ci95_high_pct": -12.809,
+        "ci95_low_pct": -17.83,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 142410000,
+        "control": 160920000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -11.646,
+        "ci95_high_pct": -9.915,
+        "ci95_low_pct": -12.667,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 13508608,
+        "control": 22462464
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -40.006,
+        "ci95_high_pct": -39.469,
+        "ci95_low_pct": -40.501,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 4575000,
+        "control": 5356500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -27.999,
+        "ci95_high_pct": -7.292,
+        "ci95_low_pct": -31.322,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 137746000,
+        "control": 155442500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -11.033,
+        "ci95_high_pct": -10.17,
+        "ci95_low_pct": -11.954,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 149676500.5,
+        "control": 169298791.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -10.88,
+        "ci95_high_pct": -8.07,
+        "ci95_low_pct": -13.163,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 4601.749385107299,
+      "control": 5205.029560966611
+     },
+     "start_state": "warm"
+    }
+   ],
+   "kept": "candidate",
+   "number": 246,
+   "path": "exp-246-block-5-h216-h219-warm-all-units-content-sidecar-and-snapsho.md",
+   "platform": "macOS",
+   "primary_job": "all-units-cache-hit",
+   "primary_metric": "wall_ns",
+   "reason": "All-units warm sidecar load improves another -7.17% wall [-10.39%, -5.62%] / -8.48% component / -13.59% peak RSS (62.8 to 54.4 MiB) on top of Block 4; warm-snapshot-load wall -10.88% / peak RSS -40.01% (21.4 to 12.9 MiB); cold-scan-index peak RSS -23.25% / user CPU -7.48% with noninferior wall (-0.40%) and exact digests across all 72 timed samples.",
+   "reference_tools": [],
+   "run_artifact": "docs/project/experiments/runs/exp-246/run.json.gz",
+   "subject": "be903b596cf8:32526:a9e16cdc6671",
+   "title": "Block 5 (H216-H219): warm all-units content sidecar and snapshot memory contraction validation (cargo-registry-src-frozen)",
+   "trials": 12
   }
  ],
  "history": [
@@ -67450,6 +68391,27 @@
    "synthetic": false
   },
   {
+   "apparent_bytes": 469795244,
+   "directories": 4993,
+   "entries": 32526,
+   "experiments": [
+    "exp-240",
+    "exp-242",
+    "exp-243",
+    "exp-246"
+   ],
+   "files": 27533,
+   "filesystem": "hfs",
+   "host_cpu": "Apple M1 Pro",
+   "key": "be903b596cf8:32526:a9e16cdc6671",
+   "labels": [
+    "cargo-registry-src-frozen"
+   ],
+   "os_cache": "warm-steady",
+   "platform": "macOS",
+   "synthetic": false
+  },
+  {
    "apparent_bytes": 1085083672,
    "directories": 7350,
    "entries": 60067,
@@ -67627,26 +68589,6 @@
    "key": "36ce9b22af9a:78353:c22aa6aa23c5",
    "labels": [
     "rustup-toolchains"
-   ],
-   "os_cache": "warm-steady",
-   "platform": "macOS",
-   "synthetic": false
-  },
-  {
-   "apparent_bytes": 469795244,
-   "directories": 4993,
-   "entries": 32526,
-   "experiments": [
-    "exp-240",
-    "exp-242",
-    "exp-243"
-   ],
-   "files": 27533,
-   "filesystem": "hfs",
-   "host_cpu": "Apple M1 Pro",
-   "key": "be903b596cf8:32526:a9e16cdc6671",
-   "labels": [
-    "cargo-registry-src-frozen"
    ],
    "os_cache": "warm-steady",
    "platform": "macOS",
@@ -68202,25 +69144,43 @@
    "os_cache": "warm-steady",
    "platform": "Linux",
    "synthetic": false
+  },
+  {
+   "apparent_bytes": 5615843241,
+   "directories": 3523,
+   "entries": 78337,
+   "experiments": [
+    "exp-245"
+   ],
+   "files": 74814,
+   "filesystem": "apfs",
+   "host_cpu": "Apple M1 Pro",
+   "key": "63a6945ccbaf:78337:2fe862be9a65",
+   "labels": [
+    "rustup-toolchains"
+   ],
+   "os_cache": "warm-steady",
+   "platform": "macOS",
+   "synthetic": false
   }
  ],
  "totals": {
-  "accepted_lines_changed": 34805,
+  "accepted_lines_changed": 38597,
   "decisions": {
-   "accepted": 119,
+   "accepted": 121,
    "baseline": 19,
    "blocked": 5,
    "in-progress": 4,
    "rejected": 76,
    "superseded": 7
   },
-  "experiments": 230,
+  "experiments": 232,
   "first_date": "2026-08-10",
-  "hypotheses": 160,
+  "hypotheses": 164,
   "last_date": "2026-12-23",
   "platforms": {
    "Linux": 70,
-   "macOS": 160
+   "macOS": 162
   }
  },
  "version": "fdu.performance.timeline/1"

@@ -66,7 +66,7 @@ without it, is in [the platform tuning guide](../guides/platform-tuning.md).
 
 | platform | host | cache state | experiments |
 | --- | --- | --- | ---: |
-| Darwin 25.5.0, apfs | bare-metal | warm-steady | 98 |
+| Darwin 25.5.0, apfs | bare-metal | warm-steady | 99 |
 | Darwin 25.5.0, apfs | unrecorded | warm-steady | 57 |
 | Linux 6.12.94+, ext4 | virtualized | warm-steady | 18 |
 | Linux 6.18.44-fc-v49, ext4 | virtualized | warm-steady | 16 |
@@ -74,7 +74,7 @@ without it, is in [the platform tuning guide](../guides/platform-tuning.md).
 | Linux 6.18.44-fc-v114, ext4 | virtualized | warm-steady | 7 |
 | Linux 6.18.44-fc-v50, ext4 | virtualized | warm-steady | 7 |
 | Linux 6.18.5-fc-v20 | unrecorded | warm-steady | 7 |
-| Darwin 25.5.0, hfs | bare-metal | warm-steady | 5 |
+| Darwin 25.5.0, hfs | bare-metal | warm-steady | 6 |
 | Linux 6.18.44-fc-v21 | unrecorded | warm-steady | 2 |
 | Linux 6.18.44-fc-v22, ext4 | virtualized | warm-steady | 1 |
 | Linux 6.18.44-fc-v24, ext4 | virtualized | warm-steady | 1 |
@@ -316,6 +316,8 @@ dead end.
 | 242 | [Block 3 (H209-H211): large-scale 16,724-file graph extraction validation (cargo-registry-src-frozen)](#exp-242--block-3-h209-h211-large-scale-16724-file-graph-extraction-validation-cargo-registry-src-frozen) | H209, H210, H211 | `graph-extract` | -73.1% | ✅ accepted |
 | 243 | [Block 4 (H212-H215): hardware CRC-32C, zero-alloc FileTypeId, byte-keyed PathSlotMap, and bulk O(D) ContentIndex restore (cargo-registry-src-frozen)](#exp-243--block-4-h212-h215-hardware-crc-32c-zero-alloc-filetypeid-byte-keyed-pathslotmap-and-bulk-od-contentindex-restore-cargo-registry-src-frozen) | H212, H213, H214, H215 | `all-units-cache-hit` | -9.2% | ✅ accepted |
 | 244 | [Block 4 (H212): hardware CRC-32C and upfront arena reservation on snapshot load, save, and warm revalidate (rustup-toolchains)](#exp-244--block-4-h212-hardware-crc-32c-and-upfront-arena-reservation-on-snapshot-load-save-and-warm-revalidate-rustup-toolchains) | H212 | `warm-snapshot-load` | -5.4% | ✅ accepted |
+| 245 | [Block 5 (H216-H219): 96-byte Slot, arena fit, lazy unignored, sorted ExtTallyMap, compact snapshot load, and Q13 dead-serving retirement (rustup-toolchains)](#exp-245--block-5-h216-h219-96-byte-slot-arena-fit-lazy-unignored-sorted-exttallymap-compact-snapshot-load-and-q13-dead-serving-retirement-rustup-toolchains) | H216, H217, H218, H219 | `warm-snapshot-load` | -18.7% | ✅ accepted |
+| 246 | [Block 5 (H216-H219): warm all-units content sidecar and snapshot memory contraction validation (cargo-registry-src-frozen)](#exp-246--block-5-h216-h219-warm-all-units-content-sidecar-and-snapshot-memory-contraction-validation-cargo-registry-src-frozen) | H216, H217, H218, H219 | `all-units-cache-hit` | -7.2% | ✅ accepted |
 
 ## The experiments
 
@@ -7757,6 +7759,97 @@ neutral (wall -0.41%, user CPU -1.46%) with exact digests across all 72 timed sa
 Full record:
 [`exp-244-block-4-h212-hardware-crc-32c-and-upfront-arena-reservation-.md`](../experiments/exp-244-block-4-h212-hardware-crc-32c-and-upfront-arena-reservation-.md)
 
+### exp-245 — Block 5 (H216-H219): 96-byte Slot, arena fit, lazy unignored, sorted ExtTallyMap, compact snapshot load, and Q13 dead-serving retirement (rustup-toolchains)
+
+✅ accepted · 2026-12-23 · H216, H217, H218, H219 · commit `a2e154b00`
+
+Control: Block 4 reviewed engine (23dfb6084)
+
+Candidate: Block 5 index memory contraction + compact snapshot loader + Q13 serving
+cleanup (a2e154b00)
+
+**`warm-snapshot-load`** (warm start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 244.1 | 192.1 | -18.73% | [-33.46%, -12.07%] |
+| component (ms) | 66.5 | 21.0 | -69.27% | [-71.86%, -64.31%] |
+| cpu (ms) | 200.0 | 157.1 | -21.86% | [-23.85%, -19.88%] |
+| user (ms) | 190.6 | 149.9 | -21.26% | [-23.11%, -20.05%] |
+| system (ms) | 9.5 | 6.7 | -29.80% | [-37.67%, -20.34%] |
+| blocked (ms) | 45.3 | 35.0 | -19.82% (n.s.) | [-66.15%, +65.14%] |
+| peak rss (MiB) | 29.7 | 15.4 | -48.26% | [-48.45%, -48.14%] |
+
+Wall-time tail: control p95 is 1.77x its median and candidate 1.78x. The verdict above
+is on the median; a reader deciding whether this is faster to *use* should read the tail
+beside it.
+
+Other jobs, wall time: `cold-scan-index` -2.9% (n.s.), `cold-snapshot-save` -0.4%
+(n.s.), `opened-discovery` -6.4% (n.s.), `warm-revalidate` -10.0%.
+
+Cost to carry: 1896 lines; no new dependencies; new failure mode: u32 generation or
+revision wrap could weaken ABA guards if slots reused wrapped values; mitigated by
+retiring spent u32::MAX slots and bumping Index::revision_epoch on u32 revision wrap,
+proven by dedicated unit tests; new failure mode: Lazy unignored
+Option<Box<InternedRollUp>> could diverge from eager dual roll-ups across control
+changes or incremental mutations; mitigated by manual PartialEq, collapse-on-rebuild,
+and exhaustive unit and differential index tests; new failure mode: Out-of-order or
+duplicate snapshot child records could break Sorted child invariants; mitigated by
+per-insert ordering check, automatic mutable promotion, and fail-closed duplicate
+refusal.
+
+Zero new dependencies and zero new unsafe blocks.
+Integrates fdu-5d6e (arena fit) and fdu-xp09 (96 B slot) with lazy unignored, sorted
+ExtTallyMap, compact bottom-up snapshot loading, stack-buffered ext_bucket_with, and Q13
+retirement of write-only recent_files and exact_name_by_directory.
+
+**Accepted:** Decisive wall, component, and peak RSS wins with zero new dependencies or
+unsafe blocks: warm-snapshot-load wall -18.73% [-33.46%, -12.07%] / component -69.27%
+(66.5 to 21.0 ms, 3.17x) / peak RSS -48.26% (29.7 to 15.4 MiB); warm-revalidate wall
+-10.02% / RSS -35.84%; opened-discovery RSS -22.93% (104.5 to 80.4 MiB) / user CPU
+-5.73%; cold-scan-index RSS -19.77% / user CPU -5.49%, with exact engine and commit
+digests across all 120 timed samples.
+
+Full record:
+[`exp-245-block-5-h216-h219-96-byte-slot-arena-fit-lazy-unignored-sort.md`](../experiments/exp-245-block-5-h216-h219-96-byte-slot-arena-fit-lazy-unignored-sort.md)
+
+### exp-246 — Block 5 (H216-H219): warm all-units content sidecar and snapshot memory contraction validation (cargo-registry-src-frozen)
+
+✅ accepted · 2026-12-23 · H216, H217, H218, H219 · commit `a2e154b00`
+
+Control: Block 4 reviewed engine (23dfb6084)
+
+Candidate: Block 5 index memory contraction + compact snapshot loader (a2e154b00)
+
+**`all-units-cache-hit`** (warm start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 227.8 | 212.8 | -7.17% | [-10.39%, -5.62%] |
+| component (ms) | 164.1 | 152.2 | -8.48% | [-12.04%, -6.46%] |
+| cpu (ms) | 217.4 | 201.8 | -7.36% | [-9.35%, -6.66%] |
+| user (ms) | 202.2 | 187.3 | -8.07% | [-8.95%, -6.99%] |
+| system (ms) | 15.0 | 15.1 | -3.96% (n.s.) | [-12.47%, +0.58%] |
+| blocked (ms) | 10.7 | 11.5 | +7.88% (n.s.) | [-23.08%, +30.94%] |
+| peak rss (MiB) | 62.8 | 54.4 | -13.59% | [-13.78%, -13.16%] |
+
+Other jobs, wall time: `cold-scan-index` -0.4% (n.s.), `warm-snapshot-load` -10.9%.
+
+Cost to carry: 1896 lines; no new dependencies; new failure mode: Companion validation
+of commit a2e154b00 over warm content sidecar restore and external HFS+ metadata walks.
+
+Companion run for Block 5 commit a2e154b00 on cargo-registry-src-frozen (shared diff
+with exp-245; zero new dependencies or unsafe blocks).
+
+**Accepted:** All-units warm sidecar load improves another -7.17% wall [-10.39%, -5.62%]
+/ -8.48% component / -13.59% peak RSS (62.8 to 54.4 MiB) on top of Block 4;
+warm-snapshot-load wall -10.88% / peak RSS -40.01% (21.4 to 12.9 MiB); cold-scan-index
+peak RSS -23.25% / user CPU -7.48% with noninferior wall (-0.40%) and exact digests
+across all 72 timed samples.
+
+Full record:
+[`exp-246-block-5-h216-h219-warm-all-units-content-sidecar-and-snapsho.md`](../experiments/exp-246-block-5-h216-h219-warm-all-units-content-sidecar-and-snapsho.md)
+
 ## Absolute timings
 
 What each experiment’s primary job actually cost, in milliseconds, for the runs above.
@@ -7996,6 +8089,15 @@ state rather than a change.
 | 232 | H202: matching the scan state in place instead of cloning it per byte cut code-sloc CPU 7.2% | `code-sloc` | 2,461.0 | 2,248.1 | -11.1% | ✅ accepted |
 | 233 | H201: #239’s gate at a36ccf9a, code-sloc level with the base and code-off timing inconclusive | `code-sloc` | 1,354.2 | 1,287.3 | -13.7% | ❌ rejected |
 
+### cargo-registry-src-frozen (32,526 entries) — Darwin 25.5.0, hfs, bare-metal, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 240 | Block 2 (H206-H208): worker-local 80 KiB scratch, binary early exit, SWAR BasicAccumulator & CodeMachine | `markdown-prose` | 977.8 | 879.6 | -10.2% | ✅ accepted |
+| 242 | Block 3 (H209-H211): large-scale 16,724-file graph extraction validation (cargo-registry-src-frozen) | `graph-extract` | 32,316.2 | 8,944.0 | -73.1% | ✅ accepted |
+| 243 | Block 4 (H212-H215): hardware CRC-32C, zero-alloc FileTypeId, byte-keyed PathSlotMap, and bulk O(D) ContentIndex restore (cargo-registry-src-frozen) | `all-units-cache-hit` | 227.2 | 206.0 | -9.2% | ✅ accepted |
+| 246 | Block 5 (H216-H219): warm all-units content sidecar and snapshot memory contraction validation (cargo-registry-src-frozen) | `all-units-cache-hit` | 227.8 | 212.8 | -7.2% | ✅ accepted |
+
 ### cargo-registry-src-v2 (11,141 entries) — Darwin 25.5.0, apfs, bare-metal, warm-steady
 
 | # | experiment | job | before | after | change | verdict |
@@ -8030,14 +8132,6 @@ state rather than a change.
 | 057 | Reject repeated adaptive worker windows on APFS | `adaptive-scan-index` | 1,871.8 | 2,963.2 | +58.5% | ❌ rejected |
 | 058 | Reject staged adaptive worker expansion on APFS | `adaptive-scan-index` | 1,871.8 | 2,987.5 | +60.7% | ❌ rejected |
 | 059 | Reject higher fixed worker counts on mixed-phase APFS | `adaptive-scan-index` | 1,878.3 | 2,532.1 | +35.6% | ❌ rejected |
-
-### cargo-registry-src-frozen (32,526 entries) — Darwin 25.5.0, hfs, bare-metal, warm-steady
-
-| # | experiment | job | before | after | change | verdict |
-| --- | --- | --- | ---: | ---: | ---: | --- |
-| 240 | Block 2 (H206-H208): worker-local 80 KiB scratch, binary early exit, SWAR BasicAccumulator & CodeMachine | `markdown-prose` | 977.8 | 879.6 | -10.2% | ✅ accepted |
-| 242 | Block 3 (H209-H211): large-scale 16,724-file graph extraction validation (cargo-registry-src-frozen) | `graph-extract` | 32,316.2 | 8,944.0 | -73.1% | ✅ accepted |
-| 243 | Block 4 (H212-H215): hardware CRC-32C, zero-alloc FileTypeId, byte-keyed PathSlotMap, and bulk O(D) ContentIndex restore (cargo-registry-src-frozen) | `all-units-cache-hit` | 227.2 | 206.0 | -9.2% | ✅ accepted |
 
 ### live-workspace-20260812 (1,007,659 entries) — Darwin 25.5.0, apfs, unrecorded, warm-steady
 
@@ -8322,6 +8416,12 @@ state rather than a change.
 | # | experiment | job | before | after | change | verdict |
 | --- | --- | --- | ---: | ---: | ---: | --- |
 | 105 | Post-0.1.0 uncontrolled baseline on the rustup store | `default-tree` | 149.8 | — | — | 📏 baseline |
+
+### rustup-toolchains (78,337 entries) — Darwin 25.5.0, apfs, bare-metal, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 245 | Block 5 (H216-H219): 96-byte Slot, arena fit, lazy unignored, sorted ExtTallyMap, compact snapshot load, and Q13 dead-serving retirement (rustup-toolchains) | `warm-snapshot-load` | 244.1 | 192.1 | -18.7% | ✅ accepted |
 
 ### selfhost-content (307 entries) — Darwin 25.5.0, apfs, unrecorded, warm-steady
 

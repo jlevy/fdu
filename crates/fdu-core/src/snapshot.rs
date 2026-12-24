@@ -938,10 +938,11 @@ fn parse_stream(
     }
 
     let mut index = Index::new_with_scope_and_types(&root_path, scope, types);
-    // Fallibly reserve the validated entry arena up front so loading avoids geometric regrowth
-    // without panicking on a corrupt sparse file whose declared count cannot be allocated.
+    // Fallibly reserve the fitted entry arena and enable compact sorted child storage up
+    // front so loading avoids geometric regrowth, duplicate child name clones, and per-dir
+    // B-tree maps without panicking on a corrupt sparse file.
     let expected_entries = usize::try_from(count).unwrap_or(0);
-    index.try_reserve_entries(expected_entries).map_err(|()| ParseError::Invalid)?;
+    index.prepare_for_snapshot_load(expected_entries).map_err(|()| ParseError::Invalid)?;
     // The facts below were verified by the pass that wrote them, not by this load.
     index.set_writing_pass_started_at_ns(writing_pass_started_at_ns);
     // Everything this loader inserts describes the tree as the snapshot found it, not
@@ -951,7 +952,8 @@ fn parse_stream(
     index.set_applying_source(Source::Cached, writing_pass_started_at_ns);
     // The record count is validated against the bytes actually present above, so it is
     // safe to size from: reserving here removes the geometric regrowth of a 450k-element
-    // vector without letting a corrupt count drive the allocation.
+    // vector without letting a corrupt count drive the allocation. The arena was already
+    // fallibly reserved to its fitted capacity above.
     let mut ids: Vec<EntryId> = Vec::with_capacity(expected_entries);
     // Roll-ups are u64 totals and every record is merged into them as it lands, so an
     // image whose file sizes sum past u64 is corrupt however sound its checksum: it is
@@ -995,10 +997,14 @@ fn parse_stream(
         // it. Resolving a path to rediscover that parent, and then searching the parent's
         // children to rediscover the id just created, were both work the format had
         // already answered. A snapshot naming the same path twice, or parenting an entry
-        // to a non-directory, is corrupt, and `insert_loaded_child` fails closed on both.
-        let id = index.insert_loaded_child(parent, name, kind, attrs).ok_or(ParseError::Invalid)?;
+        // to a non-directory, is corrupt, and `insert_loaded_child_bulk` fails closed on both.
+        let id =
+            index.insert_loaded_child_bulk(parent, name, kind, attrs).ok_or(ParseError::Invalid)?;
         ids.push(id);
     }
+    // Propagate every directory's descendant roll-up bottom-up in one linear pass before
+    // installing controls or exposing the index to any reader.
+    index.finish_snapshot_load();
 
     let controls = read_controls(reader, identity.controls)?;
     if serves == Serves::Exact {
@@ -3028,6 +3034,9 @@ mod tests {
             restored.attrs(Path::new("child-4095.dat")),
             original.attrs(Path::new("child-4095.dat"))
         );
+        // Reserved once from the record count: 4,097 entries, which doubling would have
+        // left in 8,192 slots.
+        assert!(restored.arena_is_fitted(), "a loaded arena is reserved from its count");
     }
 
     #[test]
