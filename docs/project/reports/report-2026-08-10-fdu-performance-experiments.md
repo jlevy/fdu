@@ -66,13 +66,13 @@ without it, is in [the platform tuning guide](../guides/platform-tuning.md).
 
 | platform | host | cache state | experiments |
 | --- | --- | --- | ---: |
-| Darwin 25.5.0, apfs | bare-metal | warm-steady | 100 |
+| Darwin 25.5.0, apfs | bare-metal | warm-steady | 101 |
 | Darwin 25.5.0, apfs | unrecorded | warm-steady | 57 |
 | Linux 6.12.94+, ext4 | virtualized | warm-steady | 18 |
 | Linux 6.18.44-fc-v49, ext4 | virtualized | warm-steady | 16 |
+| Darwin 25.5.0, hfs | bare-metal | warm-steady | 11 |
 | Linux 6.18.44-fc-v37, ext4 | virtualized | warm-steady | 11 |
 | Linux 6.18.44-fc-v5705, ext4 | virtualized | warm-steady | 9 |
-| Darwin 25.5.0, hfs | bare-metal | warm-steady | 7 |
 | Linux 6.18.44-fc-v114, ext4 | virtualized | warm-steady | 7 |
 | Linux 6.18.44-fc-v50, ext4 | virtualized | warm-steady | 7 |
 | Linux 6.18.5-fc-v20 | unrecorded | warm-steady | 7 |
@@ -330,6 +330,11 @@ dead end.
 | 255 | [Linux: Tier 1 against v0.8.0 on a directory-dense npm tree](#exp-255--linux-tier-1-against-v080-on-a-directory-dense-npm-tree) | H205, H212, H216, H217, H218 | `warm-snapshot-load` | -30.9% | ✅ accepted |
 | 256 | [Linux: Tier 1 against v0.8.0 on one million generated entries, a screening run](#exp-256--linux-tier-1-against-v080-on-one-million-generated-entries-a-screening-run) | H205, H212, H216, H217, H218 | `default-tree` | -1.8% | ❌ rejected |
 | 257 | [Linux: Tier 1 graph extraction against v0.8.0 over 586 crates](#exp-257--linux-tier-1-graph-extraction-against-v080-over-586-crates) | H209, H210, H211 | `graph-extract` | -71.7% | ✅ accepted |
+| 258 | [macOS: Tier 1 and Linux fixes against v0.8.0 on rustup-toolchains (APFS)](#exp-258--macos-tier-1-and-linux-fixes-against-v080-on-rustup-toolchains-apfs) | H203, H204, H205, H212, H213, H216, H217, H218, H219, H220, H221 | `render-paths` | -36.0% | ✅ accepted |
+| 259 | [macOS: Tier 1 and Linux fixes against v0.8.0 on frozen crates (content and warm cache)](#exp-259--macos-tier-1-and-linux-fixes-against-v080-on-frozen-crates-content-and-warm-cache) | H206, H207, H208, H212, H213, H214, H215, H216, H217, H218 | `content-alternating-units` | -57.0% | ✅ accepted |
+| 260 | [macOS: Tier 1 and Linux fixes graph extraction against v0.8.0 on fdu v0.8.0 source](#exp-260--macos-tier-1-and-linux-fixes-graph-extraction-against-v080-on-fdu-v080-source) | H209, H210, H211 | `graph-extract` | -76.9% | ✅ accepted |
+| 261 | [macOS: Tier 1 and Linux fixes graph extraction against v0.8.0 on 16,724 crate files](#exp-261--macos-tier-1-and-linux-fixes-graph-extraction-against-v080-on-16724-crate-files) | H209, H210, H211 | `graph-extract` | -78.8% | ✅ accepted |
+| 262 | [macOS: Tier 1 and Linux fixes 520 crate roots against v0.8.0](#exp-262--macos-tier-1-and-linux-fixes-520-crate-roots-against-v080) | H222 | `roots-default-tree` | -46.2% | ✅ accepted |
 
 ## The experiments
 
@@ -8208,6 +8213,174 @@ up 7%.
 Full record:
 [`exp-257-linux-tier-1-graph-extraction-against-v0-8-0-over-586-crates.md`](../experiments/exp-257-linux-tier-1-graph-extraction-against-v0-8-0-over-586-crates.md)
 
+### exp-258 — macOS: Tier 1 and Linux fixes against v0.8.0 on rustup-toolchains (APFS)
+
+✅ accepted · 2026-12-24 · H203, H204, H205, H212, H213, H216, H217, H218, H219, H220,
+H221 · commit `f7dbdc803`
+
+Control: v0.8.0 engine (Block 0, 0ea0f9518)
+
+Candidate: Stack #505 + #506 (42f3ceb91, engine-identical to f7dbdc803)
+
+**`render-paths`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 793.3 | 510.9 | -36.04% | [-39.08%, -33.75%] |
+| component (ms) | 199.6 | 12.0 | -94.03% | [-94.11%, -93.87%] |
+| cpu (ms) | 1320.8 | 1049.6 | -20.57% | [-21.97%, -19.43%] |
+| user (ms) | 652.2 | 372.9 | -42.99% | [-43.20%, -42.77%] |
+| system (ms) | 674.1 | 677.1 | +0.85% (n.s.) | [-1.41%, +4.66%] |
+| peak rss (MiB) | 131.7 | 124.7 | -5.55% | [-6.28%, -5.16%] |
+
+Other jobs, wall time: `aggregate-summary` +1.8% (regression), `cold-scan-index` -0.4%
+(n.s.), `cold-snapshot-save` -1.6% (n.s.), `default-tree` +1.7% (n.s.),
+`opened-discovery` -5.5%, `render-json` -9.3%, `render-long` -30.5%, `render-yaml`
+-9.5%, `row-measures-type-mix` -21.2%, `warm-revalidate` -6.8% (n.s.),
+`warm-snapshot-load` -24.8%.
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Accepted:** Full-stack macOS APFS check keeps every Tier 1 gain against v0.8.0:
+render-paths -36.0% (comp -94.0%), render-long -30.5%, warm-snapshot-load -24.8% (RSS
+-50.3%), row-measures-type-mix -21.2% (RSS -54.2%), render-yaml/json -9.5%/-9.3%,
+opened-discovery -5.6% (RSS -23.2%).
+
+Full record:
+[`exp-258-macos-tier-1-and-linux-fixes-against-v0-8-0-on-rustup-toolch.md`](../experiments/exp-258-macos-tier-1-and-linux-fixes-against-v0-8-0-on-rustup-toolch.md)
+
+### exp-259 — macOS: Tier 1 and Linux fixes against v0.8.0 on frozen crates (content and warm cache)
+
+✅ accepted · 2026-12-24 · H206, H207, H208, H212, H213, H214, H215, H216, H217, H218 ·
+commit `f7dbdc803`
+
+Control: v0.8.0 engine (Block 0, 0ea0f9518)
+
+Candidate: Stack #505 + #506 (42f3ceb91, engine-identical to f7dbdc803)
+
+**`content-alternating-units`** (warm start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 391.6 | 168.1 | -57.04% | [-57.55%, -54.63%] |
+| component (ms) | 332.8 | 112.2 | -66.40% | [-66.75%, -65.42%] |
+| cpu (ms) | 387.4 | 164.2 | -57.74% | [-58.00%, -57.23%] |
+| user (ms) | 367.1 | 152.8 | -58.35% | [-58.67%, -57.86%] |
+| system (ms) | 19.8 | 11.0 | -43.02% | [-46.84%, -40.23%] |
+| blocked (ms) | 4.3 | 3.4 | +30.08% (n.s.) | [-24.05%, +152.10%] |
+| peak rss (MiB) | 66.7 | 48.8 | -27.02% | [-27.15%, -26.63%] |
+
+Other jobs, wall time: `all-units-cache-hit` -49.4%, `code-sloc` -7.9%,
+`code-sloc-cache-hit` -51.4%, `cold-scan-index` -2.0%, `content-basic` +4.1%
+(regression), `content-binary-gate` +3.5% (n.s.), `content-cache-hit` -51.3%,
+`document-cache-hit` -51.0%, `markdown-prose` +5.1% (regression), `text-prose` -5.2%,
+`warm-snapshot-load` -60.1%.
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Accepted:** Warm snapshot load (-60.1%, RSS -52.2%) and all five warm sidecar
+cache-hit jobs (-49.4% to -57.0% wall, -18.9% to -27.0% RSS) run 2.0x-2.5x faster than
+v0.8.0; cold code-sloc (-7.9%) and text-prose (-5.2%) win while all cold-content jobs
+cut user CPU -27% to -48% and RSS -9% to -11%.
+
+Full record:
+[`exp-259-macos-tier-1-and-linux-fixes-against-v0-8-0-on-frozen-crates.md`](../experiments/exp-259-macos-tier-1-and-linux-fixes-against-v0-8-0-on-frozen-crates.md)
+
+### exp-260 — macOS: Tier 1 and Linux fixes graph extraction against v0.8.0 on fdu v0.8.0 source
+
+✅ accepted · 2026-12-24 · H209, H210, H211 · commit `f7dbdc803`
+
+Control: v0.8.0 engine (Block 0, 0ea0f9518)
+
+Candidate: Stack #505 + #506 (42f3ceb91, engine-identical to f7dbdc803)
+
+**`graph-extract`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 875.6 | 201.3 | -76.88% | [-77.22%, -76.24%] |
+| component (ms) | 860.4 | 185.0 | -78.50% | [-78.74%, -77.86%] |
+| cpu (ms) | 895.8 | 1008.8 | +12.46% (regression) | [+11.21%, +13.70%] |
+| user (ms) | 823.6 | 905.1 | +10.27% (regression) | [+9.29%, +11.77%] |
+| system (ms) | 72.4 | 99.0 | +39.58% (regression) | [+36.11%, +42.43%] |
+| peak rss (MiB) | 48.4 | 112.4 | +132.54% (regression) | [+125.48%, +137.73%] |
+
+Other jobs, wall time: `graph-metadata` -2.8%.
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Accepted:** Multi-language graph extraction on fdu v0.8.0 source is 4.35x faster
+(-76.88%, 875.6 -> 201.3 ms) with 8-worker peak RSS at 112.4 MiB (116.8 MiB CLI) vs
+v0.8.0 48.4 MiB and graph-metadata -2.83% wall / -5.04% RSS.
+
+Full record:
+[`exp-260-macos-tier-1-and-linux-fixes-graph-extraction-against-v0-8-0.md`](../experiments/exp-260-macos-tier-1-and-linux-fixes-graph-extraction-against-v0-8-0.md)
+
+### exp-261 — macOS: Tier 1 and Linux fixes graph extraction against v0.8.0 on 16,724 crate files
+
+✅ accepted · 2026-12-24 · H209, H210, H211 · commit `f7dbdc803`
+
+Control: v0.8.0 engine (Block 0, 0ea0f9518)
+
+Candidate: Stack #505 + #506 (42f3ceb91, engine-identical to f7dbdc803)
+
+**`graph-extract`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 34406.1 | 7717.6 | -78.80% | [-80.35%, -77.43%] |
+| component (ms) | 34179.6 | 7456.5 | -79.33% | [-80.75%, -78.02%] |
+| cpu (ms) | 32362.8 | 29318.7 | -8.47% | [-9.95%, -7.59%] |
+| user (ms) | 29579.8 | 26861.9 | -8.83% | [-9.89%, -8.56%] |
+| system (ms) | 2734.2 | 2412.9 | -2.96% (n.s.) | [-15.85%, +3.08%] |
+| peak rss (MiB) | 316.8 | 424.6 | +30.69% (regression) | [+26.65%, +35.44%] |
+
+Wall-time tail: control p95 is 1.82x its median and candidate 1.40x. The verdict above
+is on the median; a reader deciding whether this is faster to *use* should read the tail
+beside it.
+
+Other jobs, wall time: `graph-metadata` -7.2%.
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Accepted:** 16,724-file graph extraction is 4.46x faster (-78.80%, 34.4 s -> 7.7 s)
+with -8.47% total CPU, -46.11% minor faults, and 424.6 MiB peak RSS (84 MiB lower than
+Block 3 exp-242 508.7 MiB); graph-metadata drops -7.21% wall and -21.54% RSS.
+
+Full record:
+[`exp-261-macos-tier-1-and-linux-fixes-graph-extraction-against-v0-8-0.md`](../experiments/exp-261-macos-tier-1-and-linux-fixes-graph-extraction-against-v0-8-0.md)
+
+### exp-262 — macOS: Tier 1 and Linux fixes 520 crate roots against v0.8.0
+
+✅ accepted · 2026-12-24 · H222 · commit `f7dbdc803`
+
+Control: v0.8.0 engine (Block 0, 0ea0f9518)
+
+Candidate: Stack #505 + #506 (42f3ceb91, engine-identical to f7dbdc803)
+
+**`roots-default-tree`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 303.2 | 162.2 | -46.22% | [-47.28%, -45.47%] |
+| component (ms) | 297.6 | 156.6 | -47.01% | [-48.14%, -46.27%] |
+| cpu (ms) | 725.5 | 761.0 | +4.89% (regression) | [+0.68%, +5.78%] |
+| user (ms) | 105.6 | 62.1 | -40.90% | [-41.76%, -40.45%] |
+| system (ms) | 619.6 | 699.5 | +12.59% (regression) | [+7.71%, +13.77%] |
+| peak rss (MiB) | 18.7 | 16.7 | -10.62% | [-11.86%, -8.83%] |
+
+Other jobs, wall time: `roots-summary` -45.6%.
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Accepted:** 520 crate roots remain 1.85x faster under attempt_roots (-46.22% tree,
+-45.59% summary, -40.9%/-45.7% user CPU, -84% invol.
+ctx switches), and all 20 companion CLI shapes plus 40/40 C1 hang runs pass with exact
+parity.
+
+Full record:
+[`exp-262-macos-tier-1-and-linux-fixes-520-crate-roots-against-v0-8-0.md`](../experiments/exp-262-macos-tier-1-and-linux-fixes-520-crate-roots-against-v0-8-0.md)
+
 ## Absolute timings
 
 What each experiment’s primary job actually cost, in milliseconds, for the runs above.
@@ -8356,6 +8529,17 @@ state rather than a change.
 | 214 | macOS: H195 one root through the several-roots reader, non-inferior on five jobs and unresolved on three under load | `default-tree` | 207.4 | 190.9 | -7.2% | ❌ rejected |
 | 215 | macOS: an early look at one root through the several-roots reader, unresolved on an overloaded host | `default-tree` | 203.0 | 204.2 | +4.9% | ❌ rejected |
 
+### cargo-registry-src-frozen (32,526 entries) — Darwin 25.5.0, hfs, bare-metal, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 240 | Block 2 (H206-H208): worker-local 80 KiB scratch, binary early exit, SWAR BasicAccumulator & CodeMachine | `markdown-prose` | 977.8 | 879.6 | -10.2% | ✅ accepted |
+| 242 | Block 3 (H209-H211): large-scale 16,724-file graph extraction validation (cargo-registry-src-frozen) | `graph-extract` | 32,316.2 | 8,944.0 | -73.1% | ✅ accepted |
+| 243 | Block 4 (H212-H215): hardware CRC-32C, zero-alloc FileTypeId, byte-keyed PathSlotMap, and bulk O(D) ContentIndex restore (cargo-registry-src-frozen) | `all-units-cache-hit` | 227.2 | 206.0 | -9.2% | ✅ accepted |
+| 246 | Block 5 (H216-H219): warm all-units content sidecar and snapshot memory contraction validation (cargo-registry-src-frozen) | `all-units-cache-hit` | 227.8 | 212.8 | -7.2% | ✅ accepted |
+| 259 | macOS: Tier 1 and Linux fixes against v0.8.0 on frozen crates (content and warm cache) | `content-alternating-units` | 391.6 | 168.1 | -57.0% | ✅ accepted |
+| 261 | macOS: Tier 1 and Linux fixes graph extraction against v0.8.0 on 16,724 crate files | `graph-extract` | 34,406.1 | 7,717.6 | -78.8% | ✅ accepted |
+
 ### linux-v6.12 (92,474 entries) — Linux 6.18.44-fc-v37, ext4, virtualized, warm-steady
 
 | # | experiment | job | before | after | change | verdict |
@@ -8447,15 +8631,6 @@ state rather than a change.
 | 232 | H202: matching the scan state in place instead of cloning it per byte cut code-sloc CPU 7.2% | `code-sloc` | 2,461.0 | 2,248.1 | -11.1% | ✅ accepted |
 | 233 | H201: #239’s gate at a36ccf9a, code-sloc level with the base and code-off timing inconclusive | `code-sloc` | 1,354.2 | 1,287.3 | -13.7% | ❌ rejected |
 
-### cargo-registry-src-frozen (32,526 entries) — Darwin 25.5.0, hfs, bare-metal, warm-steady
-
-| # | experiment | job | before | after | change | verdict |
-| --- | --- | --- | ---: | ---: | ---: | --- |
-| 240 | Block 2 (H206-H208): worker-local 80 KiB scratch, binary early exit, SWAR BasicAccumulator & CodeMachine | `markdown-prose` | 977.8 | 879.6 | -10.2% | ✅ accepted |
-| 242 | Block 3 (H209-H211): large-scale 16,724-file graph extraction validation (cargo-registry-src-frozen) | `graph-extract` | 32,316.2 | 8,944.0 | -73.1% | ✅ accepted |
-| 243 | Block 4 (H212-H215): hardware CRC-32C, zero-alloc FileTypeId, byte-keyed PathSlotMap, and bulk O(D) ContentIndex restore (cargo-registry-src-frozen) | `all-units-cache-hit` | 227.2 | 206.0 | -9.2% | ✅ accepted |
-| 246 | Block 5 (H216-H219): warm all-units content sidecar and snapshot memory contraction validation (cargo-registry-src-frozen) | `all-units-cache-hit` | 227.8 | 212.8 | -7.2% | ✅ accepted |
-
 ### cargo-registry-src-v2 (11,141 entries) — Darwin 25.5.0, apfs, bare-metal, warm-steady
 
 | # | experiment | job | before | after | change | verdict |
@@ -8474,6 +8649,15 @@ state rather than a change.
 | 162 | Linux detached leaf-listing hold cuts futex wakes but not wall | `cold-scan-index` | 3,135.3 | 3,163.6 | +0.9% | ❌ rejected |
 | 163 | Linux auto cache policy stops one-shot snapshot writes, clears 3% on default-tree | `default-tree` | 1,507.0 | 1,304.8 | -13.8% | ✅ accepted |
 
+### rustup-toolchains (78,353 entries) — Darwin 25.5.0, apfs, bare-metal, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 237 | Campaign 3 v0.8.0 macOS baseline on rustup-toolchains (walk, snapshot, render, type-mix) | `default-tree` | 170.8 | — | — | 📏 baseline |
+| 239 | Block 1 (H203-H205): zero-alloc flat/JSON/YAML rendering, direct TreeFold file folding, and snapshot stream optimizations | `render-paths` | 813.2 | 636.9 | -23.3% | ✅ accepted |
+| 244 | Block 4 (H212): hardware CRC-32C and upfront arena reservation on snapshot load, save, and warm revalidate (rustup-toolchains) | `warm-snapshot-load` | 208.8 | 204.9 | -1.8% | ✅ accepted |
+| 258 | macOS: Tier 1 and Linux fixes against v0.8.0 on rustup-toolchains (APFS) | `render-paths` | 793.3 | 510.9 | -36.0% | ✅ accepted |
+
 ### vm450k (450,463 entries) — Linux 6.18.5-fc-v20, unrecorded, warm-steady
 
 | # | experiment | job | before | after | change | verdict |
@@ -8490,6 +8674,14 @@ state rather than a change.
 | 057 | Reject repeated adaptive worker windows on APFS | `adaptive-scan-index` | 1,871.8 | 2,963.2 | +58.5% | ❌ rejected |
 | 058 | Reject staged adaptive worker expansion on APFS | `adaptive-scan-index` | 1,871.8 | 2,987.5 | +60.7% | ❌ rejected |
 | 059 | Reject higher fixed worker counts on mixed-phase APFS | `adaptive-scan-index` | 1,878.3 | 2,532.1 | +35.6% | ❌ rejected |
+
+### fdu-v0.8.0-source (1,567 entries) — Darwin 25.5.0, hfs, bare-metal, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 238 | Campaign 3 v0.8.0 macOS baseline on fdu-v0.8.0-source (graph-extract, content, alternating units) | `graph-extract` | 1,323.3 | — | — | 📏 baseline |
+| 241 | Block 3 (H209-H211): parallel sliding-window graph extraction, recycled 2 MiB Rust workers, resettable oxc allocators, and direct verified source reads (fdu-v0.8.0-source) | `graph-extract` | 861.2 | 201.9 | -76.6% | ✅ accepted |
+| 260 | macOS: Tier 1 and Linux fixes graph extraction against v0.8.0 on fdu v0.8.0 source | `graph-extract` | 875.6 | 201.3 | -76.9% | ✅ accepted |
 
 ### linux-v6.12 (92,474 entries) — Linux 6.18.44-fc-v5705, ext4, virtualized, warm-steady
 
@@ -8539,14 +8731,6 @@ state rather than a change.
 | 067 | Skip the identical snapshot rewrite on the cold-scan path | `default-tree` | 397.7 | 358.7 | -10.6% | ✅ accepted |
 | 068 | Flush the rendered report before joining the snapshot writer | `default-tree` | 353.3 | 361.3 | +1.2% | ✅ accepted |
 
-### rustup-toolchains (78,353 entries) — Darwin 25.5.0, apfs, bare-metal, warm-steady
-
-| # | experiment | job | before | after | change | verdict |
-| --- | --- | --- | ---: | ---: | ---: | --- |
-| 237 | Campaign 3 v0.8.0 macOS baseline on rustup-toolchains (walk, snapshot, render, type-mix) | `default-tree` | 170.8 | — | — | 📏 baseline |
-| 239 | Block 1 (H203-H205): zero-alloc flat/JSON/YAML rendering, direct TreeFold file folding, and snapshot stream optimizations | `render-paths` | 813.2 | 636.9 | -23.3% | ✅ accepted |
-| 244 | Block 4 (H212): hardware CRC-32C and upfront arena reservation on snapshot load, save, and warm revalidate (rustup-toolchains) | `warm-snapshot-load` | 208.8 | 204.9 | -1.8% | ✅ accepted |
-
 ### usr-prefix (208,411 entries) — Linux 6.12.94+, ext4, virtualized, warm-steady
 
 | # | experiment | job | before | after | change | verdict |
@@ -8554,6 +8738,13 @@ state rather than a change.
 | 148 | Linux H84 --no-controls --threads 8 sign transfers to nominated /usr | `aggregate-summary` | 93.5 | 82.6 | -10.1% | ✅ accepted |
 | 149 | Linux default /usr aggregate --threads 8 regresses; do not lower unlock | `aggregate-summary` | 464.5 | 484.3 | +7.1% | ✅ accepted |
 | 153 | Linux H72 d_type skip clears 3% on symlink-heavy /usr | `aggregate-summary` | 86.3 | 78.6 | -9.0% | ✅ accepted |
+
+### cargo-crates-520-frozen (32,523 entries) — Darwin 25.5.0, hfs, bare-metal, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 248 | Block 6 (H222): shared multi-root worker pool and inline single-worker walk across 520 crate roots (cargo-crates-520-frozen) | `roots-default-tree` | 327.9 | 152.3 | -52.1% | ✅ accepted |
+| 262 | macOS: Tier 1 and Linux fixes 520 crate roots against v0.8.0 | `roots-default-tree` | 303.2 | 162.2 | -46.2% | ✅ accepted |
 
 ### cargo-crates-frozen (30,833 entries) — Linux 6.18.44-fc-v5705, ext4, virtualized, warm-steady
 
@@ -8568,13 +8759,6 @@ state rather than a change.
 | --- | --- | --- | ---: | ---: | ---: | --- |
 | 235 | macOS empty token sink timing inconclusive on the re-registered tree | `default-tree-first` | 10.2 | 10.2 | -0.5% | ⛔ blocked |
 | 236 | macOS empty token sink blocked by CPU pressure on the stable corpus | `default-tree-first` | 10.4 | 10.2 | -1.0% | ⛔ blocked |
-
-### fdu-v0.8.0-source (1,567 entries) — Darwin 25.5.0, hfs, bare-metal, warm-steady
-
-| # | experiment | job | before | after | change | verdict |
-| --- | --- | --- | ---: | ---: | ---: | --- |
-| 238 | Campaign 3 v0.8.0 macOS baseline on fdu-v0.8.0-source (graph-extract, content, alternating units) | `graph-extract` | 1,323.3 | — | — | 📏 baseline |
-| 241 | Block 3 (H209-H211): parallel sliding-window graph extraction, recycled 2 MiB Rust workers, resettable oxc allocators, and direct verified source reads (fdu-v0.8.0-source) | `graph-extract` | 861.2 | 201.9 | -76.6% | ✅ accepted |
 
 ### generated-markdown-2000 (2,001 entries) — Darwin 25.5.0, apfs, unrecorded, warm-steady
 
@@ -8652,12 +8836,6 @@ state rather than a change.
 | --- | --- | --- | ---: | ---: | ---: | --- |
 | 245 | Block 5 (H216-H219): 96-byte Slot, arena fit, lazy unignored, sorted ExtTallyMap, compact snapshot load, and Q13 dead-serving retirement (rustup-toolchains) | `warm-snapshot-load` | 244.1 | 192.1 | -18.7% | ✅ accepted |
 | 247 | Block 6 (H220-H223): EntryId unfiltered row measures, borrowed macos_bulk listing, and zero-clone watch report (rustup-toolchains) | `row-measures-type-mix` | 355.1 | 288.2 | -18.7% | ✅ accepted |
-
-### cargo-crates-520-frozen (32,523 entries) — Darwin 25.5.0, hfs, bare-metal, warm-steady
-
-| # | experiment | job | before | after | change | verdict |
-| --- | --- | --- | ---: | ---: | ---: | --- |
-| 248 | Block 6 (H222): shared multi-root worker pool and inline single-worker walk across 520 crate roots (cargo-crates-520-frozen) | `roots-default-tree` | 327.9 | 152.3 | -52.1% | ✅ accepted |
 
 ### cargo-registry-src (13,020 entries) — Linux 6.18.44-fc-v21, unrecorded, warm-steady
 
