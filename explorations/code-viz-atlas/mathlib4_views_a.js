@@ -264,6 +264,7 @@
       labels: tl.months,
       series,
       mode: layoutMode,
+      labelValueMode: axis === "pr_kinds" ? "sum" : "last",
       unit,
       pal,
       soloId: state.soloSeriesId || null,
@@ -284,6 +285,9 @@
       hitTest(mx, my) {
         for (const lh of legHits) {
           if (mx >= lh.x && mx <= lh.x + lh.w && my >= lh.y && my <= lh.y + lh.h) {
+            const isRate = axis === "pr_kinds";
+            const totalVal = lh.sr.values.reduce((acc, v) => acc + (Number(v) || 0), 0);
+            const latestVal = lh.sr.values[lh.sr.values.length - 1] || 0;
             return {
               id: `m1:leg:${lh.seriesId}`,
               seriesId: lh.seriesId,
@@ -292,7 +296,9 @@
               tip: {
                 title: lh.sr.label,
                 path: "Click to solo or un-solo this river stream",
-                html: `Latest value: <b>${(lh.sr.values[lh.sr.values.length - 1] || 0).toLocaleString()}</b> ${escHtml(unit)}`,
+                html: isRate
+                  ? `Total across ${tl.months.length} months: <b>${totalVal.toLocaleString()}</b> PRs (latest month: <b>${latestVal.toLocaleString()}</b>)`
+                  : `Latest value: <b>${latestVal.toLocaleString()}</b> ${escHtml(unit)}`,
               },
             };
           }
@@ -397,7 +403,11 @@
       bcX += cw + 8;
     };
 
-    drawCrumb("L0 · All 36 Areas (9,355 files)", { level: 0 }, zoomArea == null);
+    const totalAreasCnt = (data.areas || []).length;
+    const totalFilesCnt = (data.stats && data.stats.files) || (data.files || []).length;
+    const totalContsCnt = (data.continents || []).length;
+
+    drawCrumb(`L0 · All ${totalAreasCnt} Areas (${totalFilesCnt.toLocaleString()} files)`, { level: 0 }, zoomArea == null);
     if (zoomArea != null && data.areas[zoomArea]) {
       const aObj = data.areas[zoomArea];
       drawCrumb(`L1 · Mathlib.${aObj.label} (${aObj.files} files)`, { level: 1, area: zoomArea }, zoomPkg == null);
@@ -416,7 +426,7 @@
         ? "LEVEL 2 · INDIVIDUAL .LEAN MODULES (CLICK FILE TO OPEN IN VIZDOC READER)"
         : zoomArea != null
           ? "LEVEL 1 · PACKAGES INSIDE AREA (CLICK ANY PACKAGE TO INSPECT .LEAN FILES)"
-          : "LEVEL 0 · 6 CONTINENTS × 36 AREAS · ORDERED BY TOPOLOGICAL DEPTH (CLICK TO DRILL)",
+          : `LEVEL 0 · ${totalContsCnt} CONTINENTS × ${totalAreasCnt} AREAS · ORDERED BY TOPOLOGICAL DEPTH (CLICK TO DRILL)`,
       w - padX,
       14
     );
@@ -443,12 +453,14 @@
       const ch = Math.max(36, Math.min(126, (gh - gap * (rows - 1)) / rows));
       const baseCol = contColor(data, pObj.c, pal);
 
+      let shownCount = 0;
       modFiles.forEach((f, idx) => {
         const col = idx % cols;
         const row = Math.floor(idx / cols);
         const fx = gx0 + col * (cw + gap);
         const fy = gy0 + row * (ch + gap);
-        if (fy + ch > h - 4) return;
+        if (fy + ch > h - 16) return;
+        shownCount++;
 
         const isHov = state.hoverId === `m2:f:${f.i}`;
         ctx.fillStyle = pal.surface;
@@ -540,6 +552,19 @@
         });
       });
 
+      const hiddenCount = modFiles.length - shownCount;
+      if (hiddenCount > 0) {
+        ctx.fillStyle = pal.textMuted;
+        ctx.font = `600 9px ${pal.fontMono}`;
+        ctx.textAlign = "right";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(
+          `Showing top ${shownCount} of ${modFiles.length} modules by watershed (+${hiddenCount} more — expand plate or zoom in)`,
+          w - padX,
+          h - 3
+        );
+      }
+
       return {
         hitTest(mx, my) {
           for (let i = hits.length - 1; i >= 0; i--) {
@@ -556,10 +581,13 @@
             if (hit.action.level === 0) {
               state.zoomArea = null;
               state.zoomPkg = null;
-            } else if (hit.action.level === 1) {
-              state.zoomPkg = null;
+              return true;
             }
-            return true;
+            if (hit.action.level === 1 && state.zoomPkg != null) {
+              state.zoomPkg = null;
+              return true;
+            }
+            return false;
           }
           return false;
         },
@@ -690,9 +718,12 @@
         onClick(hit) {
           if (!hit) return false;
           if (hit.kind === "crumb") {
-            state.zoomArea = null;
-            state.zoomPkg = null;
-            return true;
+            if (hit.action && hit.action.level === 0) {
+              state.zoomArea = null;
+              state.zoomPkg = null;
+              return true;
+            }
+            return false;
           }
           if (hit.kind === "pkg") {
             state.zoomPkg = hit.pkgIdx;
@@ -984,10 +1015,10 @@
       ctx.textAlign = "left";
       ctx.fillText(fitText(ctx, `${fmtK(a.loc)}L · ${ratio}× prf/def · L${a.avgDepth}`, cw - 14), x + 8, y + 21);
 
-      // Synchronized Mini Code River (5.6-year growth contour!)
+      // Synchronized Mini Code River (growth contour!)
       const riverY = y + 36;
       const riverH = Math.max(20, ch - 62);
-      if (CR && a.spark && a.spark.length > 2) {
+      if (CR && a.spark && a.spark.length >= 2) {
         ctx.fillStyle = pal.isDark ? "rgba(255,255,255,0.03)" : "rgba(15,23,42,0.025)";
         ctx.fillRect(x + 8, riverY, cw - 16, riverH);
         CR.drawMiniRiver(ctx, { x: x + 8, y: riverY + 2, w: cw - 16, h: riverH - 4 }, a.spark, cCol, pal.isDark);

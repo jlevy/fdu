@@ -30,6 +30,10 @@ function createMockCtx() {
     closePath() {},
     clip() {},
     setLineDash() {},
+    translate(...a) { checkNum("translate", a); },
+    rotate(a) { checkNum("rotate", [a]); },
+    scale(...a) { checkNum("scale", a); },
+    createLinearGradient(...a) { checkNum("grad", a); return { addColorStop() {} }; },
     rect(...a) { checkNum("rect", a); ops.push("rect"); },
     moveTo(...a) { checkNum("moveTo", a); ops.push("moveTo"); },
     lineTo(...a) { checkNum("lineTo", a); ops.push("lineTo"); },
@@ -124,15 +128,19 @@ test("renderRiver renders all overlays with finite coordinates and returns point
       series: SAMPLE_SERIES,
       labels: SAMPLE_LABELS,
       mode: "silhouette",
+      labelValueMode: "sum",
       pal,
-      playheadFrac: 0.72,
+      playheadT: 0.72,
       overlays: {
         prBars: { values: [50, 200, 696, 850, 1100, 1310], label: "PRs/mo" },
         milestones: [
-          { idx: 2, label: "Lean 4 Port Peak", detail: "696 port PRs" },
-          { idx: 4, label: "Module System", detail: "7,206 files" },
+          { idx: 2, label: "Lean 4 Port Peak", kind: "port" },
+          { idx: 4, label: "Module System", kind: "milestone" },
         ],
-        shockwaves: [{ idx: 4, label: "#31786", mag: 7206, detail: "Move Mathlib to module system" }],
+        shockwaves: [
+          { idx: 2, label: "#minimal" },
+          { idx: 4, month: "2025-11", files: 7206, title: "Move Mathlib to module system" },
+        ],
         currents: [{ fromIdx: 0, toIdx: 3, weight: 80 }],
       },
     }
@@ -140,6 +148,19 @@ test("renderRiver renders all overlays with finite coordinates and returns point
 
   assert.ok(ctx.ops.length > 40, "expected rich draw operations");
   assert.equal(typeof api.hitTest, "function");
+
+  // Directly hit-test shockwave beacons (both full and minimal schema must never throw TypeError) (A7)
+  let swHits = 0;
+  for (let gx = api.plotRect.x; gx <= api.plotRect.x + api.plotRect.w; gx += 4) {
+    for (let gy = api.plotRect.y + 180; gy <= api.plotRect.y + api.plotRect.h; gy += 4) {
+      const h = api.hitTest(gx, gy);
+      if (h && String(h.id || "").includes(":sw:")) {
+        swHits++;
+        assert.ok(h.tip && h.tip.title && h.tip.html);
+      }
+    }
+  }
+  assert.ok(swHits >= 2, `expected shockwave beacon hits, got ${swHits}`);
 
   // Probe grid inside river plot to ensure valid hits with anchor & enclosing bounds
   let hits = 0;
@@ -162,7 +183,7 @@ test("drawMiniRiver renders compact sparklines with zero non-finite geometry", (
   assert.ok(ctx.ops.includes("fill"));
 });
 
-test("CodeRiver tooltip HTML escapes hostile series and milestone labels", () => {
+test("CodeRiver tooltip HTML escapes hostile series, prBars, and shockwave labels (A7)", () => {
   const ctx = createMockCtx();
   const pal = {
     isDark: false,
@@ -186,10 +207,103 @@ test("CodeRiver tooltip HTML escapes hostile series and milestone labels", () =>
       labels: ['<b>2024</b>', '<i>2025</i>', '<script>x</script>'],
       mode: "stacked",
       pal,
+      overlays: {
+        prBars: { values: [10, 20, 30], label: '<svg onload=alert(1)>' },
+        shockwaves: [{ idx: 1, month: "2025", files: 99, title: '<img src=y onerror=alert(2)>' }],
+      },
     }
   );
   const h = api.hitTest(300, 150);
   assert.ok(h && h.tip, "expected hit with tip inside single stacked stream");
   assert.ok(!String(h.tip.html || "").includes("<img src=x"), `unescaped series label in html: ${h.tip.html}`);
+  assert.ok(!String(h.tip.html || "").includes("<svg onload"), `unescaped prBars label in html: ${h.tip.html}`);
   assert.ok(!String(h.tip.html || "").includes("<script>"), `unescaped bucket label in html: ${h.tip.html}`);
+
+  // Also check shockwave beacon tooltip HTML escaping
+  let swHit = null;
+  for (let gy = api.plotRect.y + 120; gy <= api.plotRect.y + api.plotRect.h && !swHit; gy += 3) {
+    const probe = api.hitTest(api.plotRect.x + api.plotRect.w * 0.5, gy);
+    if (probe && String(probe.id || "").includes(":sw:")) swHit = probe;
+  }
+  assert.ok(swHit && swHit.tip, "expected shockwave hit in XSS test");
+  assert.ok(!String(swHit.tip.html || "").includes("<img src=y"), `unescaped shockwave title: ${swHit.tip.html}`);
+});
+
+test("M3 and M6 on-canvas pills mutate live state directly (A1) and highlightLeanLine avoids sentinel leaks (A3)", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const here = path.dirname(new URL(import.meta.url).pathname);
+
+  // 1. Verify highlightLeanLine handles inline -- comments with quotes and multi-line /-! docstrings (A3)
+  const appSrc = fs.readFileSync(path.join(here, "mathlib4_app.js"), "utf8");
+  const mEsc = appSrc.match(/function escHtml[\s\S]*?\n  \}/);
+  const mSeg = appSrc.match(/function highlightLeanCodeSegment[\s\S]*?\n  \}/);
+  const mHl = appSrc.match(/function highlightLeanLine[\s\S]*?\n  \}/);
+  assert.ok(mEsc && mSeg && mHl, "expected Lean highlighter functions in mathlib4_app.js");
+  const hl = new Function(`${mEsc[0]}\n${mSeg[0]}\n${mHl[0]}\nreturn highlightLeanLine;`)();
+
+  const hlState = { blockDepth: 0 };
+  const lineWithQuotesInComment = hl('def x := 1 -- "a" and "b"', hlState);
+  assert.ok(!lineWithQuotesInComment.includes("\x00T"), `leaked sentinel: ${lineWithQuotesInComment}`);
+  assert.ok(lineWithQuotesInComment.includes('<span class="tok-comment">-- &quot;a&quot; and &quot;b&quot;</span>'));
+
+  const doc1 = hl("/-! Header", hlState);
+  const doc2 = hl("  theorem fake 123", hlState);
+  const doc3 = hl("-/", hlState);
+  assert.equal(hlState.blockDepth, 0);
+  assert.ok(doc1.includes("tok-comment"));
+  assert.ok(doc2.includes("tok-comment") && !doc2.includes("tok-keyword") && !doc2.includes("tok-number"));
+  assert.ok(doc3.includes("tok-comment"));
+
+  // 2. Verify M3 & M6 onClick directly mutate state.m3OptA, state.m3RiverMode, and state.m6OptA (A1)
+  const saved = { CodeRiver: globalThis.CodeRiver, MathlibViews: globalThis.MathlibViews };
+  try {
+    globalThis.CodeRiver = CodeRiver;
+    delete globalThis.MathlibViews;
+    delete require.cache[require.resolve(path.join(here, "mathlib4_views_b.js"))];
+    require(path.join(here, "mathlib4_views_b.js"));
+    const MV = globalThis.MathlibViews;
+
+    const miniData = {
+      stats: { files: 2, loc: 100, decls: 10, maxDepth: 2, totalPrs: 5, ents: [4, 2, 2, 1, 0, 0, 0, 1] },
+      continents: [{ id: "alg", label: "Algebra", short: "Alg", color: "#b45309", dark: "#f59e0b", tier: 0 }],
+      entityMeta: [
+        { id: "thm", label: "Theorems", short: "Thm", color: "#b45309", dark: "#f59e0b" },
+        { id: "lem", label: "Lemmas", short: "Lem", color: "#059669", dark: "#34d399" },
+        { id: "def", label: "Defs", short: "Def", color: "#2563eb", dark: "#60a5fa" },
+        { id: "str", label: "Structs", short: "Str", color: "#7c3aed", dark: "#a78bfa" },
+        { id: "cls", label: "Classes", short: "Cls", color: "#0891b2", dark: "#22d3ee" },
+        { id: "inst", label: "Instances", short: "Inst", color: "#be185d", dark: "#f472b6" },
+        { id: "tac", label: "Tactics", short: "Tac", color: "#475569", dark: "#94a3b8" },
+        { id: "doc", label: "Docstrings", short: "Doc", color: "#0284c7", dark: "#38bdf8" },
+      ],
+      areas: [{ i: 0, id: "Algebra", label: "Algebra", cont: 0, files: 2, loc: 100, decls: 10, avgDepth: 1, maxWs: 1, prs: 5, ents: [4, 2, 2, 1, 0, 0, 0, 1] }],
+      areaEdges: [],
+      packages: [{ i: 0, id: "Algebra.Basic", a: 0, c: 0, files: 2, loc: 100, decls: 10, avgD: 1, maxWs: 1, prs: 5, ents: [4, 2, 2, 1, 0, 0, 0, 1], topFile: 0 }],
+      pkgEdges: [],
+      files: [[0, "Mathlib/Algebra/Basic.lean", 0, 0, 0, 100, 10, 1, 0, 0, 1, 5, 0, 1, [4, 2, 2, 1, 0, 0, 0, 1], 0, []]],
+      topHubs: [{ i: 0, p: "Mathlib/Algebra/Basic.lean", mod: "Mathlib.Algebra.Basic", a: 0, pkg: 0, loc: 100, decls: 10, depth: 0, inD: 1, outD: 0, ws: 1, prs: 5, ents: [4, 2, 2, 1, 0, 0, 0, 1] }],
+      depthProfile: { bins: 3, maxDepth: 2, files: [1, 1, 0], entities: Array.from({ length: 8 }, () => [1, 1, 0]), continents: [[1, 1, 0]] },
+    };
+
+    const st = { m3OptA: false, m3RiverMode: "silhouette", m3SoloId: null, m3LockArea: null, m6OptA: true, hoverId: null };
+    const pal = { isDark: false, surface: "#fff", surfaceRaised: "#f8fafc", border: "#cbd5e1", borderStrong: "#94a3b8", borderSubtle: "#e2e8f0", text: "#111", textMeta: "#333", textMuted: "#666", accent: "#1474b8", fontSans: "sans-serif", fontSerif: "serif", fontMono: "monospace" };
+
+    const m3Api = MV.axiomatic_backbone(createMockCtx(), 1100, 560, miniData, st, pal);
+    assert.equal(m3Api.onClick({ kind: "toggle", action: "axis" }), true);
+    assert.equal(st.m3OptA, true, "M3 axis toggle must mutate live state.m3OptA");
+    assert.equal(m3Api.onClick({ kind: "toggle", action: "mode" }), true);
+    assert.equal(st.m3RiverMode, "normalized", "M3 mode toggle must mutate live state.m3RiverMode");
+    assert.equal(m3Api.onClick({ kind: "mlabel", areaIdx: 0 }), true);
+    assert.equal(st.m3LockArea, 0, "M3 matrix label click must mutate live state.m3LockArea");
+
+    const m6Api = MV.phylo_mandala(createMockCtx(), 1100, 600, miniData, st, pal);
+    assert.equal(m6Api.onClick({ kind: "granularity" }), true);
+    assert.equal(st.m6OptA, false, "M6 granularity toggle must mutate live state.m6OptA");
+  } finally {
+    if (saved.CodeRiver === undefined) delete globalThis.CodeRiver;
+    else globalThis.CodeRiver = saved.CodeRiver;
+    if (saved.MathlibViews === undefined) delete globalThis.MathlibViews;
+    else globalThis.MathlibViews = saved.MathlibViews;
+  }
 });

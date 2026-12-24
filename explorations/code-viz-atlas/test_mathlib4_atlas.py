@@ -148,6 +148,81 @@ class TestMathlib4Atlas(unittest.TestCase):
             self.assertIn("Mathlib/Init.lean", archive)
             self.assertNotIn("Mathlib/Algebra/EscapeLink.lean", archive)
 
+    def test_content_archive_script_breakout_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fdu-mathlib4-sec-") as tmp:
+            tmp_root = Path(tmp)
+            data_path = tmp_root / "mathlib4-data.json"
+            data_path.write_text('{"stats":{"files":0}}', encoding="utf-8")
+            bad_arch = data_path.with_suffix(".content.gz.b64")
+            bad_arch.write_text("</script><script>alert(1)</script>", encoding="ascii")
+            with self.assertRaises(ValueError):
+                build_mathlib4_atlas.build_mathlib4_atlas(
+                    out_path=tmp_root / "dist" / "bad.html",
+                    data_json_path=data_path,
+                    fonts_dir=None,
+                )
+
+    def test_scan_lean_file_comment_traps_docstrings_and_crlf(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fdu-mathlib4-scan-") as tmp:
+            fp = Path(tmp) / "Trap.lean"
+            content = (
+                "-- line comment with /- should not open block comment\r\n"
+                "public import Mathlib.Init\r\n"
+                "/-!\r\n"
+                "theorem fake_doc_theorem : True := sorry\r\n"
+                "-/\r\n"
+                "theorem real_theorem : True := by\r\n"
+                "  sorry\r\n"
+            )
+            fp.write_bytes(content.encode("utf-8"))
+            loc, _nb, ents, _ax, sorries, imports, syms = extract_mathlib4.scan_lean_file(fp)
+            self.assertEqual(loc, 7)
+            self.assertEqual(imports, ["Mathlib.Init"])
+            self.assertEqual(ents[0], 1, "docstring theorem must not be counted")
+            self.assertEqual(sorries, 1, "only live sorry outside docstring must count")
+            self.assertEqual(syms[0][1], 6, "CRLF line numbering for real_theorem must be exact (line 6)")
+
+    def test_non_ascii_paths_zero_commit_repo_and_import_cycles(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="fdu-mathlib4-edge-") as tmp:
+            tmp_root = Path(tmp)
+            # 1. Zero-commit directory with cyclic imports D <- A <-> B, C -> A
+            cyc_repo = tmp_root / "cyc"
+            (cyc_repo / "Mathlib" / "Algebra").mkdir(parents=True)
+            (cyc_repo / "Mathlib" / "Algebra" / "D.lean").write_text("def d := 1\n", encoding="utf-8")
+            (cyc_repo / "Mathlib" / "Algebra" / "A.lean").write_text(
+                "import Mathlib.Algebra.D\nimport Mathlib.Algebra.B\ndef a := 1\n", encoding="utf-8"
+            )
+            (cyc_repo / "Mathlib" / "Algebra" / "B.lean").write_text(
+                "import Mathlib.Algebra.A\ndef b := 1\n", encoding="utf-8"
+            )
+            (cyc_repo / "Mathlib" / "Algebra" / "C.lean").write_text(
+                "import Mathlib.Algebra.A\ndef c := 1\n", encoding="utf-8"
+            )
+            out_cyc = tmp_root / "cyc.json"
+            cyc_data = extract_mathlib4.extract_mathlib4(cyc_repo, out_cyc)
+            self.assertEqual(cyc_data["headSha"], "uncommitted")
+            self.assertEqual(cyc_data["stats"]["cycleFiles"], 2)
+            ws_map = {r[1]: r[10] for r in cyc_data["files"]}
+            depth_map = {r[1]: r[9] for r in cyc_data["files"]}
+            self.assertEqual(ws_map["Mathlib/Algebra/D.lean"], 3, "bedrock D must reach A, B, and C across SCC cycle")
+            self.assertEqual(depth_map["Mathlib/Algebra/C.lean"], 2)
+
+            # 2. Non-ASCII filename tracked in git history (core.quotepath=false)
+            u_repo = tmp_root / "unicode-repo"
+            (u_repo / "Mathlib" / "Algebra").mkdir(parents=True)
+            u_file = u_repo / "Mathlib" / "Algebra" / "αβγ.lean"
+            u_file.write_text("theorem greek_thm : True := trivial\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(u_repo), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(u_repo), "config", "user.name", "Tester"], check=True)
+            subprocess.run(["git", "-C", str(u_repo), "config", "user.email", "t@example.com"], check=True)
+            subprocess.run(["git", "-C", str(u_repo), "add", "Mathlib/Algebra/αβγ.lean"], check=True)
+            subprocess.run(["git", "-C", str(u_repo), "commit", "-q", "-m", "feat(Algebra): add greek (#9)"], check=True)
+
+            out_u = tmp_root / "unicode.json"
+            u_data = extract_mathlib4.extract_mathlib4(u_repo, out_u)
+            prs_by_path = {r[1]: r[11] for r in u_data["files"]}
+            self.assertEqual(prs_by_path.get("Mathlib/Algebra/αβγ.lean"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

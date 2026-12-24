@@ -523,6 +523,8 @@
         // Check shockwave diamond beacons first!
         for (const sh of shockHits) {
           if (Math.hypot(mx - sh.x, my - sh.y) <= 8) {
+            const filesCnt = Number(sh.sw.files != null ? sh.sw.files : sh.sw.mag || 0);
+            const swTitle = sh.sw.title || sh.sw.detail || sh.sw.label || "Major refactoring PR";
             return {
               id: `${encId}:sw:${sh.sw.idx}`,
               bucketIdx: sh.sw.idx,
@@ -531,8 +533,8 @@
               anchor: { x: sh.x - 8, y: sh.y - 8, w: 16, h: 16 },
               tip: {
                 title: `Refactoring Shockwave · ${sh.sw.month || labels[sh.sw.idx] || ""}`,
-                path: `${sh.sw.files.toLocaleString()} .lean files touched in a single PR`,
-                html: `<span style="color:#dc2626;font-weight:700">◆</span> ${escHtml(sh.sw.title)}`,
+                path: `${filesCnt.toLocaleString()} .lean files touched in a single PR`,
+                html: `<span style="color:#dc2626;font-weight:700">◆</span> ${escHtml(swTitle)}`,
               },
             };
           }
@@ -568,7 +570,7 @@
 
         const prNote =
           hasPrBars && ov.prBars.values[t] != null
-            ? `<div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--border-subtle)">Merged PRs in ${escHtml(labels[t] || "")}: <b>${ov.prBars.values[t].toLocaleString()}</b></div>`
+            ? `<div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--border-subtle)">${escHtml(ov.prBars.label || "Merged PRs")} in ${escHtml(labels[t] || "")}: <b>${Number(ov.prBars.values[t]).toLocaleString()}</b></div>`
             : "";
 
         return {

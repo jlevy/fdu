@@ -33,11 +33,13 @@ from atomic_write import write_text_atomic  # noqa: E402
 
 
 def _safe_git_prefix(repo_root: Path) -> list[str]:
-    """Build hardened git CLI prefix blocking untrusted repository .git/config hooks."""
+    """Build hardened git CLI prefix blocking untrusted repository .git/config hooks
+    and disabling C-style octal path quoting for non-ASCII filenames."""
     return [
         "git",
         "--no-pager",
         "-c", "core.fsmonitor=false",
+        "-c", "core.quotepath=false",
         "-c", "log.showSignature=false",
         "-c", "diff.external=",
         "-C", str(repo_root),
@@ -183,6 +185,72 @@ def classify_pr_subject(subj: str) -> int:
     return 6
 
 
+def _strip_lean_comments_preserving_newlines(text: str) -> str:
+    """Strip nested Lean 4 block comments (/- ... -/) and -- line comments while preserving
+    string literals and line breaks so declaration and sorry regexes never match docs."""
+    out: list[str] = []
+    n = len(text)
+    i = 0
+    depth = 0
+    in_str = False
+    escaped = False
+
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if depth > 0:
+            if ch == "\n":
+                out.append("\n")
+                i += 1
+            elif ch == "/" and nxt == "-":
+                depth += 1
+                out.append("  ")
+                i += 2
+            elif ch == "-" and nxt == "/":
+                depth -= 1
+                out.append("  ")
+                i += 2
+            else:
+                out.append(" ")
+                i += 1
+            continue
+
+        if in_str:
+            out.append("\n" if ch == "\n" else " ")
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+
+        if ch == "-" and nxt == "-":
+            # Line comment runs until newline; ignore any /- inside it
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+
+        if ch == "/" and nxt == "-":
+            depth = 1
+            out.append("  ")
+            i += 2
+            continue
+
+        if ch == '"':
+            in_str = True
+            out.append(" ")
+            i += 1
+            continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
 def scan_lean_file(fpath: Path) -> tuple[int, int, list[int], int, int, list[str], list[list[Any]]]:
     """Return (loc, nbytes, ent_counts[8], axioms, sorries, imports, top_syms)."""
     try:
@@ -190,9 +258,14 @@ def scan_lean_file(fpath: Path) -> tuple[int, int, list[int], int, int, list[str
     except OSError:
         return (0, 0, [0] * 8, 0, 0, [], [])
     nbytes = len(raw)
-    text = raw.decode("utf-8", errors="replace")
-    lines = text.splitlines()
+    text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
     loc = len(lines)
+
+    code_only = _strip_lean_comments_preserving_newlines(text)
+    code_lines = code_only.split("\n")
 
     imports: list[str] = []
     ents = [0] * 8
@@ -200,34 +273,26 @@ def scan_lean_file(fpath: Path) -> tuple[int, int, list[int], int, int, list[str
     sorries = 0
     syms: list[list[Any]] = []
 
-    # Single comment-aware line pass for exact header imports + non-comment sorries
-    in_block = 0
     in_header = True
-    for idx, ln in enumerate(lines, 1):
+    for ln in code_lines:
         t = ln.strip()
-        prev_block = in_block
-        if "/-" in t:
-            in_block += t.count("/-")
-        if "-/" in t:
-            in_block = max(0, in_block - t.count("-/"))
-        if prev_block == 0 and in_block == 0 and t and not t.startswith("--"):
-            if in_header:
-                if t == "module" or t.startswith("module ") or t.startswith("module--") or t.startswith("prelude"):
-                    pass
+        if not t:
+            continue
+        if in_header:
+            if t == "module" or t.startswith("module ") or t.startswith("prelude"):
+                pass
+            else:
+                im = IMPORT_RE.match(t)
+                if im:
+                    imports.append(im.group(1))
                 else:
-                    im = IMPORT_RE.match(t)
-                    if im:
-                        imports.append(im.group(1))
-                    else:
-                        in_header = False
-            if "sorry" in t:
-                code_part = t.split("--", 1)[0]
-                if SORRY_RE.search(code_part):
-                    sorries += 1
+                    in_header = False
+        if "sorry" in t and SORRY_RE.search(t):
+            sorries += 1
 
     ents[7] = len(DOC_BLOCK_RE.findall(text))
 
-    # Build newline offset index lazily only if file has declarations
+    # Build newline offset index lazily over normalized LF code_only
     nl_offsets: list[int] | None = None
 
     def off_to_line(pos: int) -> int:
@@ -235,7 +300,7 @@ def scan_lean_file(fpath: Path) -> tuple[int, int, list[int], int, int, list[str
         if nl_offsets is None:
             nl_offsets = [0]
             cur = 0
-            for ln in lines:
+            for ln in code_lines:
                 cur += len(ln) + 1
                 nl_offsets.append(cur)
         lo, hi = 0, len(nl_offsets) - 1
@@ -247,7 +312,7 @@ def scan_lean_file(fpath: Path) -> tuple[int, int, list[int], int, int, list[str
                 hi = mid - 1
         return lo + 1
 
-    for m in DECL_RE.finditer(text):
+    for m in DECL_RE.finditer(code_only):
         kw = m.group("kw")
         name = m.group("name") or ""
         if kw == "theorem":
@@ -295,8 +360,8 @@ def extract_git_history(
         "--format=@@@%ct|%s",
         "--name-status",
     ]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")
-    assert proc.stdout is not None
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
+    assert proc.stdout is not None and proc.stderr is not None
 
     file_hist: dict[str, dict[str, int]] = {}
     alive_files: set[str] = set()
@@ -399,8 +464,12 @@ def extract_git_history(
     finish_commit()
     if cur_month:
         monthly_alive_snap[cur_month] = set(alive_files)
+    err_out = proc.stderr.read().strip()
     proc.stdout.close()
-    proc.wait()
+    proc.stderr.close()
+    rc = proc.wait()
+    if rc != 0 and total_commits == 0 and err_out:
+        print(f"  git log returned {rc} (continuing with empty git history): {err_out.splitlines()[0]}")
 
     # Build ordered monthly Code River series!
     months = sorted(monthly_commits.keys())
@@ -479,18 +548,20 @@ def extract_git_history(
     peak_pr_month = max(months, key=lambda m: monthly_prs[m]) if months else ""
     peak_port_month = max(months, key=lambda m: monthly_pr_kinds[m][1]) if months else ""
 
-    milestones = [
-        {"month": months[0], "label": "Mathlib4 Repo Genesis", "kind": "genesis"},
-        {"month": peak_port_month, "label": f"Peak Lean 4 Port Wave ({monthly_pr_kinds[peak_port_month][1]} port PRs/mo)", "kind": "port"},
-        {"month": "2023-07", "label": "Lean 3 → Lean 4 Port Complete", "kind": "milestone"},
-        {"month": peak_pr_month, "label": f"Peak PR Velocity ({monthly_prs[peak_pr_month]} PRs/mo)", "kind": "peak"},
-        {"month": months[-1], "label": f"Current HEAD ({len(alive_files):,} .lean files)", "kind": "head"},
-    ]
-    milestones = [
-        {**ms, "idx": months.index(ms["month"])}
-        for ms in milestones
-        if ms["month"] in months
-    ]
+    milestones: list[dict[str, Any]] = []
+    if months:
+        raw_milestones = [
+            {"month": months[0], "label": "Mathlib4 Repo Genesis", "kind": "genesis"},
+            {"month": peak_port_month, "label": f"Peak Lean 4 Port Wave ({monthly_pr_kinds[peak_port_month][1]} port PRs/mo)", "kind": "port"},
+            {"month": "2023-07", "label": "Lean 3 → Lean 4 Port Complete", "kind": "milestone"},
+            {"month": peak_pr_month, "label": f"Peak PR Velocity ({monthly_prs[peak_pr_month]} PRs/mo)", "kind": "peak"},
+            {"month": months[-1], "label": f"Current HEAD ({len(alive_files):,} .lean files)", "kind": "head"},
+        ]
+        milestones = [
+            {**ms, "idx": months.index(ms["month"])}
+            for ms in raw_milestones
+            if ms["month"] in months
+        ]
 
     dt = time.time() - t0
     print(f"  git log processed {total_commits:,} commits ({total_prs:,} PRs) across {len(months)} months in {dt:.1f}s")
@@ -522,24 +593,30 @@ def extract_git_history(
 def extract_mathlib4(repo_root: Path, out_json: Path, max_embed_files: int = 180) -> dict[str, Any]:
     t0 = time.time()
     root_resolved = repo_root.resolve(strict=True)
-    head_sha = subprocess.check_output(
-        [*_safe_git_prefix(repo_root), "rev-parse", "--short", "HEAD"],
-        text=True,
-        stderr=subprocess.DEVNULL,
-    ).strip()
-    head_date = subprocess.check_output(
-        [
-            *_safe_git_prefix(repo_root),
-            "log",
-            "-1",
-            "--no-show-signature",
-            "--no-textconv",
-            "--no-ext-diff",
-            "--format=%cs",
-        ],
-        text=True,
-        stderr=subprocess.DEVNULL,
-    ).strip()
+    try:
+        head_sha = subprocess.check_output(
+            [*_safe_git_prefix(repo_root), "rev-parse", "--short", "HEAD"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except (subprocess.CalledProcessError, OSError):
+        head_sha = "uncommitted"
+    try:
+        head_date = subprocess.check_output(
+            [
+                *_safe_git_prefix(repo_root),
+                "log",
+                "-1",
+                "--no-show-signature",
+                "--no-textconv",
+                "--no-ext-diff",
+                "--format=%cs",
+            ],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except (subprocess.CalledProcessError, OSError):
+        head_date = "unknown"
 
     # 1. Discover all .lean files across Mathlib/, MathlibTest/, Archive/, Counterexamples/
     #    Skip symlinks and enforce strict containment inside repo_root.
@@ -650,17 +727,114 @@ def extract_mathlib4(repo_root: Path, out_json: Path, max_embed_files: int = 180
     max_depth = max(depth) if depth else 1
 
     # 5. Exact Transitive Watershed Blast Radius (how many downstream modules import v transitively!)
-    #    Using Python arbitrary-precision int bitsets in reverse topological order: O(E * N / 64) ~ 0.4s for 9k nodes!
+    #    Fast Kahn bitset pass on acyclic DAGs; Tarjan SCC condensation fallback when cycles exist.
     t_ws = time.time()
-    downstream_mask = [1 << i for i in range(n_files)]
-    for v in reversed(topo_order):
-        m = downstream_mask[v]
-        for dep in out_adj[v]:
-            downstream_mask[dep] |= m
-    watershed_cnt = [downstream_mask[i].bit_count() - 1 for i in range(n_files)]
-    # Clear huge bitsets immediately
-    downstream_mask.clear()
-    print(f"  resolved {total_edges:,} DAG edges, topo {len(topo_order):,}/{n_files:,}, max depth L{max_depth}, exact transitive watersheds in {time.time() - t_ws:.2f}s")
+    cycle_files = 0
+    if len(topo_order) == n_files:
+        downstream_mask = [1 << i for i in range(n_files)]
+        for v in reversed(topo_order):
+            m = downstream_mask[v]
+            for dep in out_adj[v]:
+                downstream_mask[dep] |= m
+        watershed_cnt = [downstream_mask[i].bit_count() - 1 for i in range(n_files)]
+        downstream_mask.clear()
+    else:
+        # Iterative Tarjan SCC condensation so import cycles still yield exact depth & watersheds
+        index_counter = 0
+        indices = [-1] * n_files
+        lowlink = [0] * n_files
+        on_stack = [False] * n_files
+        tarjan_stack: list[int] = []
+        sccs: list[list[int]] = []
+        scc_of = [-1] * n_files
+
+        for start_v in range(n_files):
+            if indices[start_v] != -1:
+                continue
+            call_stack: list[tuple[int, int]] = [(start_v, 0)]
+            indices[start_v] = lowlink[start_v] = index_counter
+            index_counter += 1
+            tarjan_stack.append(start_v)
+            on_stack[start_v] = True
+            while call_stack:
+                v, ei = call_stack[-1]
+                if ei < len(out_adj[v]):
+                    call_stack[-1] = (v, ei + 1)
+                    w = out_adj[v][ei]
+                    if indices[w] == -1:
+                        indices[w] = lowlink[w] = index_counter
+                        index_counter += 1
+                        tarjan_stack.append(w)
+                        on_stack[w] = True
+                        call_stack.append((w, 0))
+                    elif on_stack[w]:
+                        if indices[w] < lowlink[v]:
+                            lowlink[v] = indices[w]
+                else:
+                    call_stack.pop()
+                    if call_stack:
+                        parent = call_stack[-1][0]
+                        if lowlink[v] < lowlink[parent]:
+                            lowlink[parent] = lowlink[v]
+                    if lowlink[v] == indices[v]:
+                        cid = len(sccs)
+                        comp: list[int] = []
+                        while True:
+                            w = tarjan_stack.pop()
+                            on_stack[w] = False
+                            scc_of[w] = cid
+                            comp.append(w)
+                            if w == v:
+                                break
+                        if len(comp) > 1:
+                            cycle_files += len(comp)
+                        sccs.append(comp)
+
+        n_scc = len(sccs)
+        scc_out: list[set[int]] = [set() for _ in range(n_scc)]
+        scc_in: list[set[int]] = [set() for _ in range(n_scc)]
+        for u in range(n_files):
+            cu = scc_of[u]
+            for v in out_adj[u]:
+                cv = scc_of[v]
+                if cu != cv:
+                    scc_out[cu].add(cv)
+                    scc_in[cv].add(cu)
+
+        scc_rem = [len(scc_out[c]) for c in range(n_scc)]
+        sq = [c for c in range(n_scc) if scc_rem[c] == 0]
+        scc_topo: list[int] = []
+        scc_depth = [0] * n_scc
+        sqi = 0
+        while sqi < len(sq):
+            c = sq[sqi]
+            sqi += 1
+            scc_topo.append(c)
+            dc = scc_depth[c] + 1
+            for cu in scc_in[c]:
+                if dc > scc_depth[cu]:
+                    scc_depth[cu] = dc
+                scc_rem[cu] -= 1
+                if scc_rem[cu] == 0:
+                    sq.append(cu)
+
+        for u in range(n_files):
+            depth[u] = scc_depth[scc_of[u]]
+        max_depth = max(depth) if depth else 1
+
+        scc_mask = [0] * n_scc
+        for cid, comp in enumerate(sccs):
+            m = 0
+            for u in comp:
+                m |= 1 << u
+            scc_mask[cid] = m
+        for cid in reversed(scc_topo):
+            m = scc_mask[cid]
+            for dep_c in scc_out[cid]:
+                scc_mask[dep_c] |= m
+        watershed_cnt = [scc_mask[scc_of[i]].bit_count() - 1 for i in range(n_files)]
+        scc_mask.clear()
+    print(f"  resolved {total_edges:,} DAG edges, topo {len(topo_order):,}/{n_files:,} (cycleFiles={cycle_files}), max depth L{max_depth}, exact transitive watersheds in {time.time() - t_ws:.2f}s")
 
     # 6. Build Multi-Granularity Aggregations: Areas -> Packages -> Sub-Packages
     area_names = sorted(area_counts.keys(), key=lambda a: (-area_counts[a], a))
@@ -868,7 +1042,7 @@ def extract_mathlib4(repo_root: Path, out_json: Path, max_embed_files: int = 180
             rf["bt"],
             rf["mt"],
             rf["ents"],
-            1 if i in embed_set else 0,
+            1 if rf["p"] in content_archive else 0,
             rf["syms"][:10],
         ])
 
@@ -925,6 +1099,7 @@ def extract_mathlib4(repo_root: Path, out_json: Path, max_embed_files: int = 180
             "totalCommits": timeline["totalCommits"],
             "totalPrs": timeline["totalPrs"],
             "embeddedFiles": len(content_archive),
+            "cycleFiles": cycle_files,
             "sorries": sum(rf["sor"] for rf in raw_files),
         },
         "continents": CONTINENTS,

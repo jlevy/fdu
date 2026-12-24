@@ -209,13 +209,17 @@
     activeCont: null,
   };
 
-  // Six specialized Mathlib4 Plates
+  // Six specialized Mathlib4 Plates (with live dataset counts)
+  const stStats = DATA.stats || {};
+  const nAreas = (DATA.areas || []).length;
+  const nConts = (DATA.continents || []).length;
+  const nPkgsShown = Math.min(180, (DATA.packages || []).length);
   const PLATES = [
     {
       id: "living_river",
       num: "M1",
       title: "Living Code River & Layered PR/Entity Storyline",
-      subtitle: "68-month ThemeRiver across 264k Lean 4 declarations & 37,160 merged PRs with velocity bars, milestones, refactoring shockwaves, and cross-domain currents",
+      subtitle: `${MONTHS.length}-month ThemeRiver across ${fmtK(stStats.decls || 0)} Lean 4 declarations and ${(stStats.totalPrs || 0).toLocaleString()} merged PRs with velocity bars, milestones, shockwaves, and cross-domain currents`,
       height: 540,
       wide: true,
       render: (ctx, w, h, st, pal) => M.living_river(ctx, w, h, DATA, st, pal),
@@ -224,7 +228,7 @@
       id: "multi_granularity",
       num: "M2",
       title: "Multi-Granularity Mathematical Universe (L0 Areas → L1 Packages → L2 .lean Modules)",
-      subtitle: "Click any of the 36 mathematical areas to drill into its packages, then into individual .lean modules with VizDoc Retina inspection & bundled dependency arcs",
+      subtitle: `Click any of the ${nAreas} mathematical areas to drill into its packages, then into individual .lean modules with VizDoc Retina inspection and bundled dependency arcs`,
       height: 560,
       wide: true,
       render: (ctx, w, h, st, pal) => M.multi_granularity(ctx, w, h, DATA, st, pal),
@@ -233,16 +237,16 @@
       id: "axiomatic_backbone",
       num: "M3",
       title: "Axiomatic & Typeclass Backbone (Depth River + Chokepoint Tower + 18×18 Coupling Matrix)",
-      subtitle: "How tactics and bedrock logic (L0–L19) feed algebra, analysis, and geometry (L181) through Mathlib.Init (97.5% watershed) with 2.5× lower-triangle DAG flow",
+      subtitle: `How bedrock logic and tactics (L0) feed algebra, analysis, and geometry (L${stStats.maxDepth || 0}) through top chokepoint hubs with lower-triangle DAG flow`,
       height: 570,
       wide: true,
-      render: (ctx, w, h, st, pal) => M.axiomatic_backbone(ctx, w, h, DATA, { ...st, optA: st.m3OptA }, pal),
+      render: (ctx, w, h, st, pal) => M.axiomatic_backbone(ctx, w, h, DATA, st, pal),
     },
     {
       id: "domain_multiples",
       num: "M4",
       title: "Mathematical Domain X-Ray Small Multiples with Synchronized Mini Code Rivers",
-      subtitle: "Top 24 mathematical areas side by side — each card packs its 68-month mini growth river, 8-class Lean 4 entity bar, depth range, and PR activity",
+      subtitle: `Top ${Math.min(24, nAreas)} mathematical areas side by side — each card packs its ${MONTHS.length}-month mini growth river, 8-class Lean 4 entity bar, depth range, and PR activity`,
       height: 560,
       wide: true,
       render: (ctx, w, h, st, pal) => M.domain_multiples(ctx, w, h, DATA, st, pal),
@@ -251,7 +255,7 @@
       id: "pr_terrain",
       num: "M5",
       title: "PR Pulse × Import Depth × Complexity Terrain",
-      subtitle: "Every major Mathlib package positioned by topological depth (L0→L181) and PR merge churn, sized by LOC and scrubbed synchronously by the historical playhead",
+      subtitle: `Major Mathlib packages positioned by topological depth (L0→L${stStats.maxDepth || 0}) and PR merge churn, sized by LOC and scrubbed synchronously by the historical playhead`,
       height: 500,
       wide: true,
       render: (ctx, w, h, st, pal) => M.pr_terrain(ctx, w, h, DATA, st, pal),
@@ -260,10 +264,10 @@
       id: "phylo_mandala",
       num: "M6",
       title: "Concentric Phylogenetic Wheel (5 Trait Rings & Hollow-Core Dependency Chords)",
-      subtitle: "Radial tree of Mathlib's 6 continents → 36 areas → top 180 packages with rings for identity, LOC, proof-vs-def ratio, depth/watershed, and PR churn",
+      subtitle: `Radial tree of ${nConts} continents → ${nAreas} areas → top ${nPkgsShown} packages with rings for identity, LOC, proof-vs-def ratio, depth/watershed, and PR churn`,
       height: 600,
       wide: true,
-      render: (ctx, w, h, st, pal) => M.phylo_mandala(ctx, w, h, DATA, { ...st, optA: st.m6OptA }, pal),
+      render: (ctx, w, h, st, pal) => M.phylo_mandala(ctx, w, h, DATA, st, pal),
     },
   ];
 
@@ -410,8 +414,6 @@
   let hoverAnchorKey = null;
   let hoverActiveFile = null;
   let hoverPinned = false;
-  let lastPointerX = -9999;
-  let lastPointerY = -9999;
   const POINTER_CLEAR = 14;
 
   function overlapsPoint(left, top, w, h, px, py, pad) {
@@ -525,6 +527,13 @@
     const cont = area ? DATA.continents[area.cont] : null;
     const accent = cont ? (pal.isDark ? cont.dark : cont.color) : pal.accent;
     const cachedText = contentArchive && f.hasFull ? contentArchive[f.p] : null;
+    if (f.hasFull && !contentArchive) {
+      loadContentArchive().then(() => {
+        if (hoverActiveFile && hoverActiveFile.i === f.i && hoverPanel && hoverPanel.classList.contains("is-vis")) {
+          renderHoverVizDocThumb(f.i);
+        }
+      });
+    }
     const rawForThumb = cachedText || synthesizeLeanFallback(f);
     const dl = vizRegistry.getDisplayList(
       {
@@ -651,25 +660,12 @@
   let readerOpenSeq = 0;
   let readerActiveFile = null;
   let readerActiveRawText = "";
+  let readerActiveLineCount = 1;
   let readerRailMode = "ribbon"; // "ribbon" (L3 TileRibbon) | "fit" (L2 FitStrip)
   let readerRibbonHandle = null;
 
-  function highlightLeanLine(line) {
-    const s = String(line || "");
-    const trim = s.trimStart();
-    if (trim.startsWith("--") || trim.startsWith("/-!") || trim.startsWith("/--") || trim.startsWith("/-")) {
-      return `<span class="tok-comment">${escHtml(s)}</span>`;
-    }
-    const tokens = [];
-    let out = escHtml(s);
-    out = out.replace(/(&quot;(?:\\.|(?!&quot;).)*?&quot;)/g, (m) => {
-      tokens.push(`<span class="tok-string">${m}</span>`);
-      return `\x00T${tokens.length - 1}\x00`;
-    });
-    out = out.replace(/(--.*)$/, (m) => {
-      tokens.push(`<span class="tok-comment">${m}</span>`);
-      return `\x00T${tokens.length - 1}\x00`;
-    });
+  function highlightLeanCodeSegment(seg) {
+    let out = escHtml(seg);
     out = out.replace(
       /\b(module|public|meta|import|all|private|protected|noncomputable|unsafe|partial|scoped|local|theorem|lemma|def|abbrev|opaque|structure|inductive|class|instance|axiom|macro|syntax|elab|simproc|namespace|section|end|open|variable|universe|where|by|have|calc|exact|apply|simp|intro|rfl|fun|let|match|with|if|then|else|do|return|sorry|admit)\b/g,
       '<span class="tok-keyword">$1</span>'
@@ -679,12 +675,105 @@
       '$1<span class="tok-title">$2</span>'
     );
     out = out.replace(/(?<!&#)\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-number">$1</span>');
-    return out.replace(/\x00T(\d+)\x00/g, (_, idx) => tokens[Number(idx)] || "");
+    return out;
+  }
+
+  // Character-level stateful Lean 4 highlighter: tracks nested /- ... -/ block comments across
+  // lines and isolates strings & -- comments cleanly so no sentinel token ever leaks (A3).
+  function highlightLeanLine(line, hlState) {
+    const s = String(line || "");
+    const st = hlState || { blockDepth: 0 };
+    let depth = st.blockDepth || 0;
+    let i = 0;
+    const n = s.length;
+    const parts = [];
+    let codeBuf = "";
+
+    const flushCode = () => {
+      if (codeBuf) {
+        parts.push(highlightLeanCodeSegment(codeBuf));
+        codeBuf = "";
+      }
+    };
+
+    while (i < n) {
+      if (depth > 0) {
+        const start = i;
+        while (i < n && depth > 0) {
+          if (s[i] === "/" && s[i + 1] === "-") {
+            depth++;
+            i += 2;
+          } else if (s[i] === "-" && s[i + 1] === "/") {
+            depth--;
+            i += 2;
+          } else {
+            i++;
+          }
+        }
+        parts.push(`<span class="tok-comment">${escHtml(s.slice(start, i))}</span>`);
+        continue;
+      }
+
+      if (s[i] === "-" && s[i + 1] === "-") {
+        flushCode();
+        parts.push(`<span class="tok-comment">${escHtml(s.slice(i))}</span>`);
+        i = n;
+        break;
+      }
+
+      if (s[i] === "/" && s[i + 1] === "-") {
+        flushCode();
+        const start = i;
+        depth = 1;
+        i += 2;
+        while (i < n && depth > 0) {
+          if (s[i] === "/" && s[i + 1] === "-") {
+            depth++;
+            i += 2;
+          } else if (s[i] === "-" && s[i + 1] === "/") {
+            depth--;
+            i += 2;
+          } else {
+            i++;
+          }
+        }
+        parts.push(`<span class="tok-comment">${escHtml(s.slice(start, i))}</span>`);
+        continue;
+      }
+
+      if (s[i] === '"') {
+        flushCode();
+        const start = i;
+        i++;
+        let esc = false;
+        while (i < n) {
+          if (esc) {
+            esc = false;
+          } else if (s[i] === "\\") {
+            esc = true;
+          } else if (s[i] === '"') {
+            i++;
+            break;
+          }
+          i++;
+        }
+        parts.push(`<span class="tok-string">${escHtml(s.slice(start, i))}</span>`);
+        continue;
+      }
+
+      codeBuf += s[i];
+      i++;
+    }
+
+    flushCode();
+    st.blockDepth = depth;
+    return parts.join("");
   }
 
   function mountLeanCodeDom(rawText) {
     readerMain.innerHTML = "";
     const lines = rawText.split("\n");
+    readerActiveLineCount = Math.max(1, lines.length);
     const maxHighlight = VZ ? VZ.SYNTAX_HIGHLIGHT_MAX_BYTES : 262144;
     if (rawText.length > maxHighlight) {
       const pre = document.createElement("pre");
@@ -697,9 +786,10 @@
     const wrap = document.createElement("div");
     wrap.className = "code-reader";
     const rows = [];
+    const hlState = { blockDepth: 0 };
     for (let i = 0; i < lines.length; i++) {
       rows.push(
-        `<div class="code-ln-row" id="RL${i + 1}" data-ln="${i + 1}"><span class="code-ln-num">${i + 1}</span><span class="code-ln-src">${highlightLeanLine(lines[i]) || " "}</span></div>`
+        `<div class="code-ln-row" id="RL${i + 1}" data-ln="${i + 1}"><span class="code-ln-num">${i + 1}</span><span class="code-ln-src">${highlightLeanLine(lines[i], hlState) || " "}</span></div>`
       );
     }
     wrap.innerHTML = rows.join("");
@@ -707,10 +797,16 @@
   }
 
   function scrollReaderToLine(ln) {
-    const target = readerMain.querySelector(`#RL${Math.max(1, Math.round(ln))}`);
+    const clamped = Math.max(1, Math.min(readerActiveLineCount, Math.round(ln)));
+    const target = readerMain.querySelector(`#RL${clamped}`);
     if (target) {
       target.scrollIntoView({ behavior: "instant", block: "start" });
+      return;
     }
+    // Plain <pre> fallback (>256 KiB files): proportional scroll by rendered line count
+    const maxScroll = Math.max(0, readerMain.scrollHeight - readerMain.clientHeight);
+    const frac = (clamped - 1) / Math.max(1, readerActiveLineCount - 1);
+    readerMain.scrollTop = Math.round(frac * maxScroll);
   }
 
   function renderReaderChrome(f, rawText) {
@@ -802,7 +898,10 @@
 
     mountLeanCodeDom(rawText);
     readerMain.scrollTop = 0;
-    requestAnimationFrame(() => renderReaderChrome(f, rawText));
+    requestAnimationFrame(() => {
+      if (seq !== readerOpenSeq || !readerOpen) return;
+      renderReaderChrome(f, rawText);
+    });
 
     // Right sidebar: declaration outline + quick flagship peers in same area
     const pal = getPalette();
@@ -860,6 +959,10 @@
       readerRibbonHandle.dispose();
       readerRibbonHandle = null;
     }
+    if (readerFitCanvas) {
+      readerFitCanvas.width = 0;
+      readerFitCanvas.height = 0;
+    }
   }
 
   if (readerCloseBtn) readerCloseBtn.addEventListener("click", closeLeanReader);
@@ -894,7 +997,7 @@
         const maxScr = Math.max(1, readerMain.scrollHeight - readerMain.clientHeight);
         const frac0 = readerMain.scrollTop / maxScr;
         const fracVis = Math.min(1, readerMain.clientHeight / Math.max(1, readerMain.scrollHeight));
-        const total = Math.max(1, readerActiveFile.loc || 1);
+        const total = Math.max(1, readerActiveLineCount);
         const topLine = Math.max(1, Math.round(frac0 * total * (1 - fracVis * 0.5) + 1));
         const bottomLine = Math.min(total, Math.max(topLine + 5, Math.round(topLine + total * fracVis)));
         readerRibbonHandle.setLineWindow({ topLine, bottomLine, totalLines: total });
@@ -920,6 +1023,7 @@
     let panX = 0;
     let panY = 0;
     let dragging = false;
+    let scrubbing = false;
     let dragMoved = false;
     let dsx = 0;
     let dsy = 0;
@@ -989,8 +1093,15 @@
     }
 
     function onMouseMove(ev) {
-      lastPointerX = ev.clientX;
-      lastPointerY = ev.clientY;
+      if (scrubbing && lastApi && typeof lastApi.onDrag === "function") {
+        const { mx, my } = toModel(ev);
+        dragMoved = true;
+        if (lastApi.onDrag(mx, my)) {
+          updateTimeReadout();
+          redrawAll();
+        }
+        return;
+      }
       if (dragging) {
         const dx = ev.clientX - dsx;
         const dy = ev.clientY - dsy;
@@ -1058,16 +1169,26 @@
 
     function onMouseDown(ev) {
       if (ev.button !== 0) return;
-      dragging = zoom > 1.01;
       dragMoved = false;
       dsx = ev.clientX;
       dsy = ev.clientY;
       spx = panX;
       spy = panY;
+      // Support direct drag-scrubbing along M1 / M5 historical river scrubRect when unzoomed (A8)
+      if (zoom <= 1.01 && lastApi && lastApi.scrubRect && typeof lastApi.onDrag === "function") {
+        const { mx, my } = toModel(ev);
+        const sr = lastApi.scrubRect;
+        if (mx >= sr.x - 6 && mx <= sr.x + sr.w + 6 && my >= sr.y - 10 && my <= sr.y + sr.h + 10) {
+          scrubbing = true;
+          return;
+        }
+      }
+      dragging = zoom > 1.01;
     }
 
     function onWindowMouseUp() {
       dragging = false;
+      scrubbing = false;
     }
 
     function onClick(ev) {
@@ -1077,24 +1198,10 @@
       const hit = lastApi.hitTest(mx, my);
       if (!hit) return;
 
-      // Plate-specific click handler (drilling, soloing, scrubbing, toggling)
+      // Plate-specific click handler (drilling, soloing, scrubbing, M3/M6 on-canvas pills)
       let handled = false;
       if (typeof lastApi.onClick === "function") {
-        // Note: M3/M6 use state.optA while global state keeps m3OptA/m6OptA separate
-        if (plate.id === "axiomatic_backbone") {
-          const proxy = { ...state, optA: state.m3OptA };
-          handled = !!lastApi.onClick(hit, proxy);
-          if (proxy.optA !== state.m3OptA) state.m3OptA = proxy.optA;
-          if (proxy.m3RiverMode !== state.m3RiverMode) state.m3RiverMode = proxy.m3RiverMode;
-          if (proxy.m3SoloId !== state.m3SoloId) state.m3SoloId = proxy.m3SoloId;
-          if (proxy.m3LockArea !== state.m3LockArea) state.m3LockArea = proxy.m3LockArea;
-        } else if (plate.id === "phylo_mandala") {
-          const proxy = { ...state, optA: state.m6OptA };
-          handled = !!lastApi.onClick(hit, proxy);
-          if (proxy.optA !== state.m6OptA) state.m6OptA = proxy.optA;
-        } else {
-          handled = !!lastApi.onClick(hit);
-        }
+        handled = !!lastApi.onClick(hit);
       }
       if (handled) {
         updateTimeReadout();
@@ -1283,7 +1390,7 @@
       const resetDrill = document.createElement("button");
       resetDrill.type = "button";
       resetDrill.className = "tool-btn";
-      resetDrill.textContent = "L0 All 36 Areas";
+      resetDrill.textContent = `L0 All ${nAreas} Areas`;
       resetDrill.addEventListener("click", () => {
         state.zoomArea = null;
         state.zoomPkg = null;
@@ -1316,8 +1423,8 @@
     } else if (plate.id === "phylo_mandala") {
       mkSeg(
         [
-          [true, "Top 180 Packages"],
-          [false, "All 36 Areas"],
+          [true, `Top ${nPkgsShown} Packages`],
+          [false, `All ${nAreas} Areas`],
         ],
         () => state.m6OptA,
         (v) => {

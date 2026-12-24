@@ -9,7 +9,6 @@ mathlib4_views_b.js, mathlib4_app.js). Writes atomically via scripts/atomic_writ
 from __future__ import annotations
 
 import argparse
-import base64
 import json
 import os
 import re
@@ -51,6 +50,100 @@ def escape_json_script(raw_json: str) -> str:
 
 MATHLIB_EXTRA_CSS = """
 /* Mathlib4 Atlas focused layout extensions on top of shared atlas.css */
+.hero-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+.hero-sub {
+  margin: 4px 0 10px;
+  font-size: 13px;
+  color: var(--text-sec);
+  font-variant-numeric: tabular-nums;
+}
+.hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.dist-swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+}
+.plate-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 18px;
+  padding: 16px;
+  max-width: 1680px;
+  margin: 0 auto;
+}
+.plate-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.plate-hdr {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px 14px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-raised);
+}
+.plate-titles {
+  min-width: 240px;
+  flex: 1 1 420px;
+}
+.plate-titles h2 {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 16px;
+  line-height: 1.28;
+  color: var(--text);
+}
+.plate-sub {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--text-sec);
+  line-height: 1.35;
+}
+.plate-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.modal-hdr,
+.reader-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-raised);
+  flex-shrink: 0;
+}
+.reader-body {
+  grid-template-columns: 224px minmax(0, 1fr) 260px;
+}
+@media (max-width: 960px) {
+  .reader-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ml-reader-rail {
+    display: none;
+  }
+}
 .hover-panel {
   max-width: 520px;
 }
@@ -358,8 +451,12 @@ def build_mathlib4_atlas(
 
     arch_path = data_json_path.with_suffix(".content.gz.b64")
     content_gz_b64 = arch_path.read_text(encoding="ascii").strip() if arch_path.is_file() else ""
+    if content_gz_b64 and not re.fullmatch(r"[A-Za-z0-9+/=\s]+", content_gz_b64):
+        raise ValueError(f"Invalid base64 characters in content archive: {arch_path.name}")
+    content_gz_b64 = _guard_inline_asset("script", content_gz_b64, "content archive")
 
     fonts_css, font_desc = build_font_css(fonts_dir)
+    fonts_css = _guard_inline_asset("style", fonts_css, "embedded fonts css")
     base_css = _guard_inline_asset("style", (HERE / "atlas.css").read_text(encoding="utf-8"), "atlas.css")
     extra_css = _guard_inline_asset("style", MATHLIB_EXTRA_CSS, "mathlib extra css")
 

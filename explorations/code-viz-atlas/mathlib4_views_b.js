@@ -312,7 +312,7 @@
     // ── PANEL A: LEFT-TOP — DEPTH-STRATIFIED CODE RIVER (L0 -> L181) ────────
     drawSquareFrame(ctx, riverBox.x, riverBox.y, riverBox.w, riverBox.h, pal);
     const rHdrH = 22;
-    const showContinents = !!state.optA;
+    const showContinents = state.m3OptA !== undefined ? !!state.m3OptA : !!state.optA;
     const riverMode = state.m3RiverMode || "silhouette";
     const dp = data.depthProfile || { bins: 28, maxDepth: 181, files: [], entities: [], continents: [] };
     const nBins = dp.bins || 28;
@@ -496,7 +496,7 @@
           hoverSeries: hovRiverSeries,
           padL: 12,
           padR: 14,
-          padT: 32,
+          padT: 38,
           padB: 20,
           enclosingId: "m3-river",
           overlays: { milestones },
@@ -1107,7 +1107,9 @@
         if (!hit) return false;
         if (hit.kind === "toggle") {
           if (hit.action === "axis") {
-            state.optA = !state.optA;
+            const nextVal = !showContinents;
+            if (state.m3OptA !== undefined) state.m3OptA = nextVal;
+            else state.optA = nextVal;
             state.m3SoloId = null;
           } else if (hit.action === "mode") {
             state.m3RiverMode = state.m3RiverMode === "normalized" ? "silhouette" : "normalized";
@@ -1153,7 +1155,7 @@
     ctx.fillStyle = pal.surface;
     ctx.fillRect(0, 0, w, h);
 
-    const pkgMode = state.optA !== false; // default true = rich 180-package wheel!
+    const pkgMode = state.m6OptA !== undefined ? state.m6OptA !== false : state.optA !== false; // default true = rich 180-package wheel!
     const continents = data.continents || [];
     const allAreas = data.areas || [];
     const allPkgs = data.packages || [];
@@ -1479,9 +1481,11 @@
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText("mathlib4", cx, cy - 5);
+    const shownPkgCount = Math.min(180, allPkgs.length);
+    const totalAreaCount = allAreas.length;
     ctx.fillStyle = pal.textMuted;
     ctx.font = `600 ${Math.max(7, Math.min(8.5, rCore * 0.21)).toFixed(1)}px ${pal.fontMono}`;
-    ctx.fillText(pkgMode ? "180 PKGS" : "36 AREAS", cx, cy + 7);
+    ctx.fillText(pkgMode ? `${shownPkgCount} PKGS` : `${totalAreaCount} AREAS`, cx, cy + 7);
 
     // ── 4. 5 SYNCHRONIZED CONCENTRIC OUTER TRAIT RINGS ──────────────────────
     const drawAnnularSector = (rIn, rOut, a0, a1, fillStyle, strokeStyle, lineW) => {
@@ -1860,8 +1864,10 @@
       }
     }
 
-    // Subtle bottom-center mode pill (180 Packages <-> 36 Areas toggle synced with state.optA)
-    const pillLabel = pkgMode ? "RING GRANULARITY: TOP 180 PACKAGES ⇄ 36 AREAS" : "RING GRANULARITY: 36 AREAS ⇄ TOP 180 PACKAGES";
+    // Subtle bottom-center mode pill (Top Packages <-> All Areas toggle synced with state.m6OptA / state.optA)
+    const pillLabel = pkgMode
+      ? `RING GRANULARITY: TOP ${shownPkgCount} PACKAGES ⇄ ${totalAreaCount} AREAS`
+      : `RING GRANULARITY: ${totalAreaCount} AREAS ⇄ TOP ${shownPkgCount} PACKAGES`;
     ctx.font = `700 8.5px ${pal.fontMono}`;
     const pillW = ctx.measureText(pillLabel).width + 16;
     const pillH = 16;
@@ -2006,7 +2012,9 @@
       onClick(hit) {
         if (!hit) return false;
         if (hit.kind === "granularity") {
-          state.optA = !pkgMode;
+          const nextVal = !pkgMode;
+          if (state.m6OptA !== undefined) state.m6OptA = nextVal;
+          else state.optA = nextVal;
           return true;
         }
         // Package/Area hits with fileIdx return false so host opens the landmark .lean file in VizDoc Reader!
