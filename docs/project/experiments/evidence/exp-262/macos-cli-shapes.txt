@@ -28,9 +28,9 @@ uneven roots (linux-v6.12 + 5 small): --analyze code (cold) | 11 | 4631.6 -> 399
 fdu-v0.8.0-source: CLI --extract=graph (--allow-partial) | 15 | 878.8 -> 195.3 ms (-77.55% [-77.90%, -77.02%]) | 890.7 -> 986.2 ms (+12.83%; u +10.4%, s +43.1%) | 52.5 -> 116.8 MiB (+120.44% [+115.83%, +129.00%])
 1x200k dir alone: --view summary | 15 | 244.2 -> 239.0 ms (-2.77% [-6.38%, +0.51%]) | 241.8 -> 236.3 ms (-2.93%; u -12.2%, s -1.8%) | 28.6 -> 35.3 MiB (+21.51% [+21.28%, +25.36%])
 
-Review C finding C1 hang check (20 runs each, 30 s timeout, --cache off --allow-partial --extract=graph):
-  c1_hang_4w: 20/20 completed, hangs=0, median=136.9 ms, max=277.3 ms, lines 2..end byte-for-byte identical to v0.8.0
-  c1_hang_8w: 20/20 completed, hangs=0, median=196.3 ms, max=249.2 ms, lines 2..end byte-for-byte identical to v0.8.0
+Review C finding C1 hang check (20 runs each, 30 s timeout, --cache off --allow-partial --extract=graph, default 8 extraction workers on 10-CPU M1 Pro):
+  c1_hang_4w (4 .py files sized 393 KiB..2.0 MiB + 2,200 empty .txt files, 4-worker notify_all trigger): 20/20 completed, hangs=0, median=136.9 ms, max=277.3 ms, lines 2..end byte-for-byte identical to v0.8.0
+  c1_hang_8w (8 .py files sized 307 KiB..3.0 MiB + 2,200 empty .txt files, 8-worker notify_all trigger): 20/20 completed, hangs=0, median=196.3 ms, max=249.2 ms, lines 2..end byte-for-byte identical to v0.8.0
 
 Diagnostic note on 1x200k --view summary peak RSS (28.6 -> 35.3 MiB, +6.7 MiB):
   FDU_COUNTERS=1 on 1x200k alone (--view summary):

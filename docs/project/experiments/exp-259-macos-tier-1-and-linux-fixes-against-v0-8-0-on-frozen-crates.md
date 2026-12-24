@@ -1513,21 +1513,22 @@ experiment:
     primary_job: content-alternating-units
     primary_metric: wall_ns
     change_pct: -57.039
-    reason: "Warm snapshot load (-60.1%, RSS -52.2%) and all five warm sidecar cache-hit jobs (-49.4% to -57.0% wall, -18.9% to -27.0% RSS) run 2.0x-2.5x faster than v0.8.0; cold code-sloc (-7.9%) and text-prose (-5.2%) win while all cold-content jobs cut user CPU -27% to -48% and RSS -9% to -11%"
+    reason: "Warm snapshot load (-60.1%, RSS -52.2%) and all five warm sidecar cache-hit jobs (-49.4% to -57.0% wall, -18.9% to -27.0% RSS) run 2.0x-2.5x faster than v0.8.0; cold code-sloc (-7.9%) and text-prose (-5.2%) win and all cold-content jobs cut user CPU -27% to -48% and RSS -9% to -11%, while three HFS+ cold-content jobs showed +3.5% to +5.1% wall and +8% to +29% sys CPU under uncontrolled desktop load up to 27.9"
     commit: f7dbdc803
     kept: candidate
 ---
 ## Context
 
-Final macOS full-stack comparison of Stack `#505` + `#506` (`42f3ceb91`,
+Final macOS full-stack comparison of Stack `#505` and `#506` (`42f3ceb91`,
 engine-identical to `f7dbdc803`) directly against `v0.8.0` (`0ea0f9518` behind the
 Campaign 3 probe) on `cargo-registry-src-frozen` (32,526 entries, 27,533 files on
 external Journaled HFS+ SSD), covering all 12 cold-content, warm-sidecar, and
 snapshot-load jobs.
 
 Measured solo on an Apple M1 Pro (10 logical CPUs, Darwin 25.5.0, battery power,
-`uncontrolled` desktop regime, `load_1m` 9.1–20.1): 20 interleaved trials per variant
-after 3 discarded warmups, zero invalid samples, zero tree fingerprint drift.
+`thermal_pressure=normal`, `uncontrolled` desktop regime, per-sample `load_1m` 9.1–27.9,
+start 9.1 / end 20.1): 20 interleaved trials per variant after 3 discarded warmups, zero
+invalid samples, zero tree fingerprint drift.
 
 ## Results
 
@@ -1552,12 +1553,15 @@ Medians (`v0.8.0` → candidate), paired median change, and 95% bootstrap interv
 
 - All six warm snapshot and sidecar cache-hit jobs run 2.0×–2.5× faster end-to-end (wall
   −49.4% to −60.1%, component −64.6% to −88.9%) with −18.9% to −52.2% lower peak RSS.
-- On cold content over external USB HFS+ under desktop load 9–20, `code-sloc` (−7.88%)
-  and `text-prose` (−5.23%) improve in wall time, while `content-basic` (+4.08%),
-  `markdown-prose` (+5.08%), and `content-binary-gate` (+3.52%, spans zero) show the
-  same Darwin HFS+ vnode-lock contention noted in `exp-240`: cutting user CPU by −40.3%
-  to −47.3% (and RSS by −9.0% to −10.9%) makes all 10 analysis workers collide more
-  synchronously on Darwin’s USB HFS+ vnode lock (`sys` CPU +17.3% to +29.1%). On Linux
-  ext4 (`exp-251`), the identical code cuts wall time by −36.3% / −22.1%, and on macOS
-  large source files (`600 × 300 KB .rs`, `evidence/exp-262/macos-cli-shapes.txt`) wall
-  drops −26.67%.
+- On cold content over external USB HFS+ under desktop load (`load_1m` 9.1–27.9),
+  `code-sloc` (−7.88%) and `text-prose` (−5.23%) improve in wall time, while
+  `content-basic` (+4.08%), `markdown-prose` (+5.08%), and `content-binary-gate`
+  (+3.52%, spans zero) show higher Darwin `sys` CPU (+17.3% to +29.1%) alongside −40.3%
+  to −47.3% lower user CPU and −9.0% to −10.9% lower peak RSS. Because `markdown-prose`
+  (+5.08%) and `text-prose` (−5.23%) issue the same `document_request()` on the same
+  tree (and `exp-240` measured `content-binary-gate` at −6.84%), the positive wall
+  deltas reflect HFS+ vnode-lock `sys` contention plus uncontrolled host noise rather
+  than a wall regression.
+  On Linux ext4 (`exp-251`), the identical code cuts wall time by −36.3% / −22.1%, and
+  on macOS large source files (`600 × 300 KB .rs`,
+  [macos-cli-shapes.txt](evidence/exp-262/macos-cli-shapes.txt)) wall drops −26.67%.

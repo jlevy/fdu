@@ -1450,15 +1450,15 @@ experiment:
 ---
 ## Context
 
-Final macOS full-stack comparison of Stack `#505` + `#506` (`42f3ceb91`,
+Final macOS full-stack comparison of Stack `#505` and `#506` (`42f3ceb91`,
 engine-identical to `#506` head `f7dbdc803`, which changed only a test, comments, and
 docs) directly against the `v0.8.0` engine (`0ea0f9518` behind the Campaign 3 probe) on
 internal APFS (`rustup-toolchains`, 78,353 entries).
 
 Measured solo on an Apple M1 Pro (10 logical CPUs, Darwin 25.5.0, battery power,
-`thermal_pressure=normal`, `uncontrolled` desktop regime with `load_1m` 14.7–15.4): 20
-interleaved trials per variant after 3 discarded warmups, zero invalid samples, zero
-tree fingerprint drift.
+`thermal_pressure=normal`, `uncontrolled` desktop regime with per-sample `load_1m`
+13.9–25.4, start 15.4 / end 14.7): 20 interleaved trials per variant after 3 discarded
+warmups, zero invalid samples, zero tree fingerprint drift.
 
 ## Results
 
@@ -1486,7 +1486,8 @@ Medians (`v0.8.0` → candidate), paired median change, and 95% bootstrap interv
   index-retaining jobs.
 - `render-json` shows the same discard-writer component artifact as Linux `exp-250`
   (+12.44% component, −9.33% wall); writing real JSON to disk on `linux-v6.12` is
-  −13.17% wall faster (see `evidence/exp-262/macos-cli-shapes.txt`).
+  −13.17% wall faster (see
+  [macos-cli-shapes.txt](evidence/exp-262/macos-cli-shapes.txt)).
 - `aggregate-summary` shows a small +1.77% wall (+5.6 ms) and +0.8 MiB RSS delta under
-  uncontrolled load 15 while user CPU drops −14.70%; `default-tree` spans zero (+1.66%
-  [−3.91%, +5.13%], user CPU −12.50%).
+  uncontrolled load (`load_1m` 13.9–25.4) while user CPU drops −14.70%; `default-tree`
+  spans zero (+1.66% [−3.91%, +5.13%], user CPU −12.50%).

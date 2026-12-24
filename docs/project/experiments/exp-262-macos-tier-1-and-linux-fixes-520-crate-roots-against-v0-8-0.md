@@ -15,7 +15,7 @@ experiment:
     tree_label: cargo-crates-520-frozen
     tree_root_id: c4c50c270d227afea9da3b9f578add1fd42beb4fcc373a4df7e099b2e7c86b03
     tree_engine_digest: 6e2d357b55a38425ac31f59fee57620df9475ec3058f4bc035e54570cb45c6a6
-    tree_provenance: "Frozen copy of 520 Cargo registry crate directories (32,522 entries, 4,991 subdirectories, 27,531 files, excluding .DS_Store) on external HFS+ storage; verified unchanged across all 48 timed samples."
+    tree_provenance: "Frozen copy of 520 Cargo registry crate directories (32,522 child entries, 32,523 including the parent directory; 4,992 directories and 27,531 files, excluding .DS_Store) held immutable on external HFS+ storage; verified unchanged across all 80 timed samples."
     tree_reconstructible: false
     tree_entries: 32523
     tree_directories: 4992
@@ -297,23 +297,24 @@ experiment:
     primary_job: roots-default-tree
     primary_metric: wall_ns
     change_pct: -46.219
-    reason: "520 crate roots remain 1.85x faster under attempt_roots (-46.22% tree, -45.59% summary, -40.9%/-45.7% user CPU, -84% invol. ctx switches), and all 20 companion CLI shapes plus 40/40 C1 hang runs pass with exact parity"
+    reason: "520 crate roots run 1.87x faster in tree (-46.22%, RSS -10.62%) and 1.85x in summary (-45.59%, RSS +8.98% 9.9 -> 10.7 MiB) under attempt_roots with -40.9%/-45.7% user CPU, +4.89%/+7.82% total CPU, and -84% invol. ctx switches; all 20 companion CLI shapes (1x200k RSS +6.3-7.3 MiB, 1+47 pool worst case +2.3% wall) and 40/40 C1 hang runs pass with exact parity"
     commit: f7dbdc803
     kept: candidate
 ---
 ## Context
 
 Final macOS full-stack comparison of multi-root reports over `cargo-crates-520-frozen`
-(520 crate roots via `--child-roots`, 32,522 entries on external HFS+) comparing
-`v0.8.0` (`0ea0f9518` behind the Campaign 3 probe) against Stack `#505` + `#506`
-(`42f3ceb91`, engine-identical to `f7dbdc803`, using `attempt_roots` with
-`POOLED_ROOTS_PER_WORKER = 8`, `POOLED_ROOT_ENTRIES = 256`, and
+(520 crate roots via `--child-roots`, 32,522 child entries / 32,523 including the parent
+directory on external HFS+) comparing `v0.8.0` (`0ea0f9518` behind the Campaign 3 probe)
+against Stack `#505` and `#506` (`42f3ceb91`, engine-identical to `f7dbdc803`, using
+`attempt_roots` with `POOLED_ROOTS_PER_WORKER = 8`, `POOLED_ROOT_ENTRIES = 256`, and
 `POOLED_ROOT_BYTES = 1 MiB`).
 
 Measured solo on an Apple M1 Pro (10 logical CPUs, default `pool_workers = 6` → pooling
-starts at 48 roots, Darwin 25.5.0, `uncontrolled` desktop regime, `load_1m` 11.4–12.0):
-20 interleaved trials per variant after 3 discarded warmups, zero invalid samples, zero
-tree fingerprint drift.
+starts at 48 roots, Darwin 25.5.0, battery power, `thermal_pressure=normal`,
+`uncontrolled` desktop regime, per-sample `load_1m` 11.4–12.0, start 12.0 / end 11.4):
+20 interleaved trials per variant (80 timed samples) after 3 discarded warmups, zero
+invalid samples, zero tree fingerprint drift.
 
 ## Results
 
@@ -327,14 +328,21 @@ Medians (`v0.8.0` → candidate), paired median change, and 95% bootstrap interv
 ## Notes
 
 - Even with `#506`’s stricter 256-entry per-root cap and give-back stop rule
-  (`attempt_roots`), 520 crate roots still run 1.85× faster in wall time with −40.9% /
-  −45.7% lower user CPU and −84.1% / −84.3% fewer involuntary context switches.
-  Total CPU rises +4.9% / +7.8% from concurrent Darwin `sys` time (+12.6% / +15.9%), and
-  `roots-summary` RSS rises +0.8 MiB (`9.9 → 10.7 MiB`, while `roots-default-tree` drops
-  −2.0 MiB).
-- Companion CLI shape checks (20 interleaved shapes, 15 pairs each, 100% exact parity,
-  plus 40/40 Review C finding C1 hang runs) are archived in
-  `docs/project/experiments/evidence/exp-262/macos-cli-shapes.txt`. On macOS, the pool’s
-  worst case (`1 tiny + 47 roots × 270 files` at default `pool_workers = 6`) costs
-  +2.32% wall (`29.4 → 30.2 ms`, +0.8 ms) and +15.65% CPU, matching Linux `E3`;
-  `80 roots × 270 files` all past cap is level/faster (−3.31% wall, −7.56% RSS).
+  (`attempt_roots`), 520 crate roots still run 1.87× faster in tree and 1.85× in summary
+  with −40.9% / −45.7% lower user CPU and −84.1% / −84.3% fewer involuntary context
+  switches. Total CPU rises +4.89% / +7.82% from concurrent Darwin `sys` time (+12.6% /
+  +15.9%), and `roots-summary` RSS rises +0.8 MiB (`9.9 → 10.7 MiB`, while
+  `roots-default-tree` drops −2.0 MiB).
+- Companion CLI shape checks (20 interleaved shapes, 15 pairs each with 11 pairs on cold
+  uneven-roots code analysis, 100% exact parity, plus 40/40 Review C finding C1 hang
+  runs) are archived in [macos-cli-shapes.txt](evidence/exp-262/macos-cli-shapes.txt).
+  On macOS, the pool’s worst case (`1 tiny + 47 roots × 270 files` at default
+  `pool_workers = 6`) costs +2.32% wall (`29.4 → 30.2 ms`, +0.8 ms) and +15.65% CPU,
+  matching Linux `E3`; `80 roots × 270 files` all past cap is level/faster (−3.31% wall,
+  −7.56% RSS). On a single 200,000-entry flat directory (`1x200k`), wall and CPU drop
+  −0.7% to −2.8% while peak RSS rises +6.3–7.3 MiB (+13.48% tree, +25.84% summary,
+  +21.51% alone) because `macos_bulk::Reader` doubles `self.entries` and `self.names`
+  concurrently before `trim_scratch()` releases them (verified via `FDU_COUNTERS=1`:
+  allocations halve `401,293 → 201,298` and cumulative heap drops 28 KB, while 16 KiB
+  page faults rise `1,449 → 1,938`; on `4x50k` `--view summary`, peak RSS drops
+  −18.75%).

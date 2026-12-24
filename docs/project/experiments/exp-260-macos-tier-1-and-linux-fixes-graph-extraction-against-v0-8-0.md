@@ -307,13 +307,13 @@ experiment:
 
 Final macOS full-stack comparison of `--extract=graph` and `--extract=metadata-graph` on
 `fdu-v0.8.0-source` (multi-language screening tree: Rust, Python, JS/TS, Lean 4)
-comparing `v0.8.0` (`0ea0f9518` with Campaign 3 structure probe) against Stack `#505` +
-`#506` (`42f3ceb91`, engine-identical to `f7dbdc803`).
+comparing `v0.8.0` (`0ea0f9518` with Campaign 3 structure probe) against Stack `#505`
+and `#506` (`42f3ceb91`, engine-identical to `f7dbdc803`).
 
 Measured solo on an Apple M1 Pro (10 logical CPUs, 8 graph workers, Darwin 25.5.0,
-external HFS+, `uncontrolled` desktop regime, `load_1m` 12.9–14.7): 20 interleaved
-trials per variant after 3 discarded warmups, zero invalid samples, zero tree
-fingerprint drift.
+battery power, `thermal_pressure=normal`, external HFS+, `uncontrolled` desktop regime,
+per-sample `load_1m` 12.9–14.8, start 14.7 / end 12.9): 20 interleaved trials per
+variant after 3 discarded warmups, zero invalid samples, zero tree fingerprint drift.
 
 ## Results
 
@@ -335,4 +335,4 @@ Medians (`v0.8.0` → candidate), paired median change, and 95% bootstrap interv
 - CLI graph output lines 2..end are byte-for-byte identical to `v0.8.0` (only the random
   per-run capture UUID in header line 1 differs), and all 40/40 Review C finding C1 hang
   runs (`c1_hang_4w` and `c1_hang_8w`) completed without hanging (see
-  `evidence/exp-262/macos-cli-shapes.txt`).
+  [macos-cli-shapes.txt](evidence/exp-262/macos-cli-shapes.txt)).

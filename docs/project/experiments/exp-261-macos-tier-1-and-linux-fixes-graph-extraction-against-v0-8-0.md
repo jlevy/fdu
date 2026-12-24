@@ -299,7 +299,7 @@ experiment:
     primary_job: graph-extract
     primary_metric: wall_ns
     change_pct: -78.803
-    reason: "16,724-file graph extraction is 4.46x faster (-78.80%, 34.4 s -> 7.7 s) with -8.47% total CPU, -46.11% minor faults, and 424.6 MiB peak RSS (84 MiB lower than Block 3 exp-242 508.7 MiB); graph-metadata drops -7.21% wall and -21.54% RSS"
+    reason: "16,724-file graph extraction is 4.46x faster (-78.80%, 34.4 s -> 7.7 s) with -8.47% total CPU, -46.11% minor faults, and peak RSS 316.8 -> 424.6 MiB (+30.69% vs v0.8.0; 84.1 MiB lower than Block 3 exp-242 508.7 MiB); graph-metadata drops -7.21% wall and -21.54% RSS"
     commit: f7dbdc803
     kept: candidate
 ---
@@ -308,12 +308,12 @@ experiment:
 Final macOS full-stack comparison of large-scale code-structure graph extraction over
 `cargo-registry-src-frozen` (32,526 entries, 16,724 Rust/JS/TS/Python source files on
 external HFS+) comparing `v0.8.0` (`0ea0f9518` with Campaign 3 structure probe) against
-Stack `#505` + `#506` (`42f3ceb91`, engine-identical to `f7dbdc803`).
+Stack `#505` and `#506` (`42f3ceb91`, engine-identical to `f7dbdc803`).
 
 Measured solo on an Apple M1 Pro (10 logical CPUs, 8 graph workers, Darwin 25.5.0,
-external HFS+, `uncontrolled` desktop regime, `load_1m` 12.1–19.5): 20 interleaved
-trials per variant after 3 discarded warmups, zero invalid samples, zero tree
-fingerprint drift.
+battery power, `thermal_pressure=normal`, external HFS+, `uncontrolled` desktop regime,
+per-sample `load_1m` 5.4–19.5, start 19.5 / end 12.1): 20 interleaved trials per variant
+after 3 discarded warmups, zero invalid samples, zero tree fingerprint drift.
 
 ## Results
 

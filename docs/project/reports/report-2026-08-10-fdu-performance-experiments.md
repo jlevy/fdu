@@ -8280,8 +8280,9 @@ Cost to carry: 0 lines; no new dependencies.
 
 **Accepted:** Warm snapshot load (-60.1%, RSS -52.2%) and all five warm sidecar
 cache-hit jobs (-49.4% to -57.0% wall, -18.9% to -27.0% RSS) run 2.0x-2.5x faster than
-v0.8.0; cold code-sloc (-7.9%) and text-prose (-5.2%) win while all cold-content jobs
-cut user CPU -27% to -48% and RSS -9% to -11%.
+v0.8.0; cold code-sloc (-7.9%) and text-prose (-5.2%) win and all cold-content jobs cut
+user CPU -27% to -48% and RSS -9% to -11%, while three HFS+ cold-content jobs showed
++3.5% to +5.1% wall and +8% to +29% sys CPU under uncontrolled desktop load up to 27.9.
 
 Full record:
 [`exp-259-macos-tier-1-and-linux-fixes-against-v0-8-0-on-frozen-crates.md`](../experiments/exp-259-macos-tier-1-and-linux-fixes-against-v0-8-0-on-frozen-crates.md)
@@ -8344,8 +8345,9 @@ Other jobs, wall time: `graph-metadata` -7.2%.
 Cost to carry: 0 lines; no new dependencies.
 
 **Accepted:** 16,724-file graph extraction is 4.46x faster (-78.80%, 34.4 s -> 7.7 s)
-with -8.47% total CPU, -46.11% minor faults, and 424.6 MiB peak RSS (84 MiB lower than
-Block 3 exp-242 508.7 MiB); graph-metadata drops -7.21% wall and -21.54% RSS.
+with -8.47% total CPU, -46.11% minor faults, and peak RSS 316.8 -> 424.6 MiB (+30.69% vs
+v0.8.0; 84.1 MiB lower than Block 3 exp-242 508.7 MiB); graph-metadata drops -7.21% wall
+and -21.54% RSS.
 
 Full record:
 [`exp-261-macos-tier-1-and-linux-fixes-graph-extraction-against-v0-8-0.md`](../experiments/exp-261-macos-tier-1-and-linux-fixes-graph-extraction-against-v0-8-0.md)
@@ -8373,10 +8375,11 @@ Other jobs, wall time: `roots-summary` -45.6%.
 
 Cost to carry: 0 lines; no new dependencies.
 
-**Accepted:** 520 crate roots remain 1.85x faster under attempt_roots (-46.22% tree,
--45.59% summary, -40.9%/-45.7% user CPU, -84% invol.
-ctx switches), and all 20 companion CLI shapes plus 40/40 C1 hang runs pass with exact
-parity.
+**Accepted:** 520 crate roots run 1.87x faster in tree (-46.22%, RSS -10.62%) and 1.85x
+in summary (-45.59%, RSS +8.98% 9.9 -> 10.7 MiB) under attempt_roots with -40.9%/-45.7%
+user CPU, +4.89%/+7.82% total CPU, and -84% invol.
+ctx switches; all 20 companion CLI shapes (1x200k RSS +6.3-7.3 MiB, 1+47 pool worst case
++2.3% wall) and 40/40 C1 hang runs pass with exact parity.
 
 Full record:
 [`exp-262-macos-tier-1-and-linux-fixes-520-crate-roots-against-v0-8-0.md`](../experiments/exp-262-macos-tier-1-and-linux-fixes-520-crate-roots-against-v0-8-0.md)
