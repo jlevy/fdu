@@ -4263,6 +4263,11 @@ where
         let chunk_started = std::time::Instant::now();
         let mut chunk_send_ns: u64 = 0;
         for (rel_dir, depth, region, dir_dev) in claimed.drain(..) {
+            // Once this thread's entry cap stops a listing, the walk reads no further, the
+            // rest of its claim included; its caller fails it.
+            if entry_cap_passed() {
+                break;
+            }
             if !read_walk_directory(
                 root,
                 &rel_dir,
@@ -4297,8 +4302,6 @@ where
         report.attribution.send_ns += chunk_send_ns;
         report.attribution.work_ns += elapsed_ns(chunk_started).saturating_sub(chunk_send_ns);
         tally.flush(&report);
-        // Once this thread's entry cap stops a listing, the walk reads no further; its
-        // caller fails it.
         if entry_cap_passed() {
             break;
         }
@@ -12804,24 +12807,28 @@ mod tests {
         type Walk<'a> = Box<dyn Fn(&ScanConfig) -> Result<()> + 'a>;
         let dir = tempfile::tempdir().expect("tempdir");
         let (directories, flat) = (12_u64, 300_u64);
+        // One level down, where a walk claims several directories at once.
         for directory in 0..directories {
             for file in 0..9 {
-                write_file(&dir.path().join(format!("d{directory:02}/f{file}.txt")), b"file");
+                write_file(&dir.path().join(format!("top/d{directory:02}/f{file}.txt")), b"file");
             }
         }
         for file in 0..flat {
-            write_file(&dir.path().join(format!("flat/f{file:03}.txt")), b"file");
+            write_file(&dir.path().join(format!("top/flat/f{file:03}.txt")), b"file");
         }
         write_file(&dir.path().join(".gitignore"), b"*.log\n");
         let one = ScanConfig { threads: Some(1), ..ScanConfig::default() };
         let (index, report) = scan_into_index(dir.path(), &one).expect("uncapped");
-        let entries = directories * 10 + flat + 2;
+        let entries = directories * 10 + flat + 3;
         assert_eq!(report.entries, entries, "every directory, file, and the control file");
         let index = std::cell::RefCell::new(index);
         let stated = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let counted = std::sync::Arc::clone(&stated);
-        let _hook = install_child_metadata_hook(dir.path(), move |_| {
+        let listed = std::sync::Arc::new(std::sync::Mutex::new(BTreeSet::new()));
+        let parents = std::sync::Arc::clone(&listed);
+        let _hook = install_child_metadata_hook(dir.path(), move |path| {
             counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            parents.lock().expect("listed").insert(path.parent().map(Path::to_path_buf));
             None
         });
         let blind = ScanConfig { read_controls: false, ..one.clone() };
@@ -12867,14 +12874,20 @@ mod tests {
                 let progress = crate::Progress::new();
                 let config = ScanConfig { progress: Some(progress.clone()), ..config.clone() };
                 stated.store(0, std::sync::atomic::Ordering::Relaxed);
+                listed.lock().expect("listed").clear();
                 let past = EntryCap::enter(cap);
                 let error = walk(&config).expect_err(label);
                 assert!(past.finish(), "{label}, cap {cap}: {error}");
                 let stated = stated.load(std::sync::atomic::Ordering::Relaxed);
                 assert!(stated <= cap, "{label} stated {stated} entries under a cap of {cap}");
+                // Directories come in the file system's order, so how many the cap allows
+                // depends on where the large one falls. Every one opened yielded an entry,
+                // but for the one listing that the cap may stop at its first.
+                let yielded = listed.lock().expect("listed").len() as u64;
                 assert!(
-                    progress.snapshot().directories < directories + 1,
-                    "{label} read on past its cap: {:?}",
+                    progress.snapshot().directories <= yielded + 1,
+                    "{label}, cap {cap}, read on past its cap: {yielded} directories yielded \
+                     entries, {:?}",
                     progress.snapshot()
                 );
                 assert_eq!(entry_cap(), None, "{label}: the guard restores the thread's cap");
