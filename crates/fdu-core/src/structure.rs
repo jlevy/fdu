@@ -478,8 +478,8 @@ pub trait StructureExtractor: Send + Sync {
     ) -> FileOutcome;
 }
 
-/// Identifies built-in extractors that can reuse worker-local parser state (recycled
-/// 8 MiB Rust parser threads or resettable `oxc` arenas) while still honoring any custom
+/// Identifies built-in extractors that can reuse worker-local parser state (a long-lived
+/// 8 MiB Rust parser thread or a resettable `oxc` arena) while still honoring any custom
 /// extractor registered later for the same language.
 #[cfg(feature = "structure")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

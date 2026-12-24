@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::SystemTime;
 
 use super::graph_export::{EntryKeyCache, emit_entry, write_header};
@@ -35,6 +35,35 @@ const MAX_RETAINED_SOURCE_BUFFER_BYTES: usize = 256 * 1024;
 
 /// Upper bound on buffered metadata entries within one parallel extraction window.
 const MAX_WINDOW_METADATA_ITEMS: usize = 1024;
+
+/// Most source files one parallel extraction window holds between dispatch and writing.
+///
+/// The window is the look-ahead that keeps workers busy while the file it must write next is
+/// still being parsed. Small files cost it almost nothing, so this count only caps queue
+/// bookkeeping; [`MAX_WINDOW_SOURCE_BYTES`] is the bound on what the window holds.
+const MAX_WINDOW_FILES: usize = 128;
+
+/// Most source bytes the files of one parallel extraction window may have between them.
+///
+/// Every file in the window is queued, being parsed, or holding its finished declarations
+/// until the files before it are written, and those declarations grow with the source. A file
+/// larger than this still enters an empty window, so any file the limits admit is extracted.
+const MAX_WINDOW_SOURCE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Source bytes each extraction worker beyond the first adds to what the workers together
+/// may have parsed at their largest, beyond the largest file any one of them has parsed.
+///
+/// Parsing a file takes memory in proportion to its size: for Rust about fifty times the
+/// source, for the token tree and the syntax tree. Workers parsing large files at once hold
+/// all of that together, and glibc keeps a thread's peak after its tree is freed: each thread
+/// allocates from its own arena, which does not give freed memory back. So the workers keep
+/// about the sum of the largest files each has parsed, where a serial extraction keeps only
+/// its largest. See [`may_parse`].
+///
+/// The allowance is the smallest that still lets four and eight workers keep the speed they
+/// have unbounded on this repository's source, where a few files hold a quarter of the bytes:
+/// with less, every file over it waits for the one worker that may parse it.
+const PARSE_ALLOWANCE_PER_EXTRA_WORKER: usize = 256 * 1024;
 
 /// Stack of one extraction worker.
 ///
@@ -313,6 +342,9 @@ fn active_producers<'a>(
 
 struct ExtractionTask<'a> {
     slot: usize,
+    /// The file's size, as the parallel window and queue count it: zero when it exceeds
+    /// `max_file_bytes` and is refused before it is read. The serial path does not use it.
+    source_bytes: usize,
     types: &'a crate::classify::TypeRegistry,
     candidate: AnalysisCandidate,
     language: StructureLanguage,
@@ -327,9 +359,9 @@ enum WorkerResult {
 ///
 /// If a built-in or caller-supplied `StructureExtractor` panics, `Drop` signals `abort`
 /// and pushes `WorkerResult::Panicked` onto the bounded result channel (which cannot block
-/// because this in-flight task owns one reserved slot of `window_files`) so the coordinator
-/// stops waiting immediately, drops `work_tx`, wakes idle sibling workers, and allows
-/// `std::thread::scope` to propagate the panic without deadlocking.
+/// because this in-flight task owns one reserved slot of [`MAX_WINDOW_FILES`]) so the
+/// coordinator stops waiting immediately, closes the work queue, wakes idle sibling workers,
+/// and allows `std::thread::scope` to propagate the panic without deadlocking.
 struct WorkerPanicGuard<'a> {
     abort: &'a AtomicBool,
     tx: &'a mpsc::SyncSender<WorkerResult>,
@@ -350,7 +382,155 @@ enum WindowAction {
     Inapplicable,
     Capped,
     IoError,
-    Extracted { slot: usize, language: StructureLanguage },
+    Extracted { slot: usize, language: StructureLanguage, source_bytes: usize },
+}
+
+/// Extracted files dispatched to workers and not yet written, with their source bytes.
+#[derive(Default)]
+struct ExtractionWindow {
+    files: usize,
+    source_bytes: usize,
+}
+
+impl ExtractionWindow {
+    /// Whether one more file of `source_bytes` fits: always into an empty window, otherwise
+    /// within [`MAX_WINDOW_FILES`] and [`MAX_WINDOW_SOURCE_BYTES`].
+    const fn admits(&self, source_bytes: usize) -> bool {
+        self.files == 0
+            || (self.files < MAX_WINDOW_FILES
+                && self.source_bytes.saturating_add(source_bytes) <= MAX_WINDOW_SOURCE_BYTES)
+    }
+}
+
+/// Extraction tasks waiting for a worker, shared by the coordinator and its workers.
+struct ExtractionQueue<'a> {
+    state: Mutex<QueueState<'a>>,
+    ready: Condvar,
+}
+
+/// The waiting tasks and the largest source each worker has parsed.
+struct QueueState<'a> {
+    tasks: VecDeque<ExtractionTask<'a>>,
+    largest_parsed: Vec<usize>,
+    allowance: usize,
+    closed: bool,
+}
+
+/// What the workers beyond the one that has parsed the most may keep between them.
+const fn parse_allowance(workers: usize) -> usize {
+    workers.saturating_sub(1).saturating_mul(PARSE_ALLOWANCE_PER_EXTRA_WORKER)
+}
+
+/// Whether `worker` may parse a file of `source_bytes`, given the largest source each worker
+/// has parsed.
+///
+/// Any file no larger than one it has parsed already: its heap holds that much anyway. A
+/// larger one only if, with this worker grown to it, the largest parses of all workers but
+/// the one that has parsed the most still sum to at most `allowance`. Holding that sum after
+/// every task bounds the parse memory the workers keep to what one worker alone keeps plus
+/// the allowance. The worker that has parsed the most may parse any file, since growing it
+/// moves none of that sum, so the oldest task always has a taker.
+fn may_parse(
+    largest_parsed: &[usize],
+    allowance: usize,
+    worker: usize,
+    source_bytes: usize,
+) -> bool {
+    if source_bytes <= largest_parsed[worker] {
+        return true;
+    }
+    let (mut total, mut largest) = (source_bytes, source_bytes);
+    for (other, &parsed) in largest_parsed.iter().enumerate() {
+        if other != worker {
+            total = total.saturating_add(parsed);
+            largest = largest.max(parsed);
+        }
+    }
+    total - largest <= allowance
+}
+
+impl<'a> QueueState<'a> {
+    fn may_take(&self, worker: usize, source_bytes: usize) -> bool {
+        may_parse(&self.largest_parsed, self.allowance, worker, source_bytes)
+    }
+
+    /// Remove the oldest task `worker` may take, recording its size as parsed.
+    fn take(&mut self, worker: usize) -> Option<ExtractionTask<'a>> {
+        let index = self.tasks.iter().position(|task| self.may_take(worker, task.source_bytes))?;
+        let task = self.tasks.remove(index)?;
+        let parsed = &mut self.largest_parsed[worker];
+        *parsed = (*parsed).max(task.source_bytes);
+        Some(task)
+    }
+}
+
+impl<'a> ExtractionQueue<'a> {
+    fn new(workers: usize) -> Self {
+        Self {
+            state: Mutex::new(QueueState {
+                tasks: VecDeque::new(),
+                largest_parsed: vec![0; workers],
+                allowance: parse_allowance(workers),
+                closed: false,
+            }),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, QueueState<'a>> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Queue a task and wake a worker that may take it.
+    ///
+    /// A waiting worker has nothing it may take, and another worker's growth only narrows
+    /// what it may take, so only a new task can give it work. One every worker may take needs
+    /// one wakeup; any other wakes them all, so that one that may take it is among them.
+    fn push(&self, task: ExtractionTask<'a>) {
+        let mut state = self.lock();
+        let everyone =
+            (0..state.largest_parsed.len()).all(|w| state.may_take(w, task.source_bytes));
+        state.tasks.push_back(task);
+        drop(state);
+        if everyone {
+            self.ready.notify_one();
+        } else {
+            self.ready.notify_all();
+        }
+    }
+
+    /// The next task for `worker`, waiting for one; `None` once aborted, or once closed with
+    /// nothing left this worker may take (the worker that has parsed the most takes the rest).
+    fn next(&self, worker: usize, abort: &AtomicBool) -> Option<ExtractionTask<'a>> {
+        let mut state = self.lock();
+        loop {
+            if abort.load(Ordering::Acquire) {
+                return None;
+            }
+            if let Some(task) = state.take(worker) {
+                return Some(task);
+            }
+            if state.closed {
+                return None;
+            }
+            state = self.ready.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn close(&self) {
+        self.lock().closed = true;
+        self.ready.notify_all();
+    }
+}
+
+/// Closes an [`ExtractionQueue`] when dropped, so every way out of the coordinator, early
+/// errors included, releases the workers waiting on it.
+struct CloseOnDrop<'q, 'a>(&'q ExtractionQueue<'a>);
+
+impl Drop for CloseOnDrop<'_, '_> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
 }
 
 struct WindowItem {
@@ -560,7 +740,6 @@ fn write_structure_capture(
             .clamp(1, 8)
             .min(options.limits.max_total_files)
     };
-    let window_files = workers.saturating_mul(4).clamp(16, 48);
 
     if workers <= 1 {
         let mut source_buf = Vec::new();
@@ -600,7 +779,13 @@ fn write_structure_capture(
                 return Ok(());
             };
             attempted_files += 1;
-            let task = ExtractionTask { slot: 0, types: index.types(), candidate, language };
+            let task = ExtractionTask {
+                slot: 0,
+                source_bytes: 0,
+                types: index.types(),
+                candidate,
+                language,
+            };
             let outcome = run_extraction_task(
                 &task,
                 registry,
@@ -614,15 +799,15 @@ fn write_structure_capture(
             state.apply_outcome(&mut writer, language, outcome, &options.limits)
         })?;
     } else {
-        let (work_tx, work_rx) = mpsc::sync_channel::<ExtractionTask<'_>>(window_files);
-        let work_rx = Mutex::new(work_rx);
-        let (result_tx, result_rx) = mpsc::sync_channel::<WorkerResult>(window_files);
+        let queue = ExtractionQueue::new(workers);
+        let (result_tx, result_rx) = mpsc::sync_channel::<WorkerResult>(MAX_WINDOW_FILES);
         let abort = AtomicBool::new(false);
 
         let limits = &options.limits;
         let visit_result: io::Result<()> = std::thread::scope(|scope| {
+            let queue_closer = CloseOnDrop(&queue);
             for worker in 0..workers {
-                let work_rx = &work_rx;
+                let queue = &queue;
                 let tx = result_tx.clone();
                 let abort = &abort;
                 let extract = move || {
@@ -633,18 +818,7 @@ fn write_structure_capture(
                     #[cfg(feature = "structure")]
                     let mut js_ts_worker = JsTsWorker::default();
 
-                    loop {
-                        if abort.load(Ordering::Acquire) {
-                            break;
-                        }
-                        let next = work_rx
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .recv();
-                        let Ok(task) = next else { break };
-                        if abort.load(Ordering::Acquire) {
-                            break;
-                        }
+                    while let Some(task) = queue.next(worker, abort) {
                         let mut guard = WorkerPanicGuard { abort, tx: &tx, armed: true };
                         let outcome = run_extraction_task(
                             &task,
@@ -676,21 +850,21 @@ fn write_structure_capture(
             drop(result_tx);
 
             let roots = inventory.roots();
-            // Continuous bounded sliding window: `outcomes` is a ring of length `window_files`
-            // with wrap-free slot stepping (`next_slot` advances modulo `window_files`) and
-            // `in_flight <= window_files` un-emitted extractions. Ring slots never collide,
-            // both bounded channels never block, and slow outlier files never stall idle
-            // workers at a batch barrier.
-            let mut pending: VecDeque<WindowItem> = VecDeque::with_capacity(window_files * 2);
-            let mut outcomes: Vec<Option<FileOutcome>> = vec![None; window_files];
+            // Continuous bounded sliding window: `outcomes` is a ring of length
+            // `MAX_WINDOW_FILES` with wrap-free slot stepping (`next_slot` advances modulo
+            // `MAX_WINDOW_FILES`) and `window.files <= MAX_WINDOW_FILES` un-emitted
+            // extractions. Ring slots never collide, the bounded result channel never blocks,
+            // and slow outlier files never stall idle workers at a batch barrier.
+            let mut pending: VecDeque<WindowItem> = VecDeque::with_capacity(MAX_WINDOW_FILES);
+            let mut outcomes: Vec<Option<FileOutcome>> = vec![None; MAX_WINDOW_FILES];
             let mut next_slot: usize = 0;
-            let mut in_flight: usize = 0;
+            let mut window = ExtractionWindow::default();
 
             let drain_ready = |writer: &mut GraphWriter<'_>,
                                state: &mut ExportEmitState,
                                pending: &mut VecDeque<WindowItem>,
                                outcomes: &mut [Option<FileOutcome>],
-                               in_flight: &mut usize|
+                               window: &mut ExtractionWindow|
              -> io::Result<()> {
                 loop {
                     match result_rx.try_recv() {
@@ -724,9 +898,10 @@ fn write_structure_capture(
                         WindowAction::Inapplicable => state.coverage.inapplicable_files += 1,
                         WindowAction::Capped => state.coverage.capped_files += 1,
                         WindowAction::IoError => state.coverage.io_error_files += 1,
-                        WindowAction::Extracted { slot, language } => {
+                        WindowAction::Extracted { slot, language, source_bytes } => {
                             let outcome = outcomes[slot].take().expect("checked present");
-                            *in_flight -= 1;
+                            window.files -= 1;
+                            window.source_bytes -= source_bytes;
                             state.apply_outcome(writer, language, outcome, limits)?;
                         }
                     }
@@ -734,14 +909,18 @@ fn write_structure_capture(
                 Ok(())
             };
 
+            // Wait for results, writing what they release, until the window admits a file of
+            // `source_bytes` (zero when none is being dispatched) and holds fewer than
+            // `MAX_WINDOW_METADATA_ITEMS` entries.
             let make_room = |writer: &mut GraphWriter<'_>,
                              state: &mut ExportEmitState,
                              pending: &mut VecDeque<WindowItem>,
                              outcomes: &mut [Option<FileOutcome>],
-                             in_flight: &mut usize|
+                             window: &mut ExtractionWindow,
+                             source_bytes: usize|
              -> io::Result<()> {
-                drain_ready(writer, state, pending, outcomes, in_flight)?;
-                while *in_flight >= window_files || pending.len() >= MAX_WINDOW_METADATA_ITEMS {
+                drain_ready(writer, state, pending, outcomes, window)?;
+                while !window.admits(source_bytes) || pending.len() >= MAX_WINDOW_METADATA_ITEMS {
                     match result_rx.recv() {
                         Ok(WorkerResult::Done(slot, outcome)) => outcomes[slot] = Some(outcome),
                         Ok(WorkerResult::Panicked) => {
@@ -753,20 +932,14 @@ fn write_structure_capture(
                             ));
                         }
                     }
-                    drain_ready(writer, state, pending, outcomes, in_flight)?;
+                    drain_ready(writer, state, pending, outcomes, window)?;
                 }
                 Ok(())
             };
 
             let status = inventory.visit(|entry| {
                 if !pending.is_empty() {
-                    drain_ready(
-                        &mut writer,
-                        &mut state,
-                        &mut pending,
-                        &mut outcomes,
-                        &mut in_flight,
-                    )?;
+                    drain_ready(&mut writer, &mut state, &mut pending, &mut outcomes, &mut window)?;
                 }
                 if entry.kind != EntryKind::File {
                     if pending.is_empty() {
@@ -793,7 +966,8 @@ fn write_structure_capture(
                                 &mut state,
                                 &mut pending,
                                 &mut outcomes,
-                                &mut in_flight,
+                                &mut window,
+                                0,
                             )?;
                         }
                     }
@@ -822,31 +996,34 @@ fn write_structure_capture(
                         } else if let Some(candidate) =
                             index.graph_source_candidate(entry.id, entry.path)
                         {
-                            if in_flight >= window_files {
+                            let source_bytes = usize::try_from(candidate.attrs.size)
+                                .ok()
+                                .filter(|&size| size <= limits.max_file_bytes)
+                                .unwrap_or(0);
+                            if !window.admits(source_bytes) {
                                 make_room(
                                     &mut writer,
                                     &mut state,
                                     &mut pending,
                                     &mut outcomes,
-                                    &mut in_flight,
+                                    &mut window,
+                                    source_bytes,
                                 )?;
                             }
                             attempted_files += 1;
                             let slot = next_slot;
                             next_slot =
-                                if next_slot + 1 == window_files { 0 } else { next_slot + 1 };
-                            in_flight += 1;
-                            work_tx
-                                .send(ExtractionTask {
-                                    slot,
-                                    types: index.types(),
-                                    candidate,
-                                    language,
-                                })
-                                .map_err(|_| {
-                                    io::Error::other("structure extraction workers stopped")
-                                })?;
-                            WindowAction::Extracted { slot, language }
+                                if next_slot + 1 == MAX_WINDOW_FILES { 0 } else { next_slot + 1 };
+                            window.files += 1;
+                            window.source_bytes += source_bytes;
+                            queue.push(ExtractionTask {
+                                slot,
+                                source_bytes,
+                                types: index.types(),
+                                candidate,
+                                language,
+                            });
+                            WindowAction::Extracted { slot, language, source_bytes }
                         } else {
                             WindowAction::IoError
                         }
@@ -883,15 +1060,16 @@ fn write_structure_capture(
                         &mut state,
                         &mut pending,
                         &mut outcomes,
-                        &mut in_flight,
+                        &mut window,
+                        0,
                     )?;
                 }
                 Ok(())
             });
 
-            // Close work queue immediately once every file has been dispatched so idle workers
-            // exit cleanly rather than blocking while the final window drains.
-            drop(work_tx);
+            // Close the work queue once every file has been dispatched so idle workers exit
+            // rather than wait while the final window drains.
+            queue.close();
 
             let mut final_status = status;
             if final_status.is_ok() {
@@ -901,7 +1079,7 @@ fn write_structure_capture(
                         &mut state,
                         &mut pending,
                         &mut outcomes,
-                        &mut in_flight,
+                        &mut window,
                     ) {
                         final_status = Err(err);
                         break;
@@ -928,6 +1106,7 @@ fn write_structure_capture(
             if final_status.is_err() {
                 abort.store(true, Ordering::Release);
             }
+            drop(queue_closer);
             // Drop receiver so any worker attempting to send on early error or panic exits
             // immediately and joins cleanly before the scope returns (or re-raises panics).
             drop(result_rx);
@@ -1109,6 +1288,51 @@ mod tests {
         }
     }
 
+    /// Records the thread and size of every extraction, and holds a file that starts with
+    /// `# gate` until no other extraction has started for 50 ms.
+    #[derive(Default)]
+    struct Recording {
+        /// Thread, source bytes, and whether the gate file was still being extracted.
+        calls: Mutex<Vec<(std::thread::ThreadId, usize, bool)>>,
+        gate_done: AtomicBool,
+    }
+
+    struct RecordingExtractor(Arc<Recording>);
+
+    impl StructureExtractor for RecordingExtractor {
+        fn id(&self) -> &'static str {
+            "recording"
+        }
+
+        fn version(&self) -> u16 {
+            1
+        }
+
+        fn languages(&self) -> &'static [StructureLanguage] {
+            &[StructureLanguage::Python]
+        }
+
+        fn extract(
+            &self,
+            language: StructureLanguage,
+            source: &[u8],
+            _limits: &ExtractionLimits,
+        ) -> FileOutcome {
+            let calls = || self.0.calls.lock().unwrap_or_else(PoisonError::into_inner);
+            let gate_open = !self.0.gate_done.load(Ordering::Acquire);
+            calls().push((std::thread::current().id(), source.len(), gate_open));
+            if source.starts_with(b"# gate") {
+                let mut seen = 0;
+                while calls().len() != seen {
+                    seen = calls().len();
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                self.0.gate_done.store(true, Ordering::Release);
+            }
+            FileOutcome::Admitted(FileStructure::new(language, Vec::new(), Vec::new()))
+        }
+    }
+
     /// Uses about 4 MiB of its caller's stack, as an admitted deeply nested source does.
     struct DeepExtractor;
 
@@ -1184,6 +1408,111 @@ mod tests {
             .expect("spawn")
             .join()
             .expect("extraction completes");
+    }
+
+    /// Whichever worker asks takes the oldest task it may: what the workers beyond the one
+    /// that has parsed the most have parsed at their largest stays within the allowance, and
+    /// that one may always take the oldest task, so none is stranded.
+    #[test]
+    fn workers_beyond_the_largest_parse_stay_within_the_allowance() {
+        let mut seed = 0x9e37_79b9_u32;
+        let mut random = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as usize
+        };
+        for workers in [2_usize, 3, 4, 8] {
+            let allowance = parse_allowance(workers);
+            let mut largest_parsed = vec![0_usize; workers];
+            let mut queue = VecDeque::new();
+            for step in 0..4000 {
+                // Mostly small files, one in four up to 1 MiB, as in real trees.
+                let limit = if random() % 4 == 0 { 1 << 20 } else { 64 << 10 };
+                queue.push_back(random() % limit);
+                let most = (0..workers).max_by_key(|&w| largest_parsed[w]).expect("workers");
+                assert!(may_parse(&largest_parsed, allowance, most, queue[0]), "step {step}");
+                let worker = random() % workers;
+                if let Some(index) = queue
+                    .iter()
+                    .position(|&size| may_parse(&largest_parsed, allowance, worker, size))
+                {
+                    let size = queue.remove(index).expect("position is in range");
+                    largest_parsed[worker] = largest_parsed[worker].max(size);
+                }
+                let total: usize = largest_parsed.iter().sum();
+                let largest = largest_parsed.iter().max().copied().unwrap_or(0);
+                assert!(
+                    total - largest <= allowance,
+                    "{workers} workers, step {step}: {largest_parsed:?} exceeds {allowance}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn extraction_window_admits_by_file_count_and_source_bytes() {
+        let mut window = ExtractionWindow::default();
+        assert!(window.admits(2 * MAX_WINDOW_SOURCE_BYTES), "an empty window admits any file");
+        window.files = 1;
+        window.source_bytes = MAX_WINDOW_SOURCE_BYTES - 10;
+        assert!(window.admits(10));
+        assert!(!window.admits(11));
+        window.files = MAX_WINDOW_FILES;
+        window.source_bytes = 0;
+        assert!(!window.admits(0));
+    }
+
+    /// While the first file is extracted, nothing is written, so every file the other workers
+    /// start meanwhile is in the window with it. Both bounds hold on the real pipeline; with
+    /// one CPU, extraction is serial and they hold trivially.
+    #[test]
+    fn parallel_export_bounds_window_bytes_and_parse_sizes_across_workers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("a_gate.py"), "# gate\n").expect("write gate");
+        for i in 0..16 {
+            let lines = if i % 2 == 0 { 100_000 } else { 16_000 };
+            fs::write(dir.path().join(format!("f_{i:02}.py")), "x = 1\n".repeat(lines))
+                .expect("write py");
+        }
+        let spec = crate::query::RequestSpec::new(dir.path());
+        let request =
+            crate::query::Request::build(&spec, SystemTime::now(), &crate::query::AxisNames::FLAGS)
+                .expect("build request");
+        let delivery = crate::query::Delivery::new(CachePolicy::Off, None);
+        let roots =
+            crate::query::RootsRequest::resolve(&[PathBuf::from(dir.path())], request, &delivery)
+                .expect("resolve roots");
+        let capture = prepare_capture(&roots, &delivery).expect("capture");
+        let recording = Arc::new(Recording::default());
+        let mut registry = StructureRegistry::new();
+        registry.register(Box::new(RecordingExtractor(Arc::clone(&recording))));
+        let report = capture
+            .write_graph_with_registry(
+                &GraphExportOptions::structure(),
+                &registry,
+                GraphEncoding::Document,
+                &mut Vec::new(),
+            )
+            .expect("write graph");
+        assert_eq!(report.coverage.admitted_files, 17);
+
+        let calls = recording.calls.lock().expect("calls");
+        let with_gate: usize = calls.iter().filter(|call| call.2).map(|call| call.1).sum();
+        assert!(
+            with_gate <= MAX_WINDOW_SOURCE_BYTES,
+            "{with_gate} source bytes were in the window with the first file"
+        );
+        let mut largest = std::collections::HashMap::new();
+        for &(thread, bytes, _) in calls.iter() {
+            let parsed = largest.entry(thread).or_insert(0_usize);
+            *parsed = (*parsed).max(bytes);
+        }
+        let workers = std::thread::available_parallelism().map_or(1, NonZeroUsize::get).min(8);
+        let total: usize = largest.values().sum();
+        let most = largest.values().max().copied().unwrap_or(0);
+        assert!(
+            total - most <= parse_allowance(workers),
+            "largest parse per worker {largest:?} exceeds the allowance for {workers} workers"
+        );
     }
 
     #[test]
