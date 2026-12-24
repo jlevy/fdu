@@ -5,7 +5,7 @@ title: "Tier 2 Linux Cloud Execution: validate v0.8.0 -> post-Tier-1, refresh in
 kind: epic
 status: in_progress
 priority: 1
-version: 24
+version: 27
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
 delegate: claude-code@vm
 labels:
@@ -23,7 +23,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-23T19:01:53.079Z
-updated_at: 2026-12-24T04:39:31.671Z
+updated_at: 2026-12-24T08:52:15.850Z
 started_at: 2026-12-23T19:28:12.970Z
 ---
 Execute Performance Campaign 3 Tier 2 on a dedicated quiet Linux cloud instance (x86_64 or arm64, local ext4/xfs NVMe) following docs/project/guides/performance-tier-2-linux-handoff.md: Phase A paired validation (exp-249..exp-253), Phase B floor scoreboard (fdu-z2h6) + peer comparisons + Linux performance index (fdu-iwmq), Phase C Linux-only 1-hour blocks (H197/fdu-tzv3, H177, H170/fdu-lz25, conditional fdu-78q6, fdu-dmcv, fdu-pdne PGO), and Phase D public docs refresh (README.md#speed and docs/performance-measurements.md).
@@ -71,3 +71,6 @@ STATE 2026-12-24 00:1x UTC: graph memory work (fdu-2v1u) merged and pushed at 24
 STATE 00:4x UTC: wip/linux-screen (4 commits) merged locally into the session branch, not pushed; push together with wip/roots-promote. No more new optimizations after these: stabilize, review, gate, quiet runs, then the macOS handoff. Screening binaries and harness in /var/tmp/screen (delete after the quiet run).
 STATE 03:5x UTC: roots redesign, graph memory and linux screen all merged and PUSHED at ad979161. All Rust tests pass as user fdu there (1,644). #506 is in formal stack 505. Dispositions for review A posted. Next: review round 2 (letters B and C, worktree /var/tmp/wt-review), fix, then full gate + PI + semver + automount VM + shape sweep at the final code head, then quiet Phase A alone.
 STATE 04:39 UTC: review C done (C1 deadlock, C2 fixed; pushed a93345cc; dispositions posted). Review B: B1 (1.4-1.7x wall when a large root's first directories are each large) and B2 (small memory) being fixed by the pool agent in /var/tmp/wt-promote; fallback is to drop the pool. After it: integrate, short follow-up review D of the fixes, then gate etc.
+Mac handoff draft: /tmp/claude-0/s/837534218412/scratchpad/macos-review.md (fill @HEAD@, post on #506 once Linux results are in)
+DECISION 2026-12-24: in-place promotion (merged at ad979161; round 2 on local branch wip/roots-promote at 4be7c359) still leaves 1.03-1.09x wall and up to 1.65x summary RSS on large listings, and is ~700 lines of concurrency. Replacing it with a simple bounded design on wip/roots-simple (from 820f5fb3): pool only when there are many roots; a pooled attempt that passes a small cap, checked inside a listing, stops and that root takes the v0.8.0 sequential route; stop pooling when attempts mostly fail; cap analysis by bytes. Last resort: no pool at all.
+STATE 2026-12-24 09:0x UTC: simple bounded pool PUSHED at 62531fb4 (pool only >=8 roots per worker, 256 entries, 1 MiB analysis). Dispositions for B posted. RUNNING: full gate at 62531fb4 (scratchpad gate-new.sh, status in /var/tmp/fdu-gate/<sha>/extra/status) and review D (agent, /var/tmp/wt-review). NEXT: automount VM with the test binary from the gate target; fix review D findings; if code changes, rerun affected gate steps at the final head; then move /var/tmp/fdu-tier2/wt-tier2 to the final head, nominate uneven-roots, quiet Phase A alone (add 4x50k summary RSS and 40x1100/mail summary rechecks); then ledger, PR body, Mac handoff (macos-review.md: its "What changed" list still says large roots carry on in place; update).
