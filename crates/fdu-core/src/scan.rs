@@ -6951,6 +6951,12 @@ fn reconcile_target_inner(
             }
         }
 
+        // A listing stopped by the thread's entry cap did not observe the remaining
+        // children, so never turn unvisited baseline entries or controls into removals.
+        if entry_cap_passed() {
+            break;
+        }
+
         for (name, baseline) in known {
             let restatement = listed_control.restatement_after_removing(&name);
             batch.push(ObservationOp::if_state(Op::Remove { path: rel_dir.join(name) }, baseline));
@@ -12647,6 +12653,40 @@ mod tests {
         assert_eq!(candidate_report.scan.entries, oracle_report.scan.entries);
         assert_eq!(candidate_report.scan.dirs_read, oracle_report.scan.dirs_read);
         assert_eq!(index_fingerprint(&candidate), index_fingerprint(&serial_oracle));
+    }
+
+    /// Stopping a directory listing mid-way under an entry cap must not turn the
+    /// unvisited baseline children (or a `.gitignore` control) into removals flushed into
+    /// the target index before [`within_entry_cap`] fails the pass.
+    #[test]
+    fn capped_reconcile_never_removes_unvisited_known_children() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_file(&dir.path().join(".gitignore"), b"*.log\n");
+        for i in 0..20 {
+            write_file(&dir.path().join(format!("f{i:02}.txt")), b"kept");
+        }
+        let config = ScanConfig { threads: Some(1), batch_size: 1, ..ScanConfig::default() };
+        let (baseline, _) = scan_into_index(dir.path(), &config).expect("baseline");
+        let mut candidate = baseline.clone();
+
+        let cap = EntryCap::enter(5);
+        let result = reconcile_target_inner(
+            &mut ReconcileTarget::Direct(&mut candidate),
+            Path::new(""),
+            0,
+            &config,
+            0,
+            &mut |_| {},
+        );
+        let passed = cap.finish();
+
+        assert!(result.is_err(), "reconcile under a 5-entry cap must fail");
+        assert!(passed, "entry cap must record that the listing stopped short");
+        assert_eq!(
+            index_fingerprint(&candidate),
+            index_fingerprint(&baseline),
+            "unvisited baseline children and controls must remain intact"
+        );
     }
 
     /// The four counts a walk reports, in the order [`crate::ProgressSnapshot`] shows them.

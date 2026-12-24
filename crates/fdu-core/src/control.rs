@@ -490,7 +490,7 @@ impl ControlTable {
 
     /// The charge that dropping `directory`'s current source would release.
     fn release_charge(&self, directory: &Path) -> usize {
-        let Some(content) = self.by_directory.get(directory) else {
+        let Some((stored, content)) = self.by_directory.get_key_value(directory) else {
             return 0;
         };
         let last_holder = self.shared.get(&content.identity).is_some_and(|holdings| {
@@ -498,15 +498,15 @@ impl ControlTable {
                 .iter()
                 .any(|holding| Arc::ptr_eq(&holding.content, content) && holding.holders == 1)
         });
-        directory_cost(directory).saturating_add(if last_holder { content.content_cost } else { 0 })
+        directory_cost(stored).saturating_add(if last_holder { content.content_cost } else { 0 })
     }
 
     /// Drop `directory`'s source, releasing its content when this was the last holder.
     fn detach(&mut self, directory: &Path) -> bool {
-        let Some(content) = self.by_directory.remove(directory) else {
+        let Some((stored, content)) = self.by_directory.remove_entry(directory) else {
             return false;
         };
-        self.by_directory_bytes.remove(canonical_spelling(directory).as_os_str());
+        self.by_directory_bytes.remove(stored.as_os_str());
         let holdings = self.shared.get_mut(&content.identity).expect("a retained content is held");
         let position = holdings
             .iter()
@@ -520,7 +520,7 @@ impl ControlTable {
                 self.shared.remove(&content.identity);
             }
         }
-        self.retained_cost -= directory_cost(directory);
+        self.retained_cost -= directory_cost(&stored);
         self.source_bytes -= content.bytes.len();
         true
     }
@@ -1530,6 +1530,48 @@ mod tests {
         assert!(table.remove(doubled).expect("control path"));
         table.assert_consistent();
         assert_eq!((table.retained_cost(), table.by_directory_bytes.len()), (0, 0));
+    }
+
+    /// Mixing equivalent path spellings (e.g. `a/b`, `a//b`, and on Windows `a\b`) when
+    /// replacing or removing a control source must detach the stored key and release its
+    /// exact charge without leaking into `by_directory_bytes` or underflowing `retained_cost`.
+    #[test]
+    fn mixed_directory_spellings_detach_stored_key_and_charge_on_every_platform() {
+        let mut table = ControlTable::default();
+        let (plain, doubled) = (Path::new("a/b/.gitignore"), Path::new("a//b/.gitignore"));
+
+        // Replace shorter spelling with longer spelling, then remove via shorter spelling.
+        table.upsert(plain, b"*.log\n".to_vec()).expect("plain upsert");
+        table.assert_consistent();
+        table.upsert(doubled, b"*.tmp\n".to_vec()).expect("doubled replacement");
+        table.assert_consistent();
+        assert!(!table.is_ignored(Path::new("a/b/x.log"), false));
+        assert!(table.is_ignored(Path::new("a/b/x.tmp"), false));
+        assert!(table.remove(plain).expect("plain remove"));
+        table.assert_consistent();
+        assert_eq!((table.retained_cost(), table.by_directory_bytes.len()), (0, 0));
+
+        // Insert shorter spelling and remove via longer spelling (would underflow if
+        // `detach` subtracted `directory_cost(directory)` instead of `directory_cost(&stored)`).
+        table.upsert(plain, b"*.log\n".to_vec()).expect("plain re-upsert");
+        table.assert_consistent();
+        assert!(table.remove(doubled).expect("doubled remove"));
+        table.assert_consistent();
+        assert_eq!((table.retained_cost(), table.by_directory_bytes.len()), (0, 0));
+
+        #[cfg(windows)]
+        {
+            let backslash = Path::new(r"a\b\.gitignore");
+            table.upsert(plain, b"*.log\n".to_vec()).expect("forward-slash upsert");
+            table.assert_consistent();
+            table.upsert(backslash, b"*.tmp\n".to_vec()).expect("backslash replacement");
+            table.assert_consistent();
+            assert!(!table.is_ignored(Path::new(r"a\b\x.log"), false));
+            assert!(table.is_ignored(Path::new(r"a\b\x.tmp"), false));
+            assert!(table.remove(plain).expect("forward-slash remove"));
+            table.assert_consistent();
+            assert_eq!((table.retained_cost(), table.by_directory_bytes.len()), (0, 0));
+        }
     }
 
     #[test]
