@@ -959,11 +959,12 @@ pub struct RootsPrepared {
 /// folded tier; every root's full index otherwise.
 ///
 /// Each root has its own walk, and the roots are assembled in their order. With at least
-/// four roots for each worker the delivery has, the walks share those workers, one each, so
+/// eight roots for each worker the delivery has, the walks share those workers, one each, so
 /// that many small roots do not each start workers of their own; a root too large for one
 /// worker, to walk or to analyze, is set aside once a bounded part of it has been read, and
-/// run afterwards with all of them, in its place in the order. Otherwise, and for a
-/// narrowed population without analysis, the roots run one after another with all of them.
+/// run afterwards with all of them, in its place in the order, as are the roots after a run
+/// of such roots. Otherwise, and for a narrowed population without analysis, the roots run
+/// one after another with all of them.
 /// Either way the report, its performance summaries, the snapshots written, and the error
 /// returned are those of running the roots one after another.
 ///
@@ -1257,16 +1258,21 @@ pub fn prepare_capture(request: &RootsRequest, delivery: &Delivery) -> Result<Pr
 /// pool each (`H222`), and it is a loss for a large root, which v0.8.0 walked with the
 /// caller's adaptive pool. A root given back has cost what its attempt listed, at most
 /// this many entries however large its directories ([`crate::scan::EntryCap`]), so the cap
-/// is as low as keeps small roots pooled.
-const POOLED_ROOT_ENTRIES: u64 = 1024;
+/// is as low as keeps small roots pooled: 570 of 586 crates hold no more. An attempt that
+/// lists this many costs less than a small root saves by being pooled, which is what lets
+/// the pool weigh attempts given back against those kept. With 4 tiny roots and then 28
+/// just past the cap on a 4-CPU Linux host, a cap of 1,024 took 1.22 of v0.8.0's CPU time
+/// and this one 1.04 (`H222`).
+const POOLED_ROOT_ENTRIES: u64 = 256;
 
 /// Roots per worker below which a report runs its roots in turn, as v0.8.0 did.
 ///
 /// The pool pays off only where many small roots would each start a walk of their own,
-/// and an attempt given back costs about one root's walk on one worker, a smaller part of
-/// the run the more roots it has. At 4 per worker on a 4-CPU Linux host, 16 crates as roots
-/// took 0.40 of v0.8.0's time, and 16 roots just past the entry cap 1.09 (`H222`).
-const POOLED_ROOTS_PER_WORKER: usize = 4;
+/// and the attempts it gives back are a smaller part of the run the more roots it has. On
+/// a 4-CPU Linux host, 32 crates as roots took 0.33 of v0.8.0's time, and 32 roots just
+/// past the entry cap 0.98; at 4 per worker and a cap of 1,024 entries, 16 roots just past
+/// it took 1.10 (`H222`).
+const POOLED_ROOTS_PER_WORKER: usize = 8;
 
 /// Apparent bytes a pooled attempt may analyze on its one worker before it gives its root
 /// back to be analyzed with the caller's own workers ([`crate::within_analysis_cap`]).
@@ -1274,9 +1280,7 @@ const POOLED_ROOTS_PER_WORKER: usize = 4;
 /// A root of few entries can hold more content than one worker should read while the
 /// others wait: claimed last beside 15 tiny roots, a root of 3.8 MB took 1.33 of v0.8.0's
 /// time under a cap of 4 MiB, and one of 1 MB 1.04 under this one. The file count needs no
-/// cap of its own, as a kept root has at most [`POOLED_ROOT_ENTRIES`] entries: 16 roots of
-/// 300 small sources each took 0.36 of v0.8.0's time, and a cap of 256 files gave them
-/// back for 0.97.
+/// cap of its own, as a kept root has at most [`POOLED_ROOT_ENTRIES`] entries.
 pub(crate) const POOLED_ROOT_BYTES: u64 = 1 << 20;
 
 struct RootsRun {
@@ -1421,9 +1425,9 @@ fn run_root_of_several(
 /// position names a root being attempted, and once that one ends, the latest still being
 /// attempted. No root after one whose kept attempt failed or found another root is claimed,
 /// as the sequential route would not reach it, and none once more attempts have been given
-/// back than kept. The attempts run one at a time until one is kept, and only then on every
-/// worker, so roots that are mostly large cost one attempt, and many small ones lose a root's
-/// time at most.
+/// back than kept, or `pool_workers` in a row. The attempts run one at a time until one is
+/// kept, and only then on every worker, so roots that are mostly large cost one attempt, and
+/// small roots followed by large ones at most two for each worker, however many were kept.
 ///
 /// The calling thread is one of the `pool_workers`: a root it claims is run where the
 /// sequential route would run it, with the caller's own allocator, and the pool adds one
@@ -1447,6 +1451,8 @@ fn attempt_roots(
         first_failure: usize,
         kept: usize,
         given_back: usize,
+        /// Attempts given back since the last one kept.
+        streak: usize,
         /// The positions claimed and not yet finished, one of which the progress names.
         running: std::collections::BTreeSet<usize>,
         attempts: Vec<Option<Result<RootRun>>>,
@@ -1462,6 +1468,7 @@ fn attempt_roots(
         first_failure: usize::MAX,
         kept: 0,
         given_back: 0,
+        streak: 0,
         running: std::collections::BTreeSet::new(),
         attempts: (0..count).map(|_| None).collect(),
     });
@@ -1470,11 +1477,14 @@ fn attempt_roots(
     // Claim the next root and attempt it, returning whether the attempt was kept, or
     // `None` once no root is left to claim.
     let attempt_next = move || {
-        let _counter_guard = crate::counters::thread_flush_guard();
         let position = {
             let mut pool = pool_ref.lock().unwrap_or_else(PoisonError::into_inner);
             let position = pool.next;
-            if position >= count || position > pool.first_failure || pool.given_back > pool.kept {
+            if position >= count
+                || position > pool.first_failure
+                || pool.given_back > pool.kept
+                || pool.streak >= pool_workers
+            {
                 return None;
             }
             pool.next += 1;
@@ -1512,9 +1522,11 @@ fn attempt_roots(
         }
         if given_back {
             pool.given_back += 1;
+            pool.streak += 1;
             return Some(false);
         }
         pool.kept += 1;
+        pool.streak = 0;
         if !matches!(&ran, Ok(run) if run.reached.is_none()) {
             pool.first_failure = pool.first_failure.min(position);
         }
@@ -1524,7 +1536,10 @@ fn attempt_roots(
         pool.attempts[position] = Some(ran);
         Some(true)
     };
-    let work = move || while attempt_next().is_some() {};
+    let work = move || {
+        let _counter_guard = crate::counters::thread_flush_guard();
+        while attempt_next().is_some() {}
+    };
     // A panic on the calling thread still waits for the others before it unwinds: the
     // scope joins every thread it spawned first.
     std::thread::scope(|scope| {
@@ -6723,22 +6738,28 @@ mod tests {
     }
 
     /// The pool attempts one root at a time until an attempt is kept, and claims no more
-    /// roots once more attempts have been given back than kept, so roots that are mostly
-    /// large cost one attempt, or a few once the pool has begun, and the rest run in turn
-    /// as they would without the pool. Answers are unchanged, and roots that are mostly
-    /// small are all attempted.
+    /// roots once more attempts have been given back than kept, or one for each worker in
+    /// a row, so roots that are mostly large cost one attempt, or a few once the pool has
+    /// begun however many it kept, and the rest run in turn as they would without the
+    /// pool. Answers are unchanged, and roots that are mostly small are all attempted.
     #[test]
-    fn the_pool_claims_no_more_once_more_attempts_are_given_back_than_kept() {
+    fn the_pool_claims_no_more_once_more_attempts_are_given_back_than_kept_or_many_in_a_row() {
         let past = POOLED_ROOT_ENTRIES + 1;
         let many = 2 * POOL_ROOTS;
         let mut small_first = vec![past; many];
         small_first[0] = 12;
+        let kept = 3 * POOL_WORKERS;
+        let mut several_small_first = vec![past; many];
+        several_small_first[..kept].fill(12);
         let tree = Query { views: vec![ViewSpec::Tree], ..Query::default() };
         for (label, entries, most) in [
             ("all large", vec![past; many], 1),
             ("large first", layout(&[(0, past)]), 1),
             // One kept, then two given back, and any begun meanwhile.
             ("small first", small_first, 3 + POOL_WORKERS - 1),
+            // However many were kept, no more than `POOL_WORKERS` given back in a row, and
+            // any begun meanwhile.
+            ("several small first", several_small_first, kept + 2 * POOL_WORKERS - 1),
             ("large last", layout(&[(POOL_ROOTS - 1, past)]), POOL_ROOTS),
         ] {
             let (base, roots) = sized_roots(&entries);
