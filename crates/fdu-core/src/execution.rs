@@ -1381,6 +1381,11 @@ fn run_root_of_several(
 /// is run once, and `run_roots` assembles the runs in the roots' order exactly as the
 /// sequential route assembles its own. No root after one whose run failed or found another
 /// root is claimed, as the sequential route would not reach it.
+///
+/// The calling thread is one of the `pool_workers`: a root it claims is run where the
+/// sequential route would run it, with the caller's own allocator, and the pool adds one
+/// thread fewer. Each thread's allocator keeps memory of its own, so a thread spawned only
+/// to wait would cost peak memory over one large root and a few small ones.
 fn run_roots_pooled(
     request: &RootsRequest,
     delivery: &Delivery,
@@ -1403,35 +1408,36 @@ fn run_roots_pooled(
     let pool = crate::roots_pool::Pool::new(count, caller, progress);
     let runs: Mutex<Vec<Option<Result<RootRun>>>> = Mutex::new((0..count).map(|_| None).collect());
 
-    std::thread::scope(|scope| {
-        for _ in 0..pool_workers {
-            let (items, worker_delivery, pool, runs) = (&items, &worker_delivery, &pool, &runs);
-            scope.spawn(move || {
-                let _counter_guard = crate::counters::thread_flush_guard();
-                while let Some(claimed) = pool.claim() {
-                    let position = claimed.position();
-                    let (root, root_request) = &items[position];
-                    if let Some(progress) = progress {
-                        progress.enter_root(position, count);
-                    }
-                    let ran = run_root_of_several(
-                        root,
-                        root_request,
-                        worker_delivery,
-                        inventory,
-                        false,
-                        progress,
-                        aliases.map(|aliases| (aliases, position)),
-                    );
-                    if !matches!(&ran, Ok(run) if run.reached.is_none()) {
-                        pool.fail_at(position);
-                    }
-                    drop(claimed);
-                    runs.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[position] =
-                        Some(ran);
-                }
-            });
+    let (items, worker_delivery, pool, slots) = (&items, &worker_delivery, &pool, &runs);
+    let work = move || {
+        let _counter_guard = crate::counters::thread_flush_guard();
+        // A claim names its root in the progress, and its end names another.
+        while let Some(claimed) = pool.claim() {
+            let position = claimed.position();
+            let (root, root_request) = &items[position];
+            let ran = run_root_of_several(
+                root,
+                root_request,
+                worker_delivery,
+                inventory,
+                false,
+                progress,
+                aliases.map(|aliases| (aliases, position)),
+            );
+            if !matches!(&ran, Ok(run) if run.reached.is_none()) {
+                pool.fail_at(position);
+            }
+            drop(claimed);
+            slots.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[position] = Some(ran);
         }
+    };
+    // A panic on the calling thread still waits for the others before it unwinds: the
+    // scope joins every thread it spawned first.
+    std::thread::scope(|scope| {
+        for _ in 1..pool_workers {
+            scope.spawn(work);
+        }
+        work();
     });
     runs.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)
 }

@@ -9,7 +9,9 @@
 //! that finishes has nothing to do, and a large root still running is **promoted**: its
 //! walk, reconciliation, or analysis continues where it is, from the state it has, with
 //! the caller's own worker policy, the one it would have had walked alone. Nothing a
-//! pooled root has read is discarded or read again.
+//! pooled root has read is discarded or read again. A narrowed population without
+//! analysis is not pooled: its walk has one worker on either route, and each pool thread's
+//! allocator would only hold memory of its own beside the indexes it built.
 //!
 //! The pool never runs more workers than the caller's budget. Every pooled root holds a
 //! share of one [`Gate`] while it runs, and a promoted root gives its share up and takes
@@ -154,6 +156,9 @@ pub(crate) struct Pool {
     first_failure: AtomicUsize,
     caller: CallerWorkers,
     progress: Option<crate::Progress>,
+    /// The positions of the roots claimed and not yet finished, so that the progress
+    /// names one of them rather than one that has finished.
+    running: Mutex<std::collections::BTreeSet<usize>>,
 }
 
 impl Pool {
@@ -171,6 +176,7 @@ impl Pool {
             first_failure: AtomicUsize::new(usize::MAX),
             caller,
             progress: progress.cloned(),
+            running: Mutex::default(),
         })
     }
 
@@ -178,13 +184,21 @@ impl Pool {
     /// worker, or `None` once no root is left that the sequential route would reach.
     ///
     /// The claim installs this thread's context for the root's run and holds a share of
-    /// the gate until it drops.
+    /// the gate until it drops. The progress, if any, names the root once it has begun,
+    /// unless a later one has.
     pub(crate) fn claim(self: &Arc<Self>) -> Option<Claimed> {
         let position = self.next.fetch_add(1, Ordering::SeqCst);
         if position >= self.count || position > self.first_failure.load(Ordering::SeqCst) {
             return None;
         }
         self.gate.share();
+        {
+            let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+            running.insert(position);
+            if let Some(progress) = &self.progress {
+                progress.enter_root(position, self.count);
+            }
+        }
         CURRENT.with(|current| {
             let previous = current.borrow_mut().replace(Current {
                 pool: Arc::clone(self),
@@ -194,6 +208,20 @@ impl Pool {
             debug_assert!(previous.is_none(), "one root at a time on a pool thread");
         });
         Some(Claimed { position, _thread: std::marker::PhantomData })
+    }
+
+    /// The root at `position` has finished: if the progress names it, name the latest
+    /// root still running instead, which may be an earlier one, so that a poller is never
+    /// shown a root nothing is working on while another runs.
+    fn finish(&self, position: usize) {
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        running.remove(&position);
+        if let Some(progress) = &self.progress
+            && progress.names_root(position, self.count)
+            && let Some(&latest) = running.last()
+        {
+            progress.work_on_root(latest, self.count);
+        }
     }
 
     /// Claim no root after `position`: its run failed, or found another root.
@@ -256,6 +284,7 @@ impl Drop for Claimed {
         let Some(current) = CURRENT.with(|current| current.borrow_mut().take()) else {
             return;
         };
+        current.pool.finish(current.position);
         match current.hold {
             Hold::Share => current.pool.gate.unshare(),
             Hold::Whole => current.pool.gate.release_whole(),
@@ -385,6 +414,47 @@ mod tests {
     use std::time::Duration;
 
     const CALLER: CallerWorkers = CallerWorkers { scan: Some(3), analysis: 5 };
+
+    /// The progress names the furthest root begun, and when the root it names finishes, the
+    /// furthest still running: never one that has finished while another runs.
+    #[test]
+    fn the_progress_names_a_root_still_running() {
+        let progress = crate::Progress::new();
+        let pool = Pool::new(3, CALLER, Some(&progress));
+        let named = || progress.snapshot().root;
+        let (finish, finished): (Vec<_>, Vec<_>) =
+            (0..3).map(|_| std::sync::mpsc::channel::<()>()).unzip();
+        let (began_tx, began_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let finish = finish;
+            let mut roots = Vec::new();
+            for finished in finished {
+                let (pool, began) = (&pool, began_tx.clone());
+                roots.push(scope.spawn(move || {
+                    let claimed = pool.claim().expect("a root");
+                    began.send(()).expect("began");
+                    finished.recv().ok();
+                    drop(claimed);
+                    began.send(()).expect("finished");
+                }));
+                began_rx.recv().expect("the root began");
+            }
+            assert_eq!(named(), Some((2, 3)), "the furthest begun");
+            let end = |position: usize| {
+                finish[position].send(()).expect("finish");
+                began_rx.recv().expect("the root finished");
+            };
+            end(2);
+            assert_eq!(named(), Some((1, 3)), "the furthest still running");
+            end(0);
+            assert_eq!(named(), Some((1, 3)), "a root before it finished");
+            end(1);
+            assert_eq!(named(), Some((1, 3)), "the last root to finish, with none running");
+            for root in roots {
+                root.join().expect("root");
+            }
+        });
+    }
 
     /// The context exists only while a claim lives, on its own thread, and a promotion
     /// changes the workers only there.

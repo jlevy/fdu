@@ -153,9 +153,10 @@ pub struct ProgressSnapshot {
     ///
     /// A report over several roots counts them all on one handle, so the counters above
     /// are cumulative across roots and this is what says how far through them the run
-    /// is. While several roots share the workers, one each, it is the furthest begun; while
-    /// one root has every worker, and no other runs, it is that root, which can be an
-    /// earlier one. The counters never move back.
+    /// is. While several roots share the workers, one each, it is the furthest begun of
+    /// those still running; while one root has every worker, and no other runs, it is that
+    /// root. Either can be an earlier one than it named before. The counters never move
+    /// back.
     pub root: Option<(u64, u64)>,
 }
 
@@ -290,11 +291,17 @@ impl Progress {
     /// the run has got to.
     ///
     /// For a root of several that has every worker while no other root runs
-    /// (`roots_pool::promote`): it may be earlier than the furthest begun, and a poller
+    /// (`roots_pool::promote`), or that is still running when the root named has finished
+    /// (`roots_pool::Pool::finish`): it may be earlier than the furthest begun, and a poller
     /// should be told which root the counters are moving for. Only the position moves; no
     /// counter does.
     pub(crate) fn work_on_root(&self, position: usize, count: usize) {
         self.cells.root.0.store(Self::packed_root(position, count), Ordering::Relaxed);
+    }
+
+    /// Whether the root cell names the root at zero-based `position` of `count`.
+    pub(crate) fn names_root(&self, position: usize, count: usize) -> bool {
+        self.cells.root.0.load(Ordering::Relaxed) == Self::packed_root(position, count)
     }
 
     /// A count or position as the root cell's half holds it.
