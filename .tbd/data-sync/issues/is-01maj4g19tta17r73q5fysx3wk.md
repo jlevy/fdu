@@ -5,7 +5,7 @@ title: "Tier 2 Linux Cloud Execution: validate v0.8.0 -> post-Tier-1, refresh in
 kind: epic
 status: in_progress
 priority: 1
-version: 22
+version: 23
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
 delegate: claude-code@vm
 labels:
@@ -23,7 +23,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-23T19:01:53.079Z
-updated_at: 2026-12-24T00:32:12.345Z
+updated_at: 2026-12-24T03:42:49.522Z
 started_at: 2026-12-23T19:28:12.970Z
 ---
 Execute Performance Campaign 3 Tier 2 on a dedicated quiet Linux cloud instance (x86_64 or arm64, local ext4/xfs NVMe) following docs/project/guides/performance-tier-2-linux-handoff.md: Phase A paired validation (exp-249..exp-253), Phase B floor scoreboard (fdu-z2h6) + peer comparisons + Linux performance index (fdu-iwmq), Phase C Linux-only 1-hour blocks (H197/fdu-tzv3, H177, H170/fdu-lz25, conditional fdu-78q6, fdu-dmcv, fdu-pdne PGO), and Phase D public docs refresh (README.md#speed and docs/performance-measurements.md).
@@ -69,3 +69,4 @@ GRAPH MEMORY: graph-extract peak RSS rose with the parallel extractor (#499): fd
 Linux quick readings (indicative, eabdadd9 vs v0.8.0): graph -65%/-63% wall; default tree kernel -5.7%; JSON kernel -13.4%; ages -2.5% wall, -24.5% RSS; --analyze code crates -16.9%.
 STATE 2026-12-24 00:1x UTC: graph memory work (fdu-2v1u) merged and pushed at 2411f0afb, not yet independently reviewed. fdu-source peak 113.5 to 87.8 MiB (v0.8.0 44.0), crates 361-483 to 358-360 (v0.8.0 334), faster than before, CPU level. The remainder is inherent to parsing in parallel: DECISION FOR THE MAINTAINER (asked): accept it for about 2x to 3x speed, or lower the allowance (128K: 71 MiB, about 25% slower), or one worker (v0.8.0 memory and speed). Linux screening prototype 42ecaf0c on wip/linux-screen: control classification by byte-keyed ancestors, -56% to -66% instructions on warm load, revalidate, --ignored exclude. /var/tmp/graphmem can be deleted after review.
 STATE 00:4x UTC: wip/linux-screen (4 commits) merged locally into the session branch, not pushed; push together with wip/roots-promote. No more new optimizations after these: stabilize, review, gate, quiet runs, then the macOS handoff. Screening binaries and harness in /var/tmp/screen (delete after the quiet run).
+STATE 03:5x UTC: roots redesign, graph memory and linux screen all merged and PUSHED at ad979161. All Rust tests pass as user fdu there (1,644). #506 is in formal stack 505. Dispositions for review A posted. Next: review round 2 (letters B and C, worktree /var/tmp/wt-review), fix, then full gate + PI + semver + automount VM + shape sweep at the final code head, then quiet Phase A alone.
