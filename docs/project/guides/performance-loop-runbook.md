@@ -46,19 +46,24 @@ Work in focused 1-hour blocks, one hypothesis or tightly scoped composite per bl
 | --- | --- | --- |
 | Block 0 | `fdu-p7tw` | Loop harness fixes, CI-gated `performance-progress.md`, doc de-bloat, `0.8.0` probe modes, `v0.8.0` M1 baselines (`exp-237`, `exp-238`). |
 | Block 1 | `fdu-xgyv` | **Done (`exp-239`, `H203`–`H205`, `114ce88f7`):** Zero-alloc flat/JSON/YAML rendering (`render-paths` −94.1% component / −23.3% wall; `render-long` −92.8% / −28.5%; `render-yaml` −28.2% component; `render-json` −21.1% / −5.7% wall), direct `TreeFold` file folding, snapshot `BufReader`/CRC-32C inversion & Unix `read_os_string` (`warm-snapshot-load` −13.7% sys CPU). |
-| Block 2 | `fdu-61hd` | **Done (`exp-240`, `H206`–`H208`, `669402b3a`):** Worker-local 80 KiB scratch (−91.7% to −95.2% allocated bytes), binary/invalid-UTF-8 early exit (unit-tested), SWAR `BasicAccumulator` & `CodeMachine` across 3 distinct cold-content workloads (`document_request`: −10.2%/−7.7% wall, −46.6%/−46.8% user CPU; `code-sloc`: −8.8% wall, −21.4% user CPU; `basic_request` replicates: −40.2%/−40.1% user CPU, wall −0.7%/−6.8%). |
+| Block 2 | `fdu-61hd` | **Done (`exp-240`, `H206`–`H208`, `669402b3a`):** Worker-local 80 KiB scratch (−91.7% to −95.2% allocated bytes), binary/invalid-UTF-8 early exit (unit-tested), SWAR `BasicAccumulator` & `CodeMachine` across 3 distinct cold-content workloads (`document_request`: −10.2%/−7.7% wall, −46.5%/−46.8% user CPU; `code-sloc`: −8.8% wall, −21.4% user CPU; `basic_request` replicates: −40.2%/−40.1% user CPU, wall −0.7%/−6.8%). |
 | Block 3 | `fdu-6dhc` | **Done (`exp-241` / `exp-242`, `H209`–`H211`, `dd7b440ba`):** Continuous bounded sliding-window parallel graph extraction (≤8 workers), 2 MiB recycled 8 MiB Rust parser threads, resettable `oxc` allocators, SWAR `LineIndex`/Lean comments, and direct `read_verified_source_into` (`fdu-v0.8.0-source` wall −76.6%, `861.2 → 201.9 ms`, 4.27×; `cargo-registry-src-frozen` 16,724 files wall −73.1%, `32.3 s → 8.9 s`, 3.61×, total CPU flat `+1.03%`, minor faults −39.3%, peak RSS bounded at `508.7 MiB`). |
 | Block 4 | `fdu-rv4w` | **Done (`exp-243` / `exp-244`, `H212`–`H215`, `1e7fe56d4`):** Runtime-dispatched HW CRC-32C (`aarch64` `crc` / `x86_64` `sse4.2`, `fdu-6kyn`) + `reserve_entries`, zero-alloc `FileTypeId(Cow<'static, str>)`, byte-keyed `PathSlotMap` + fast Unix path validation + concurrent multi-unit sidecar saves, and single-`Vec` bulk `ContentIndex` + O(D) `FastMetricTally` rollups (`cargo-registry-src-frozen` `all-units-cache-hit` wall −9.21% / component −11.60% / RSS −6.03%; `content-alternating-units` wall −11.97% / component −14.02% / RSS −6.23%; single-unit hits wall −7.70% to −8.60%; `rustup-toolchains` `warm-snapshot-load` component −5.42% / RSS −3.83%, `cold-snapshot-save` component −11.79%). |
 | Block 5 | `fdu-pekz` | **Done (`exp-245` / `exp-246`, `H216`–`H219`, `a2e154b00`):** Arena fitting (`fdu-5d6e`) + 96-byte arena `Slot` (`fdu-xp09`), lazy `InternedPartitionRollUp.unignored` (`160 → 96 B`) + zero-alloc direct file/dir roll-ups, sorted contiguous `ExtTallyMap` + compact `Sorted` bottom-up snapshot loader + stack-buffered `ext_bucket_with`, and Q13 retirement of write-only `recent_files` / `exact_name_by_directory` (`rustup-toolchains` `warm-snapshot-load` component −69.3% / wall −18.7% / peak RSS −48.3% `29.7 → 15.4 MiB`, `warm-revalidate` wall −10.0% / RSS −35.8%, `opened-discovery` RSS −22.9% `104.5 → 80.4 MiB`, `cold-scan-index` RSS −19.8% / −23.3%; `cargo-registry-src-frozen` `all-units-cache-hit` wall −7.2% / RSS −13.6%, `warm-snapshot-load` wall −10.9% / RSS −40.0%). |
 | Block 6 | `fdu-izwj` | **Done (`exp-247` / `exp-248`, `H220`–`H223`, `93bd69e5a`):** `EntryId`-keyed unfiltered row measures (`count_unfiltered_index` + `needed_dirs` pruning + `classify_type_and_family`), borrowed `macos_bulk::Listing` with bounded `8 KiB / 256`-entry scratch + `trim_scratch()`, shared bounded multi-root worker pool (`run_roots_parallel`, `fdu-ich9`) + inline single-worker walk (`walk_inline_with`), and zero-clone `watch_session::Session::report` (`fdu-xhge`) (`rustup-toolchains` `row-measures-type-mix` component −75.0% `100.7 → 25.2 ms` / wall −18.7% / peak RSS −43.4% `51.1 → 29.3 MiB`, `aggregate-summary` user CPU −16.9%, `default-tree` user CPU −13.2%, `cold-scan-index` total CPU −5.8% with flat RSS; `cargo-crates-520-frozen --child-roots` `roots-default-tree` wall −52.1% `327.9 → 152.3 ms` / invol. ctx switches −91.3%, `roots-summary` wall −54.7% `305.5 → 137.2 ms` / invol. ctx switches −93.4%). |
 
-### Tier 2 Queue — Linux Cloud Handoff (`fdu-8d8o`)
+### Tier 2 Queue — Linux Cloud Handoff (`fdu-plyw`, handoff `fdu-ywr9`)
 
-After Tier 1 lands, run Tier 2 on a dedicated Linux instance: paired `v0.8.0` →
-post-Tier-1 validation, Linux performance-index cells (`fdu-iwmq`), fresh Linux floor
-scoreboard (`fdu-z2h6`) and peer comparisons (`scc`/`tokei`/`pdu`/`diskus`), Linux-only
-candidates (`H197`, `H177`, `H170`, `fdu-78q6`, `fdu-dmcv`, `fdu-pdne` PGO), and a final
-refresh of `README.md#speed` and `docs/performance-measurements.md`.
+Follow [the Tier 2 Linux cloud handoff guide](performance-tier-2-linux-handoff.md) (also
+embedded in bead `fdu-ywr9` via `tbd show fdu-ywr9 --definition`; Stack `#505` merge
+handoff in `fdu-zph7` / `fdu-8cz0`) for exact baseline pins, toolchain provisioning,
+deciding subjects, and copy-pasteable commands on a dedicated Linux instance: paired
+`v0.8.0` → post-Tier-1 validation (`fdu-39qp`, `exp-249`+), fresh Linux floor scoreboard
+(`fdu-z2h6`), peer comparisons (`fdu-pxb7`, `scc`/`tokei`/`pdu`/`diskus`), Linux
+performance-index cells (`fdu-iwmq`), Linux-only candidates (`H197`/`fdu-tzv3`,
+`H177`/`fdu-6kvv`, `H170`/`fdu-lz25`, conditional `fdu-78q6`, `fdu-dmcv`, `fdu-pdne`
+PGO), and a final quote-grade refresh of `README.md#speed` and
+`docs/performance-measurements.md` (`fdu-qmnh`).
 
 ### Proven Dead Ends (Do Not Repeat)
 
