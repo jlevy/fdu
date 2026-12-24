@@ -13,7 +13,8 @@ const repoRoot = path.resolve(__dirname, "../..");
 const require = createRequire(import.meta.url);
 const VizDoc = require("./vizdoc.js");
 
-test("VizDoc exports clean standalone API without host globals", () => {
+test("VizDoc exports clean standalone API without polluting globalThis", () => {
+  assert.equal(globalThis.VizDoc, undefined, "Node require must not pollute globalThis");
   assert.equal(VizDoc.SCHEMA_VERSION, "vizdoc-ir/1");
   assert.equal(VizDoc.TEXT_NODE_MAX_LENGTH, 65536);
   assert.equal(VizDoc.TILE_CSS_HEIGHT, 512);
@@ -420,7 +421,7 @@ test("L3 renderRetinaTile renders Markdown frontmatter, tables, mermaid diagrams
   assert.ok(res.surface._ops.fillText > 20, `expected rich micro-text on tile 0, got ${res.surface._ops.fillText}`);
 });
 
-test("buildCoarseFallbackBlocks never emits blocks past totalLines on overlapping spans (A8)", () => {
+test("buildCoarseFallbackBlocks never emits blocks past totalLines on overlapping spans", () => {
   const dlCode = VizDoc.buildDisplayList({
     id: "overlap.rs",
     name: "overlap.rs",
@@ -456,7 +457,7 @@ test("buildCoarseFallbackBlocks never emits blocks past totalLines on overlappin
   }
 });
 
-test("TileCache and renderFitStrip handle SurfaceBudget.put() rejection cleanly without phantom leaks (A5)", () => {
+test("TileCache and renderFitStrip handle SurfaceBudget.put() rejection cleanly without phantom leaks", () => {
   const tinyReg = VizDoc.createRegistry({
     budgetLimits: { atlasBytes: 1024, tileBytes: 100, fitBytes: 100 },
   });
@@ -495,7 +496,7 @@ test("TileCache and renderFitStrip handle SurfaceBudget.put() rejection cleanly 
   assert.equal(createdSurfaces[0].height, 0);
 });
 
-test("CardAtlas isolates identical file indices across distinct ds.id datasets (A2) and prunes stale mips (A8)", () => {
+test("CardAtlas isolates identical file indices across distinct ds.id datasets and prunes stale mips", () => {
   const savedGlobal = { VizDoc: globalThis.VizDoc, AtlasViews: globalThis.AtlasViews };
   try {
     globalThis.VizDoc = VizDoc;
@@ -572,13 +573,14 @@ test("CardAtlas isolates identical file indices across distinct ds.id datasets (
     tightAtlas.beginFrame(2.25, "plateA");
     assert.equal(tightAtlas.stats().pending, pendingBOnly, "stale mipStep pending jobs for plateA should be pruned without touching plateB");
   } finally {
-    globalThis.VizDoc = savedGlobal.VizDoc;
+    if (savedGlobal.VizDoc === undefined) delete globalThis.VizDoc;
+    else globalThis.VizDoc = savedGlobal.VizDoc;
     if (savedGlobal.AtlasViews === undefined) delete globalThis.AtlasViews;
     else globalThis.AtlasViews = savedGlobal.AtlasViews;
   }
 });
 
-test("Tooltip builders escape HTML metacharacters in repository filenames and labels (A1)", () => {
+test("Tooltip builders escape HTML metacharacters in repository filenames and labels", () => {
   const savedGlobal = { VizDoc: globalThis.VizDoc, AtlasViews: globalThis.AtlasViews };
   try {
     globalThis.VizDoc = VizDoc;
@@ -614,13 +616,14 @@ test("Tooltip builders escape HTML metacharacters in repository filenames and la
     assert.ok(!tip.html.includes("<bad>"), `unescaped f.sh in fileTip: ${tip.html}`);
     assert.ok(!tip.html.includes("<b>Fn</b>"), `unescaped kindLabel in fileTip: ${tip.html}`);
   } finally {
-    globalThis.VizDoc = savedGlobal.VizDoc;
+    if (savedGlobal.VizDoc === undefined) delete globalThis.VizDoc;
+    else globalThis.VizDoc = savedGlobal.VizDoc;
     if (savedGlobal.AtlasViews === undefined) delete globalThis.AtlasViews;
     else globalThis.AtlasViews = savedGlobal.AtlasViews;
   }
 });
 
-test("Lean 4 DisplayList parses multi-line docstrings, inline comments, strings, primed sorry', attributes, and subtype // (A4)", () => {
+test("Lean 4 DisplayList parses multi-line docstrings, multi-line strings, inline comments, primed sorry', attributes, and subtype //", () => {
   const leanSrc = [
     "module",
     "public meta import Mathlib.Algebra.Ring.Basic",
@@ -682,7 +685,7 @@ test("Lean 4 DisplayList parses multi-line docstrings, inline comments, strings,
   assert.equal(dl.meta.stats.alerts, 1, "exactly one real sorry alert expected");
 });
 
-test("splitTextChunks preserves ZWJ emoji, Regional Indicator flag parity, long combining runs, and surrogate safety (A5)", () => {
+test("splitTextChunks preserves ZWJ emoji, Regional Indicator flag parity, long combining runs, surrogate safety, and small maxCodeUnits", () => {
   const family = "👨‍👩‍👧‍👦";
   const accented = "e\u0301";
   const text1 = "a".repeat(1020) + family + "b".repeat(50);
@@ -720,9 +723,20 @@ test("splitTextChunks preserves ZWJ emoji, Regional Indicator flag parity, long 
     const last = ch.charCodeAt(ch.length - 1);
     assert.ok(!(last >= 0xd800 && last <= 0xdbff), "must not end chunk with lone high surrogate");
   }
+
+  // Smaller maxCodeUnits are honored (floored at 2) instead of silently inflating to 1024
+  const smallChunks = VizDoc.splitTextChunks("abcdefghij", 4);
+  assert.deepEqual(smallChunks, ["abcd", "efgh", "ij"]);
+  const tinyEmoji = VizDoc.splitTextChunks("🦀🦀🦀", 3);
+  assert.deepEqual(tinyEmoji, ["🦀", "🦀", "🦀"]);
+  const floorTwo = VizDoc.splitTextChunks("abcde", 1);
+  assert.deepEqual(floorTwo, ["ab", "cd", "e"]);
+  // Omitted maxCodeUnits preserves TEXT_NODE_MAX_LENGTH default
+  const midText = "x".repeat(2000);
+  assert.equal(VizDoc.splitTextChunks(midText).length, 1);
 });
 
-test("Full-content stamp invalidates DisplayList, FitStrip, and TileCache on middle-offset same-length edits (A2)", () => {
+test("Full-content stamp invalidates DisplayList, FitStrip, and TileCache on middle-offset same-length edits", () => {
   const reg = VizDoc.createRegistry();
   const baseA = "x".repeat(400) + "ALPHA" + "y".repeat(1595);
   const baseB = "x".repeat(400) + "OMEGA" + "y".repeat(1595);
@@ -768,7 +782,7 @@ test("LodPolicy.toJSON() round-trips cleanly through createLodPolicy with identi
   assert.equal(restored.rules.table.textPhysPx, 5.1);
 });
 
-test("CardAtlas cancelPending() cancels scheduled rAF and double dispose() is idempotent (A9)", () => {
+test("CardAtlas cancelPending() cancels scheduled rAF and double dispose() is idempotent", () => {
   const savedRaf = globalThis.requestAnimationFrame;
   const savedCancel = globalThis.cancelAnimationFrame;
   const cancelledIds = [];
@@ -778,7 +792,7 @@ test("CardAtlas cancelPending() cancels scheduled rAF and double dispose() is id
     globalThis.cancelAnimationFrame = (id) => cancelledIds.push(id);
 
     const reg = VizDoc.createRegistry({
-      atlasOpts: { pageSize: 256, frameBudgetMs: 0, surfaceFactory: createMockSurface },
+      atlasOpts: { pageSize: 256, frameBudgetMs: 1, surfaceFactory: createMockSurface },
     });
     const atlas = reg.getAtlas();
     const dst = createMockSurface(256, 256);
@@ -786,7 +800,13 @@ test("CardAtlas cancelPending() cancels scheduled rAF and double dispose() is id
 
     atlas.beginFrame(1.0, "plate02");
     for (let i = 0; i < 10; i++) {
-      atlas.drawCard(ctx, 0, 0, 60, 80, `k:${i}`, 1.0, `k:${i}|m1`, 2, (c) => c.fillRect(0, 0, 60, 80));
+      atlas.drawCard(ctx, 0, 0, 60, 80, `k:${i}`, 1.0, `k:${i}|m1`, 2, (c) => {
+        if (i === 3) {
+          const t0 = performance.now();
+          while (performance.now() - t0 < 2) {}
+        }
+        c.fillRect(0, 0, 60, 80);
+      });
     }
     assert.ok(atlas.stats().pending > 0);
     atlas.cancelPending();
@@ -809,7 +829,7 @@ test("CardAtlas cancelPending() cancels scheduled rAF and double dispose() is id
   }
 });
 
-test("ESM facade vizdoc.mjs exports every single standalone VizDoc symbol (A9)", async () => {
+test("ESM facade vizdoc.mjs exports every single standalone VizDoc symbol", async () => {
   const esm = await import(new URL("./vizdoc.mjs", import.meta.url).href);
   assert.equal(esm.SCHEMA_VERSION, "vizdoc-ir/1");
   assert.equal(esm.default, VizDoc);
@@ -818,7 +838,7 @@ test("ESM facade vizdoc.mjs exports every single standalone VizDoc symbol (A9)",
   assert.deepEqual(actualKeys, expectedKeys, "vizdoc.mjs named exports must match vizdoc.js 1:1");
 });
 
-test("Staged handoff: disposing one TileCache preserves sibling TileCache tiles in shared Registry (A1)", () => {
+test("Staged handoff: disposing one TileCache preserves sibling TileCache tiles in shared Registry", () => {
   const reg = VizDoc.createRegistry();
   const lod = VizDoc.createLodPolicy("retina", 2);
   const dlA = reg.getDisplayList({ id: "viewA.md", kind: "doc", ft: "markdown" }, "# View A\n\nBody A.\n");
@@ -843,7 +863,7 @@ test("Staged handoff: disposing one TileCache preserves sibling TileCache tiles 
   assert.equal(reg.budget.stats().tileCount, 0);
 });
 
-test("mountTileRibbon & metabrowser plugin adapter handle null loadText, post-dispose guards, and sibling DOM isolation (A1, A6)", async () => {
+test("mountTileRibbon & metabrowser plugin adapter handle null loadText, post-dispose guards, and sibling DOM isolation", async () => {
   // Lightweight mock DOM covering mountTileRibbon + metabrowser-plugin-example/index.js
   function makeEl(tag) {
     const el = {
@@ -891,7 +911,7 @@ test("mountTileRibbon & metabrowser plugin adapter handle null loadText, post-di
         const set = this.listeners.get(type);
         if (set) set.delete(fn);
       },
-      getBoundingClientRect() { return { left: 0, top: 0, width: 260, height: 520 }; },
+      getBoundingClientRect() { return { left: 0, top: 0, right: 260, bottom: 520, width: 260, height: 520 }; },
       getContext(kind) {
         if (tag === "canvas" && kind === "2d") return createMockSurface(260, 520).getContext("2d");
         return null;
@@ -1018,4 +1038,531 @@ test("100-cycle soak test across Registry, CardAtlas, FitStrip, and TileCache le
   assert.equal(tileCache.activeCount(), 0);
   assert.equal(reg.budget.stats().totalBytes, 0, "all GPU VRAM bytes must be zero after dispose()");
   assert.equal(reg.getTelemetry().displayListCount, 0);
+});
+
+test("CardAtlas avoids infinite rAF spin loops on frameBudgetMs=0, guarantees forward progress, and stops cleanly on allocation failure", () => {
+  const savedRaf = globalThis.requestAnimationFrame;
+  const savedCancel = globalThis.cancelAnimationFrame;
+  try {
+    const rafQueue = [];
+    let nextId = 1;
+    globalThis.requestAnimationFrame = (cb) => {
+      const id = nextId++;
+      rafQueue.push({ id, cb, active: true });
+      return id;
+    };
+    globalThis.cancelAnimationFrame = (id) => {
+      for (const item of rafQueue) if (item.id === id) item.active = false;
+    };
+
+    const dst = createMockSurface(256, 256);
+    const ctx = dst.getContext("2d");
+
+    // 1. frameBudgetMs: 0 is non-pumping and never schedules rAF spin loops
+    const regZero = VizDoc.createRegistry({
+      atlasOpts: { pageSize: 256, frameBudgetMs: 0, surfaceFactory: createMockSurface },
+    });
+    const atlasZero = regZero.getAtlas();
+    atlasZero.beginFrame(1.0, "zero");
+    for (let i = 0; i < 10; i++) {
+      atlasZero.drawCard(ctx, 0, 0, 60, 80, `z:${i}`, 1.0, `z:${i}|m1`, 2, (c) => c.fillRect(0, 0, 60, 80));
+    }
+    assert.equal(rafQueue.length, 0, "frameBudgetMs: 0 must not schedule any rAF");
+
+    // 2. Tiny positive frameBudgetMs executes at least 1 job per pump tick until queue drains
+    const regTiny = VizDoc.createRegistry({
+      atlasOpts: { pageSize: 256, frameBudgetMs: 0.0001, surfaceFactory: createMockSurface },
+    });
+    const atlasTiny = regTiny.getAtlas();
+    let dirtyCalls = 0;
+    const onDirty = () => { dirtyCalls++; };
+    atlasTiny.beginFrame(1.0, "tiny");
+    for (let i = 0; i < 8; i++) {
+      atlasTiny.drawCard(
+        ctx,
+        0,
+        0,
+        50,
+        50,
+        `p:${i}`,
+        1.0,
+        `p:${i}|m1`,
+        1,
+        (c) => {
+          if (i === 3) {
+            const t0 = performance.now();
+            while (performance.now() - t0 < 2) {}
+          }
+          c.fillRect(0, 0, 50, 50);
+        },
+        onDirty
+      );
+    }
+    assert.ok(atlasTiny.stats().pending > 0);
+    let ticks = 0;
+    while (rafQueue.length > 0 && ticks < 20) {
+      const item = rafQueue.shift();
+      if (item && item.active) {
+        ticks++;
+        item.cb();
+      }
+    }
+    assert.equal(atlasTiny.stats().pending, 0, "tiny positive frameBudgetMs must drain pending queue");
+    assert.ok(dirtyCalls >= 1 && ticks <= 10, `expected bounded pump ticks, got ticks=${ticks}, dirty=${dirtyCalls}`);
+
+    // 3. Budget too small for a single atlas page never fires onDirty and never schedules rAFs
+    rafQueue.length = 0;
+    let smallDirty = 0;
+    const regTooSmall = VizDoc.createRegistry({
+      budgetLimits: { atlasBytes: 1024, tileBytes: 1024, fitBytes: 1024 },
+      atlasOpts: { pageSize: 256, frameBudgetMs: 6, surfaceFactory: createMockSurface },
+    });
+    const atlasTooSmall = regTooSmall.getAtlas();
+    atlasTooSmall.beginFrame(1.0, "small");
+    for (let i = 0; i < 10; i++) {
+      atlasTooSmall.drawCard(ctx, 0, 0, 60, 80, `s:${i}`, 1.0, `s:${i}|m1`, 2, (c) => c.fillRect(0, 0, 60, 80), () => {
+        smallDirty++;
+      });
+    }
+    assert.equal(rafQueue.length, 0, "unfit atlas page budget must not schedule rAF");
+    assert.equal(smallDirty, 0, "allocation failure must not fire onDirty");
+
+    // 4. Mid-pump allocatePage() failure (surfaceFactory returns null on page 2) stops pumping & never fires onDirty
+    rafQueue.length = 0;
+    let pagesCreated = 0;
+    let failDirty = 0;
+    const regMidFail = VizDoc.createRegistry({
+      atlasOpts: {
+        pageSize: 256,
+        frameBudgetMs: 1,
+        surfaceFactory: (w, h) => {
+          pagesCreated++;
+          if (pagesCreated > 1) return null; // page 1 succeeds, page 2 fails!
+          return createMockSurface(w, h);
+        },
+      },
+    });
+    const atlasMidFail = regMidFail.getAtlas();
+    atlasMidFail.beginFrame(1.0, "midfail");
+    // Cards 0..3 fill page 1 (each 120x120 at 1x); card 3 burns budget so cards 4..7 go to pendingQueue requiring page 2
+    for (let i = 0; i < 8; i++) {
+      atlasMidFail.drawCard(
+        ctx,
+        0,
+        0,
+        120,
+        120,
+        `mf:${i}`,
+        1.0,
+        `mf:${i}|m1`,
+        1,
+        (c) => {
+          if (i === 3) {
+            const t0 = performance.now();
+            while (performance.now() - t0 < 2) {}
+          }
+          c.fillRect(0, 0, 120, 120);
+        },
+        () => {
+          failDirty++;
+        }
+      );
+    }
+    assert.equal(rafQueue.length, 1, "pending cards should schedule initial pump");
+    const firstPump = rafQueue.shift();
+    firstPump.cb();
+    assert.equal(failDirty, 0, "failed rasterSlot inside schedulePump must not invoke onDirty");
+    assert.equal(rafQueue.length, 0, "failed allocatePage inside schedulePump must not re-enqueue rAF");
+    assert.equal(atlasMidFail.stats().pending, 0, "pendingQueue must clear after allocation failure");
+  } finally {
+    if (savedRaf === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = savedRaf;
+    if (savedCancel === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = savedCancel;
+  }
+});
+
+test("LodPolicy rejects non-finite overrides, enforces sketch <= text invariant, and computes live hash on dpr mutation", () => {
+  const p = VizDoc.createLodPolicy(
+    {
+      preset: "retina",
+      rampPhysPx: NaN,
+      minLinePitchPx: Infinity,
+      rules: {
+        prose: { sketchPhysPx: NaN, textPhysPx: Infinity },
+        heading: { sketchPhysPx: 7.5 }, // exceeds default heading textPhysPx (4.0)
+        title: { sketchPhysPx: 6.0, textPhysPx: 2.0 }, // text < sketch
+      },
+    },
+    2
+  );
+  assert.equal(p.rampPhysPx, VizDoc.LOD_PRESETS.retina.rampPhysPx);
+  assert.equal(p.minLinePitchPx, VizDoc.LOD_PRESETS.retina.minLinePitchPx);
+  assert.equal(p.rules.prose.sketchPhysPx, VizDoc.LOD_PRESETS.retina.rules.prose.sketchPhysPx);
+  assert.equal(p.rules.prose.textPhysPx, VizDoc.LOD_PRESETS.retina.rules.prose.textPhysPx);
+  assert.equal(p.rules.heading.sketchPhysPx, 7.5);
+  assert.equal(p.rules.heading.textPhysPx, 7.5, "raising sketchPhysPx must bump textPhysPx >= sketchPhysPx");
+  assert.equal(p.rules.title.sketchPhysPx, 6.0);
+  assert.equal(p.rules.title.textPhysPx, 6.0, "textPhysPx below sketchPhysPx must clamp up to sketchPhysPx");
+
+  // setRule rejects NaN/Infinity and maintains sketch <= text invariant
+  p.setRule("prose", { sketchPhysPx: NaN, textPhysPx: -Infinity });
+  assert.equal(p.rules.prose.sketchPhysPx, VizDoc.LOD_PRESETS.retina.rules.prose.sketchPhysPx);
+  assert.equal(p.rules.prose.textPhysPx, VizDoc.LOD_PRESETS.retina.rules.prose.textPhysPx);
+
+  p.setRule("prose", { sketchPhysPx: 9.0 });
+  assert.equal(p.rules.prose.sketchPhysPx, 9.0);
+  assert.equal(p.rules.prose.textPhysPx, 9.0, "setRule raising sketchPhysPx must maintain text >= sketch");
+
+  // Mutating policy.dpr directly must immediately update policy.hash() (never stale!)
+  const hAt2 = p.hash();
+  p.dpr = 3;
+  const hAt3 = p.hash();
+  assert.notEqual(hAt3, hAt2, "mutating policy.dpr must immediately invalidate hash()");
+  assert.ok(hAt3.includes("|3.00|"), `expected live 3.00 dpr in hash, got ${hAt3}`);
+  p.dpr = NaN;
+  assert.ok(!p.hash().includes("NaN"), `non-finite dpr mutation must clamp safely: ${p.hash()}`);
+});
+
+test("renderFitStrip fingerprints custom themes, includes all visual options in cacheKey, supports standalone opts.budget, and handles null getContext", () => {
+  const reg = VizDoc.createRegistry();
+  const dl = reg.getDisplayList(
+    { id: "mod.rs", name: "mod.rs", kind: "code", ft: "rust" },
+    "pub fn alpha() {}\npub struct Beta {}\n"
+  );
+  const lod = VizDoc.createLodPolicy("retina", 2);
+  const dst = createMockSurface(148, 240);
+
+  // 1. Distinct custom light themes must never collide in FitStrip or TileCache
+  const themeA = { isDark: false, surface: "#ffffff", accent: "#1474b8" };
+  const themeB = { isDark: false, surface: "#f0e8d8", accent: "#1474b8" };
+  const rA1 = VizDoc.renderFitStrip(dst, dl, themeA, lod, { width: 148, height: 240, dpr: 2, registry: reg, surfaceFactory: createMockSurface });
+  const rB1 = VizDoc.renderFitStrip(dst, dl, themeB, lod, { width: 148, height: 240, dpr: 2, registry: reg, surfaceFactory: createMockSurface });
+  assert.equal(rA1.cacheHit, false);
+  assert.equal(rB1.cacheHit, false, "distinct custom light themes must not collide under 'light'");
+
+  // 2. Changing visual options (isSorry, isCycle, ftTag, symCount, couplingDeg, isDag, footerLeft, footerRight, syms, kindCounts) must miss cache
+  const baseOpts = {
+    width: 148,
+    height: 240,
+    dpr: 2,
+    registry: reg,
+    surfaceFactory: createMockSurface,
+    isSorry: false,
+    isCycle: false,
+    ftTag: "RUST",
+    symCount: 2,
+    couplingDeg: 3,
+    isDag: false,
+    footerLeft: "↓1 ↑2",
+    footerRight: "1c",
+    syms: [[0, 1, 1, "alpha"]],
+    kindCounts: [1, 1],
+  };
+  assert.equal(VizDoc.renderFitStrip(dst, dl, themeA, lod, baseOpts).cacheHit, false);
+  assert.equal(VizDoc.renderFitStrip(dst, dl, themeA, lod, baseOpts).cacheHit, true);
+  const mutations = [
+    { isSorry: true },
+    { isCycle: true },
+    { ftTag: "TEST" },
+    { symCount: 9 },
+    { couplingDeg: 25 },
+    { isDag: true },
+    { footerLeft: "↓9 ↑9" },
+    { footerRight: "9c" },
+    { syms: [[0, 1, 2, "beta"]] },
+    { kindCounts: [5, 0] },
+  ];
+  for (const patch of mutations) {
+    const res = VizDoc.renderFitStrip(dst, dl, themeA, lod, { ...baseOpts, ...patch });
+    assert.equal(res.cacheHit, false, `changing ${Object.keys(patch)[0]} must not hit stale FitStrip cache`);
+  }
+
+  // 3. Standalone opts.budget (without opts.registry) caches and reuses offscreen bitmaps
+  const standaloneBudget = VizDoc.createSurfaceBudget();
+  let allocs = 0;
+  const factory = (w, h) => {
+    allocs++;
+    return createMockSurface(w, h);
+  };
+  const s1 = VizDoc.renderFitStrip(dst, dl, themeA, lod, { width: 148, height: 240, dpr: 2, budget: standaloneBudget, surfaceFactory: factory });
+  const s2 = VizDoc.renderFitStrip(dst, dl, themeA, lod, { width: 148, height: 240, dpr: 2, budget: standaloneBudget, surfaceFactory: factory });
+  assert.equal(s1.cacheHit, false);
+  assert.equal(s2.cacheHit, true, "standalone opts.budget must cache and reuse FitStrip bitmaps");
+  assert.equal(allocs, 1, "cache hit must not allocate a second offscreen surface");
+  assert.equal(standaloneBudget.stats().fitCount, 1);
+
+  // 4. Null offscreen getContext("2d") falls back cleanly to dst ctx and releases offscreen backing store
+  const brokenOffscreens = [];
+  const nullOffFactory = (w, h) => {
+    const bad = { width: w, height: h, getContext: () => null };
+    brokenOffscreens.push(bad);
+    return bad;
+  };
+  const fbRes = VizDoc.renderFitStrip(dst, dl, themeB, lod, { width: 148, height: 240, dpr: 2, budget: standaloneBudget, surfaceFactory: nullOffFactory });
+  assert.ok(fbRes && fbRes.cacheHit === false);
+  assert.equal(brokenOffscreens.length, 1);
+  assert.equal(brokenOffscreens[0].width, 0, "null-context offscreen surface must be released");
+  assert.equal(brokenOffscreens[0].height, 0);
+
+  // 5. renderRetinaTile releases backing store when getContext("2d") returns null
+  const badTileSurfaces = [];
+  const nullTile = VizDoc.renderRetinaTile(dl, 0, 240, 0.4, themeA, lod, {
+    dpr: 2,
+    surfaceFactory: (w, h) => {
+      const bad = { width: w, height: h, getContext: () => null };
+      badTileSurfaces.push(bad);
+      return bad;
+    },
+  });
+  assert.equal(nullTile, null);
+  assert.equal(badTileSurfaces[0].width, 0);
+  assert.equal(badTileSurfaces[0].height, 0);
+});
+
+test("DisplayList parser handles empty 0-byte files, out-of-range findBlockRangeForY, bare CR, 4-backtick fences, multi-line HTML comments, H5/H6, unclosed mermaid, and multi-line Lean strings", () => {
+  // 1. Empty 0-byte file ("") is a complete real document, while null/undefined uses coarse fallback
+  const emptyDl = VizDoc.buildDisplayList({ id: "empty.md", kind: "doc", ft: "markdown", loc: 50 }, "");
+  assert.equal(emptyDl.complete, true, 'empty string "" must produce complete: true');
+  assert.ok(emptyDl.contentStamp.startsWith("full:0:"), `expected full:0 stamp, got ${emptyDl.contentStamp}`);
+  assert.equal(emptyDl.meta.byteLen, 0);
+  const coarseDl = VizDoc.buildDisplayList({ id: "absent.md", kind: "doc", ft: "markdown", loc: 50 }, null);
+  assert.equal(coarseDl.complete, false);
+  assert.ok(coarseDl.contentStamp.startsWith("coarse:"));
+
+  // 2. findBlockRangeForY returns [0, -1] when completely out of range
+  const shortDl = VizDoc.buildDisplayList({ id: "short.md", kind: "doc", ft: "markdown" }, "# One\n\nTwo.\n");
+  assert.deepEqual(shortDl.findBlockRangeForY(-200, -10, 1), [0, -1]);
+  assert.deepEqual(shortDl.findBlockRangeForY(0, 0, 1), [0, -1]);
+  assert.deepEqual(shortDl.findBlockRangeForY(shortDl.totalBaseH * 1.5, shortDl.totalBaseH * 2, 1), [0, -1]);
+  assert.deepEqual(shortDl.findBlockRangeForY(20, 10, 1), [0, -1]);
+
+  // 3. Bare CR (\r) and CRLF (\r\n) line normalization
+  const crDl = VizDoc.buildDisplayList({ id: "cr.rs", kind: "code", ft: "rust" }, "fn a() {}\rfn b() {}\r\nfn c() {}");
+  assert.equal(crDl.totalLines, 3);
+  assert.equal(crDl.meta.stats.symbols, 3);
+
+  // 4. Markdown 4-backtick fences with inner 3-backtick fences, info-string first token, multi-line HTML comments, H5/H6, and unclosed mermaid
+  const mdComplex = [
+    "# Top",
+    "##### Level Five Heading",
+    "###### Level Six Heading",
+    "<!-- This document follows common-doc-guidelines.md.",
+    "See practical-prose guidelines before editing.",
+    "-->",
+    "````markdown title=\"nested example\"",
+    "```rust",
+    "fn inside_nested_fence() {}",
+    "```",
+    "~~~~",
+    "````",
+    "~~~python linenums=1",
+    "def py_fn(): pass",
+    "~~~",
+    "```mermaid",
+    "flowchart LR",
+    "  A --> B",
+  ].join("\n");
+  const mdDl = VizDoc.buildDisplayList({ id: "complex.md", kind: "doc", ft: "markdown" }, mdComplex);
+  // Monotonic coverage 1..N
+  assert.equal(mdDl.blocks[0].l0, 1);
+  assert.equal(mdDl.blocks[mdDl.blocks.length - 1].l1, mdDl.totalLines);
+  for (let i = 1; i < mdDl.blocks.length; i++) {
+    assert.equal(mdDl.blocks[i].l0, mdDl.blocks[i - 1].l1 + 1);
+  }
+  // H5/H6 mapped cleanly to kind "h4" with original level preserved
+  const h5 = mdDl.blocks.find((b) => b.text === "Level Five Heading");
+  const h6 = mdDl.blocks.find((b) => b.text === "Level Six Heading");
+  assert.ok(h5 && h5.kind === "h4" && h5.level === 5);
+  assert.ok(h6 && h6.kind === "h4" && h6.level === 6);
+  // Multi-line HTML comment skipped as spacer, NEVER rendered as prose para
+  assert.equal(
+    mdDl.blocks.some((b) => b.kind === "para" && String(b.text || "").includes("common-doc-guidelines")),
+    false,
+    "multi-line HTML comment must be skipped as spacer"
+  );
+  // 4-backtick fence stayed intact around inner 3-backtick fence and extracted first info token "markdown"
+  const fences = mdDl.blocks.filter((b) => b.kind === "code_fence");
+  assert.equal(fences.length, 2);
+  assert.equal(fences[0].lang, "markdown");
+  assert.equal(fences[0].lines.length, 4, "inner ``` and ~~~~ lines must remain inside 4-backtick fence");
+  assert.equal(fences[1].lang, "python");
+  // Unclosed mermaid fence at EOF increments stats.images++ (not codeBlocks++)
+  const diags = mdDl.blocks.filter((b) => b.kind === "diagram");
+  assert.equal(diags.length, 1);
+  assert.equal(mdDl.meta.stats.images, 1);
+  assert.equal(mdDl.meta.stats.codeBlocks, 2);
+
+  // 5. Multi-line Lean string literal does not trigger false sorry alert or false theorem landmark
+  const leanMultiStr = [
+    'def banner := "line one',
+    "  sorry -- inside multiline string",
+    "  theorem fake_thm : True := trivial",
+    'line four"',
+    "theorem real_thm : True := by",
+    "  sorry",
+  ].join("\n");
+  const leanDl = VizDoc.buildDisplayList({ id: "str.lean", kind: "code", ft: "lean4" }, leanMultiStr);
+  const lines = leanDl.blocks.flatMap((b) => b.lines || []);
+  assert.equal(lines[0][1], VizDoc.TINT.FN);
+  assert.equal(lines[1][1], VizDoc.TINT.PLAIN, "sorry inside multi-line Lean string must not be ALERT");
+  assert.equal(lines[1][2], false);
+  assert.equal(lines[2][1], VizDoc.TINT.PLAIN, "theorem inside multi-line Lean string must not be FN landmark");
+  assert.equal(lines[2][2], false);
+  assert.equal(lines[3][1], VizDoc.TINT.PLAIN);
+  assert.equal(lines[4][1], VizDoc.TINT.FN);
+  assert.equal(lines[5][1], VizDoc.TINT.ALERT);
+  assert.equal(leanDl.meta.stats.alerts, 1);
+});
+
+test("TileCache preserves existing cached tiles on rejected oversized tile and exposes dispose()", () => {
+  // Single tile at 200x512@1x = 409,600 bytes; cap at 900,000 bytes fits 2 tiles of 200w, rejects 500w (1,024,000 bytes)
+  const reg = VizDoc.createRegistry({
+    budgetLimits: { atlasBytes: 1024 * 1024, tileBytes: 900000, fitBytes: 512 * 1024 },
+  });
+  const dl = reg.getDisplayList({ id: "preserve.rs", kind: "code", ft: "rust" }, "fn main() {}\n".repeat(400));
+  const lod = VizDoc.createLodPolicy("retina", 1);
+  const tc = VizDoc.createTileCache(reg, { maxTiles: 2, surfaceFactory: createMockSurface });
+  const zb = VizDoc.quantizeZoomBucket(0.4);
+
+  const t0 = tc.getTile(dl, 0, 200, zb, { isDark: false }, lod, { dpr: 1 });
+  const t1 = tc.getTile(dl, 1, 200, zb, { isDark: false }, lod, { dpr: 1 });
+  assert.ok(t0 && t1);
+  assert.equal(tc.activeCount(), 2);
+
+  // Oversized tile (> budget.caps.tile) must be rejected WITHOUT evicting t0 or t1!
+  const rejected = tc.getTile(dl, 2, 500, zb, { isDark: false }, lod, { dpr: 1 });
+  assert.equal(rejected, null);
+  assert.equal(tc.activeCount(), 2, "rejected oversized tile must not evict existing cached tiles");
+  assert.equal(tc.getTile(dl, 0, 200, zb, { isDark: false }, lod, { dpr: 1 }).cacheHit, true);
+  assert.equal(tc.getTile(dl, 1, 200, zb, { isDark: false }, lod, { dpr: 1 }).cacheHit, true);
+
+  assert.equal(typeof tc.dispose, "function");
+  tc.dispose();
+  assert.equal(tc.activeCount(), 0);
+  assert.equal(reg.budget.stats().tileCount, 0);
+});
+
+test("mountTileRibbon clears canvas on setDoc(null), works without window, deduplicates hoverLine, and disposes owned registry", () => {
+  let clearCount = 0;
+  let fillCount = 0;
+  function makeSimpleEl(tag) {
+    const mockCtx = {
+      font: "",
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      globalAlpha: 1,
+      textAlign: "left",
+      textBaseline: "top",
+      save() {},
+      restore() {},
+      setTransform() {},
+      clearRect() { clearCount++; },
+      beginPath() {},
+      closePath() {},
+      moveTo() {},
+      lineTo() {},
+      rect() {},
+      clip() {},
+      fill() {},
+      stroke() {},
+      strokeRect() {},
+      fillRect() { fillCount++; },
+      fillText() {},
+      drawImage() {},
+    };
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      className: "",
+      style: {},
+      children: [],
+      parentNode: null,
+      scrollTop: 0,
+      clientWidth: 260,
+      clientHeight: 520,
+      width: 0,
+      height: 0,
+      textContent: "",
+      listeners: new Map(),
+      classList: {
+        _set: new Set(),
+        add(c) { this._set.add(c); },
+        remove(c) { this._set.delete(c); },
+        contains(c) { return this._set.has(c); },
+      },
+      appendChild(child) {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      },
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) this.children.splice(idx, 1);
+        child.parentNode = null;
+        return child;
+      },
+      addEventListener(type, fn) {
+        if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+        this.listeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        const s = this.listeners.get(type);
+        if (s) s.delete(fn);
+      },
+      dispatch(type, ev) {
+        const s = this.listeners.get(type);
+        if (s) for (const fn of s) fn(ev);
+      },
+      getBoundingClientRect() { return { left: 0, top: 0, right: 260, bottom: 520, width: 260, height: 520 }; },
+      getContext() { return tag === "canvas" ? mockCtx : null; },
+      set innerHTML(_v) {
+        for (const c of this.children.slice()) this.removeChild(c);
+      },
+    };
+    return el;
+  }
+
+  const savedDoc = globalThis.document;
+  const savedWin = globalThis.window;
+  try {
+    delete globalThis.window; // Must work cleanly when window is undefined!
+    globalThis.document = { createElement: (tag) => makeSimpleEl(tag) };
+
+    const host = makeSimpleEl("div");
+    let sfCalls = 0;
+    const ribbon = VizDoc.mountTileRibbon(host, {
+      surfaceFactory: (w, h) => {
+        sfCalls++;
+        return createMockSurface(w, h);
+      },
+    });
+    const dl = VizDoc.buildDisplayList({ id: "r.rs", kind: "code", ft: "rust" }, "fn x() {}\n".repeat(40));
+    ribbon.setDoc(dl);
+    assert.ok(sfCalls >= 1, "mountTileRibbon must forward surfaceFactory to TileCache");
+
+    // Same-line mousemove events must deduplicate hoverLine without redundant re-compositing
+    const scroller = host.children[0];
+    fillCount = 0;
+    scroller.dispatch("mousemove", { clientX: 50, clientY: 10 });
+    const fillsAfterFirst = fillCount;
+    assert.ok(fillsAfterFirst > 0);
+    scroller.dispatch("mousemove", { clientX: 52, clientY: 10 });
+    assert.equal(fillCount, fillsAfterFirst, "identical hoverLine mousemove must not trigger redundant composite()");
+
+    // setDoc(null) clears canvas and resets visible tiles
+    clearCount = 0;
+    ribbon.setDoc(null);
+    assert.ok(clearCount >= 1, "setDoc(null) must clear canvas");
+    assert.equal(ribbon.getTelemetry().visibleTiles, 0);
+
+    // dispose() cleans up owned registry cleanly without window global
+    ribbon.dispose();
+  } finally {
+    if (savedDoc === undefined) delete globalThis.document;
+    else globalThis.document = savedDoc;
+    if (savedWin === undefined) delete globalThis.window;
+    else globalThis.window = savedWin;
+  }
 });

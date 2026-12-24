@@ -29,27 +29,23 @@
   function readMotionTokens(rootEl) {
     let hoverMs = DEFAULT_HOVER_MS;
     let layoutMs = DEFAULT_LAYOUT_MS;
-    try {
-      const el = rootEl || (typeof document !== "undefined" ? document.documentElement : null);
-      if (el && typeof getComputedStyle === "function") {
-        const cs = getComputedStyle(el);
+    const el = rootEl || (typeof document !== "undefined" ? document.documentElement : null);
+    if (el && typeof getComputedStyle === "function") {
+      const cs = getComputedStyle(el);
+      if (cs && typeof cs.getPropertyValue === "function") {
         hoverMs = parseCssMs(cs.getPropertyValue("--viz-hover-duration"), DEFAULT_HOVER_MS);
         layoutMs = parseCssMs(cs.getPropertyValue("--viz-layout-duration"), DEFAULT_LAYOUT_MS);
       }
-    } catch (_e) {}
+    }
     return { hoverMs, layoutMs };
   }
 
   function prefersReducedMotion() {
-    try {
-      return (
-        typeof window !== "undefined" &&
-        typeof window.matchMedia === "function" &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      );
-    } catch (_e) {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
       return false;
     }
+    const mql = window.matchMedia("(prefers-reduced-motion: reduce)");
+    return !!(mql && mql.matches);
   }
 
   // Exact analytical cubic-bezier evaluator matching CSS `ease` (0.25, 0.1, 0.25, 1.0)
@@ -67,17 +63,32 @@
     const sampleDX = (t) => (3 * ax * t + 2 * bx) * t + cx;
 
     return function ease(x) {
-      if (x <= 0) return 0;
+      if (!Number.isFinite(x) || x <= 0) return 0;
       if (x >= 1) return 1;
       let t = x;
-      for (let i = 0; i < 6; i++) {
+      let converged = false;
+      for (let i = 0; i < 8; i++) {
         const dx = sampleX(t) - x;
-        if (Math.abs(dx) < 1e-5) break;
+        if (Math.abs(dx) < 1e-9) {
+          converged = true;
+          break;
+        }
         const d = sampleDX(t);
         if (Math.abs(d) < 1e-6) break;
         t -= dx / d;
-        if (t < 0) t = 0;
-        else if (t > 1) t = 1;
+        if (t < 0 || t > 1) break;
+      }
+      if (!converged) {
+        let lo = 0;
+        let hi = 1;
+        t = 0.5;
+        for (let i = 0; i < 28; i++) {
+          const sx = sampleX(t);
+          if (hi - lo < 1e-7) break;
+          if (sx < x) lo = t;
+          else hi = t;
+          t = (lo + hi) * 0.5;
+        }
       }
       return Math.max(0, Math.min(1, sampleY(t)));
     };
@@ -94,7 +105,6 @@
    *   - createCanvas?: () => HTMLCanvasElement  (test seam)
    *   - raf?: (cb) => number                    (test seam)
    *   - cancelRaf?: (id) => void                (test seam)
-   *   - nowFn?: () => number                    (test seam)
    *   - reducedMotionFn?: () => boolean         (test seam)
    *   - tokensFn?: () => { hoverMs, layoutMs }  (test seam)
    */
@@ -103,7 +113,7 @@
     const mkCanvas =
       typeof o.createCanvas === "function"
         ? o.createCanvas
-        : () => document.createElement("canvas");
+        : () => (typeof document !== "undefined" ? document.createElement("canvas") : null);
     const raf =
       typeof o.raf === "function"
         ? o.raf
@@ -117,11 +127,31 @@
     const tokensFn =
       typeof o.tokensFn === "function" ? o.tokensFn : readMotionTokens;
 
-    const ctx = canvas.getContext("2d");
-    const prevBuf = mkCanvas();
-    const nextBuf = mkCanvas();
-    const prevCtx = prevBuf.getContext("2d");
-    const nextCtx = nextBuf.getContext("2d");
+    const ctx = canvas && typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
+    let prevBuf = null;
+    let nextBuf = null;
+    let prevCtx = null;
+    let nextCtx = null;
+    if (ctx) {
+      prevBuf = mkCanvas();
+      nextBuf = mkCanvas();
+      prevCtx = prevBuf && typeof prevBuf.getContext === "function" ? prevBuf.getContext("2d") : null;
+      nextCtx = nextBuf && typeof nextBuf.getContext === "function" ? nextBuf.getContext("2d") : null;
+      if (!prevCtx || !nextCtx) {
+        if (prevBuf) {
+          prevBuf.width = 0;
+          prevBuf.height = 0;
+        }
+        if (nextBuf) {
+          nextBuf.width = 0;
+          nextBuf.height = 0;
+        }
+        prevBuf = null;
+        nextBuf = null;
+        prevCtx = null;
+        nextCtx = null;
+      }
+    }
 
     let hasPainted = false;
     let animRaf = null;
@@ -148,7 +178,7 @@
      * @returns {any} return value of `paint`
      */
     function render(cfg) {
-      if (destroyed) return null;
+      if (destroyed || !ctx) return null;
       const tw = Math.max(1, Math.round(cfg.tw || canvas.width || 1));
       const th = Math.max(1, Math.round(cfg.th || canvas.height || 1));
       const mode = cfg.transition || "none";
@@ -167,7 +197,9 @@
             : mode === "layout"
               ? tokens.layoutMs
               : 0;
+      const canAnimate = !!(prevBuf && nextBuf && prevCtx && nextCtx);
       const shouldAnimate =
+        canAnimate &&
         mode !== "none" &&
         duration > 0 &&
         hasPainted &&
@@ -211,6 +243,8 @@
       const curve = easeReveal;
       const stepSeed = Math.min(16, duration * 0.25);
       const drawBlend = (alpha) => {
+        const hasSaveRestore = typeof ctx.save === "function" && typeof ctx.restore === "function";
+        if (hasSaveRestore) ctx.save();
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.clearRect(0, 0, tw, th);
         if (alpha < 1) {
@@ -223,6 +257,7 @@
           ctx.globalAlpha = 1;
           ctx.drawImage(nextBuf, 0, 0);
         }
+        if (hasSaveRestore) ctx.restore();
       };
 
       drawBlend(curve(Math.min(0.99, stepSeed / duration)));
@@ -251,10 +286,14 @@
     function destroy() {
       destroyed = true;
       cancel();
-      prevBuf.width = 0;
-      prevBuf.height = 0;
-      nextBuf.width = 0;
-      nextBuf.height = 0;
+      if (prevBuf) {
+        prevBuf.width = 0;
+        prevBuf.height = 0;
+      }
+      if (nextBuf) {
+        nextBuf.width = 0;
+        nextBuf.height = 0;
+      }
     }
 
     return {
@@ -280,5 +319,7 @@
   if (typeof module !== "undefined" && module.exports) {
     module.exports = API;
   }
-  global.CanvasMotion = API;
+  if (typeof window !== "undefined") {
+    window.CanvasMotion = API;
+  }
 })(typeof window !== "undefined" ? window : globalThis);

@@ -59,7 +59,9 @@ const SAMPLE_SERIES = [
 
 const SAMPLE_LABELS = ["2021-06", "2022-06", "2023-06", "2024-06", "2025-06", "2026-06"];
 
-test("CodeRiver exports clean standalone API without host globals", () => {
+test("CodeRiver exports clean standalone API without polluting globalThis", () => {
+  assert.equal(globalThis.CodeRiver, undefined, "Node require must not pollute globalThis");
+  assert.equal(typeof CodeRiver.safeCssColor, "function");
   assert.equal(typeof CodeRiver.computeRiverLayout, "function");
   assert.equal(typeof CodeRiver.renderRiver, "function");
   assert.equal(typeof CodeRiver.drawMiniRiver, "function");
@@ -149,7 +151,7 @@ test("renderRiver renders all overlays with finite coordinates and returns point
   assert.ok(ctx.ops.length > 40, "expected rich draw operations");
   assert.equal(typeof api.hitTest, "function");
 
-  // Directly hit-test shockwave beacons (both full and minimal schema must never throw TypeError) (A7)
+  // Directly hit-test shockwave beacons (both full and minimal schema must never throw TypeError)
   let swHits = 0;
   for (let gx = api.plotRect.x; gx <= api.plotRect.x + api.plotRect.w; gx += 4) {
     for (let gy = api.plotRect.y + 180; gy <= api.plotRect.y + api.plotRect.h; gy += 4) {
@@ -157,6 +159,7 @@ test("renderRiver renders all overlays with finite coordinates and returns point
       if (h && String(h.id || "").includes(":sw:")) {
         swHits++;
         assert.ok(h.tip && h.tip.title && h.tip.html);
+        assert.ok(h.structuredTip && h.structuredTip.shockwave);
       }
     }
   }
@@ -183,7 +186,40 @@ test("drawMiniRiver renders compact sparklines with zero non-finite geometry", (
   assert.ok(ctx.ops.includes("fill"));
 });
 
-test("CodeRiver tooltip HTML escapes hostile series, prBars, and shockwave labels (A7)", () => {
+test("CodeRiver tooltip HTML escapes hostile labels, blocks CSS color injection, and exposes structuredTip", () => {
+  // 1. Direct safeCssColor allowlist checks
+  for (const good of [
+    "#abc",
+    "#abcd",
+    "#2563eb",
+    "#2563eb80",
+    "rgb(10, 20, 30)",
+    "rgba(10, 20, 30, 0.5)",
+    "rgb(10 20 30 / 50%)",
+    "hsl(210, 80%, 50%)",
+    "hsla(210deg, 80%, 50%, 0.5)",
+    "hsl(210 80% 50% / 0.8)",
+    "oklch(0.65 0.18 240)",
+    "oklch(65% 0.18 240deg / 0.9)",
+  ]) {
+    assert.equal(CodeRiver.safeCssColor(good, "#000000"), good, `valid CSS color rejected: ${good}`);
+  }
+  for (const bad of [
+    "#2563eb; background: url(https://evil.example)",
+    "red; position:fixed",
+    "url(javascript:alert(1))",
+    "expression(alert(1))",
+    "rgb(1,2,3); onclick=alert(1)",
+    "#123456\nbackground:red",
+    'rgb(1,2,3)" onmouseover="alert(1)',
+    "rgb(1,2,3){body{display:none}}",
+    "#12345",
+    "",
+    null,
+  ]) {
+    assert.equal(CodeRiver.safeCssColor(bad, "#64748b"), "#64748b", `hostile CSS color accepted: ${bad}`);
+  }
+
   const ctx = createMockCtx();
   const pal = {
     isDark: false,
@@ -203,23 +239,55 @@ test("CodeRiver tooltip HTML escapes hostile series, prBars, and shockwave label
     ctx,
     { x: 10, y: 10, w: 600, h: 280 },
     {
-      series: [{ id: "s0", label: '<img src=x onerror=alert(1)>', color: "#2563eb", values: [100, 200, 300] }],
+      series: [
+        {
+          id: "s0",
+          label: '<img src=x onerror=alert(1)>',
+          color: "#2563eb; background:url(https://evil.example)",
+          values: [100, 200, 300],
+        },
+        {
+          id: "s1",
+          label: "Safe Stream",
+          color: "oklch(0.65 0.18 240)",
+          values: [50, 100, 150],
+        },
+      ],
       labels: ['<b>2024</b>', '<i>2025</i>', '<script>x</script>'],
       mode: "stacked",
       pal,
       overlays: {
-        prBars: { values: [10, 20, 30], label: '<svg onload=alert(1)>' },
+        prBars: { values: [10, "not-a-number", 30], label: '<svg onload=alert(1)>' },
         shockwaves: [{ idx: 1, month: "2025", files: 99, title: '<img src=y onerror=alert(2)>' }],
       },
     }
   );
   const h = api.hitTest(300, 150);
-  assert.ok(h && h.tip, "expected hit with tip inside single stacked stream");
+  assert.ok(h && h.tip, "expected hit with tip inside stacked stream");
   assert.ok(!String(h.tip.html || "").includes("<img src=x"), `unescaped series label in html: ${h.tip.html}`);
   assert.ok(!String(h.tip.html || "").includes("<svg onload"), `unescaped prBars label in html: ${h.tip.html}`);
   assert.ok(!String(h.tip.html || "").includes("<script>"), `unescaped bucket label in html: ${h.tip.html}`);
+  assert.ok(!String(h.tip.html || "").includes("background:url"), `CSS injection leaked into html: ${h.tip.html}`);
+  assert.ok(!String(h.tip.html || "").includes("NaN"), `non-numeric prBars value leaked NaN into html: ${h.tip.html}`);
+  assert.ok(String(h.tip.html || "").includes("color:#64748b"), "invalid color must fall back to #64748b");
+  assert.ok(String(h.tip.html || "").includes("color:oklch(0.65 0.18 240)"), "valid oklch color must be preserved");
 
-  // Also check shockwave beacon tooltip HTML escaping
+  // Verify structuredTip payload shape and values
+  assert.ok(h.structuredTip, "hitTest must include structuredTip");
+  assert.equal(h.structuredTip.bucketIdx, 1);
+  assert.equal(h.structuredTip.label, "<i>2025</i>");
+  assert.equal(h.structuredTip.total, 300);
+  assert.equal(h.structuredTip.prValue, 0);
+  assert.equal(h.structuredTip.shockwave, null);
+  assert.equal(h.structuredTip.rows.length, 2);
+  assert.equal(h.structuredTip.rows[0].id, "s0");
+  assert.equal(h.structuredTip.rows[0].color, "#64748b");
+  assert.equal(h.structuredTip.rows[0].value, 200);
+  assert.equal(h.structuredTip.rows[1].id, "s1");
+  assert.equal(h.structuredTip.rows[1].color, "oklch(0.65 0.18 240)");
+  assert.equal(typeof h.structuredTip.rows[0].isHovered, "boolean");
+
+  // Also check shockwave beacon tooltip HTML escaping and structuredTip
   let swHit = null;
   for (let gy = api.plotRect.y + 120; gy <= api.plotRect.y + api.plotRect.h && !swHit; gy += 3) {
     const probe = api.hitTest(api.plotRect.x + api.plotRect.w * 0.5, gy);
@@ -227,9 +295,60 @@ test("CodeRiver tooltip HTML escapes hostile series, prBars, and shockwave label
   }
   assert.ok(swHit && swHit.tip, "expected shockwave hit in XSS test");
   assert.ok(!String(swHit.tip.html || "").includes("<img src=y"), `unescaped shockwave title: ${swHit.tip.html}`);
+  assert.ok(swHit.structuredTip && swHit.structuredTip.shockwave);
+  assert.equal(swHit.structuredTip.shockwave.files, 99);
 });
 
-test("M3 and M6 on-canvas pills mutate live state directly (A1) and highlightLeanLine avoids sentinel leaks (A3)", () => {
+test("CodeRiver handles ragged series, null entries, NaN/Infinity values, unknown mode, and tiny rects safely", () => {
+  // Ragged series with leading null entry, NaN/Infinity, and unknown mode string
+  const ragged = [
+    null,
+    { id: "short", label: "Short", color: "#2563eb", values: [10, NaN] },
+    { id: "long", label: "Long", color: "#059669", values: [5, Infinity, -20, 40] },
+  ];
+  const lay = CodeRiver.computeRiverLayout(ragged, "bogus-mode");
+  assert.equal(lay.mode, "silhouette", "unknown mode must normalize to silhouette");
+  assert.equal(lay.S, 2);
+  assert.equal(lay.N, 4, "N must be max length across valid series");
+  assert.equal(lay.totals[0], 15);
+  assert.equal(lay.totals[1], 0);
+  assert.equal(lay.totals[2], 0);
+  assert.equal(lay.totals[3], 40);
+  for (let s = 0; s < lay.S; s++) {
+    for (let t = 0; t < lay.N; t++) {
+      assert.ok(Number.isFinite(lay.y0[s][t]) && Number.isFinite(lay.y1[s][t]));
+    }
+  }
+
+  // Empty layout also normalizes unknown mode
+  assert.equal(CodeRiver.computeRiverLayout([], "invalid").mode, "silhouette");
+
+  // renderRiver on ragged + non-finite overlays + tiny rect produces finite geometry without overflowing rect
+  const ctx = createMockCtx();
+  const tinyRect = { x: 10, y: 10, w: 30, h: 28 };
+  const api = CodeRiver.renderRiver(ctx, tinyRect, {
+    series: ragged,
+    labels: ["T0", "T1", "T2", "T3"],
+    mode: "invalid",
+    overlays: {
+      prBars: { values: [NaN, Infinity, -5, 12] },
+      currents: [{ fromIdx: 0, toIdx: 1, weight: NaN }],
+    },
+  });
+  assert.equal(api.layout.mode, "silhouette");
+  assert.ok(api.plotRect.w <= tinyRect.w && api.plotRect.w >= 1, `plotRect.w overflowed tiny rect: ${api.plotRect.w}`);
+  assert.ok(api.plotRect.h <= tinyRect.h && api.plotRect.h >= 1, `plotRect.h overflowed tiny rect: ${api.plotRect.h}`);
+
+  // drawMiniRiver rejects non-finite rect and sanitizes NaN/Infinity values cleanly
+  const miniCtx = createMockCtx();
+  CodeRiver.drawMiniRiver(miniCtx, { x: 0, y: 0, w: 120, h: 40 }, [NaN, 10, Infinity, -3, 25], "#2563eb", false);
+  assert.ok(miniCtx.ops.includes("fill"));
+  const badMiniCtx = createMockCtx();
+  CodeRiver.drawMiniRiver(badMiniCtx, { x: NaN, y: 0, w: 120, h: 40 }, [1, 2, 3], "#2563eb", false);
+  assert.equal(badMiniCtx.ops.length, 0);
+});
+
+test("M3 and M6 on-canvas pills mutate live state directly and highlightLeanLine avoids sentinel leaks", () => {
   const fs = require("node:fs");
   const path = require("node:path");
   const here = path.dirname(new URL(import.meta.url).pathname);

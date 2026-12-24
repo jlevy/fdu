@@ -102,6 +102,10 @@
     let maxAng = -Infinity;
     let cMin = corners[0];
     let cMax = corners[0];
+    let aMin = 0;
+    let pMin = 0;
+    let aMax = 0;
+    let pMax = 0;
     for (let i = 0; i < corners.length; i++) {
       const vx = corners[i].x - origin.x;
       const vy = corners[i].y - origin.y;
@@ -111,18 +115,37 @@
       if (ang < minAng) {
         minAng = ang;
         cMin = corners[i];
+        aMin = along;
+        pMin = perp;
       }
       if (ang > maxAng) {
         maxAng = ang;
         cMax = corners[i];
+        aMax = along;
+        pMax = perp;
       }
     }
 
-    // Trapezoid vertices in consistent order around the corridor:
-    // originMin (-perp) -> cMin -> cMax -> originMax (+perp)
-    const originMin = { x: origin.x - nx * originBuffer, y: origin.y - ny * originBuffer };
-    const originMax = { x: origin.x + nx * originBuffer, y: origin.y + ny * originBuffer };
-    return pointInConvexQuad(pt.x, pt.y, [originMin, cMin, cMax, originMax]);
+    // Near the padded panel rect (within originBuffer of a corner/edge) or whenever the
+    // un-clamped trapezoid [originMin, cMin, cMax, originMax] would self-intersect into a
+    // bowtie quad, test the clean convex union: triangle (origin, cMin, cMax) + disk(origin, originBuffer).
+    const distToPadded = distPointToRect(origin.x, origin.y, { left: L, top: T, right: R, bottom: B });
+    const triArea2 = aMin * pMax - pMin * aMax;
+    const isTrapezoidConvex =
+      originBuffer > 0 &&
+      distToPadded > originBuffer &&
+      aMin >= 0 &&
+      aMax >= 0 &&
+      originBuffer * Math.abs(aMax - aMin) <= triArea2 - 1e-6;
+
+    if (isTrapezoidConvex) {
+      const originMin = { x: origin.x - nx * originBuffer, y: origin.y - ny * originBuffer };
+      const originMax = { x: origin.x + nx * originBuffer, y: origin.y + ny * originBuffer };
+      return pointInConvexQuad(pt.x, pt.y, [originMin, cMin, cMax, originMax]);
+    }
+
+    if (pointInConvexQuad(pt.x, pt.y, [origin, cMin, cMax])) return true;
+    return originBuffer > 0 && Math.hypot(pt.x - origin.x, pt.y - origin.y) <= originBuffer;
   }
 
   /**
@@ -271,11 +294,11 @@
 
     let originPt = null;
     let originDist = Infinity;
-    let prevTime = 0;
+    let prevTime = null;
     let prevDist = Infinity;
     let slowStreak = 0;
-    let corridorStart = 0;
-    let lastAdvanceAt = 0;
+    let corridorStart = null;
+    let lastAdvanceAt = null;
     let minDist = Infinity;
     let dwellTimer = null;
 
@@ -290,11 +313,11 @@
       cancelDwell();
       originPt = null;
       originDist = Infinity;
-      prevTime = 0;
+      prevTime = null;
       prevDist = Infinity;
       slowStreak = 0;
-      corridorStart = 0;
-      lastAdvanceAt = 0;
+      corridorStart = null;
+      lastAdvanceAt = null;
       minDist = Infinity;
     }
 
@@ -309,8 +332,8 @@
         minDist = originDist;
       }
       slowStreak = 0;
-      corridorStart = 0;
-      lastAdvanceAt = 0;
+      corridorStart = null;
+      lastAdvanceAt = null;
     }
 
     function shouldFreeze(ptr, panelRect, nowOverride) {
@@ -320,7 +343,7 @@
 
       // Inside or right at the tooltip border halo: always hold steady so the user can enter cleanly
       if (dist <= panelPad) {
-        if (!corridorStart) corridorStart = now;
+        if (corridorStart === null) corridorStart = now;
         lastAdvanceAt = now;
         prevTime = now;
         prevDist = dist;
@@ -337,7 +360,7 @@
       // First step leaving the active item: never divide by the reading-pause interval!
       // Engage only if actually moving closer to the docked tooltip (or inside nearHaloPx);
       // sideways/non-advancing hops inside the origin buffer stay 0ms instant.
-      if (!corridorStart) {
+      if (corridorStart === null) {
         if (dist >= originDist - 1 && dist > nearHaloPx) {
           reset();
           return false;
@@ -351,7 +374,7 @@
         return true;
       }
 
-      const dt = Math.max(1, now - prevTime);
+      const dt = prevTime === null ? 1 : Math.max(1, now - prevTime);
       const radialSpeed = Number.isFinite(prevDist) ? (prevDist - dist) / dt : 0;
       prevTime = now;
       prevDist = dist;
@@ -377,7 +400,7 @@
       }
 
       // User lingered inside the corridor without advancing toward the tooltip
-      if (now - lastAdvanceAt > dwellMs || now - corridorStart > maxTravelMs) {
+      if ((lastAdvanceAt !== null && now - lastAdvanceAt > dwellMs) || now - corridorStart > maxTravelMs) {
         reset();
         return false;
       }
@@ -401,6 +424,7 @@
       scheduleDwellBreak,
       cancelDwell,
       reset,
+      dispose: reset,
     };
   }
 
@@ -415,5 +439,7 @@
   if (typeof module !== "undefined" && module.exports) {
     module.exports = API;
   }
-  global.TooltipDock = API;
+  if (typeof window !== "undefined") {
+    window.TooltipDock = API;
+  }
 })(typeof window !== "undefined" ? window : globalThis);
