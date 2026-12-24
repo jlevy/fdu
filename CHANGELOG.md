@@ -9,14 +9,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.8.1] - 2026-12-24
 
-fdu 0.8.1 is a performance release: the same commands, answers, and machine-output
-schemas as 0.8.0, in less time.
-See the [release notes](docs/project/release-notes/0.8.1.md) for the measurements.
+fdu 0.8.1 is a performance release, with the commands, options, and machine-output
+schemas of 0.8.0. See the [release notes](docs/project/release-notes/0.8.1.md) for the
+measurements, including the few cases that take more time, memory, or CPU.
 
 ### Changed
 
-- `--extract=graph` parses files on up to eight threads, and is about three times as
-  fast on four CPUs and four times on ten.
+- `--extract=graph` parses files on up to eight threads, whatever `--workers` says, and
+  is about three times as fast on four CPUs and four times on ten.
   It uses more memory for it: 87 MiB against 45 on fdu’s own source, and 359 against 336
   on 586 crates, on four CPUs.
 - Loading, refreshing, and saving a cached scan, and reading cached analysis, take less
@@ -28,6 +28,8 @@ See the [release notes](docs/project/release-notes/0.8.1.md) for the measurement
 - Several roots share the workers when there are at least eight for each worker.
   A root past 256 entries, or 1 MiB of content to analyze, is walked by all of them as
   before.
+- The installed skill and `--help` no longer say that many small roots take about seven
+  times as long as one walk of their parent.
 
 ### Fixed
 
