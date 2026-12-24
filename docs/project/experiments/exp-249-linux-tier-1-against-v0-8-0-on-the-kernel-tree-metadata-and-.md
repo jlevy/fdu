@@ -926,6 +926,9 @@ The control is the v0.8.0 engine behind the current probe; the candidate is ever
 since. These numbers are not comparable with the uncontrolled macOS runs of the same
 jobs.
 
+It includes the `.gitignore` lookups by bytes (`59629d49`) and reclassification by
+directory chain (`be1c0c15`), which the snapshot and revalidate jobs exercise.
+
 ## Results
 
 Medians, v0.8.0 → candidate, then the paired median change and its 95% interval.

@@ -538,6 +538,8 @@ The control is the v0.8.0 engine behind the current probe; the candidate is ever
 since. These numbers are not comparable with the uncontrolled macOS runs of the same
 jobs.
 
+It includes the file-row name ties broken without a lossy copy (`2a785708`).
+
 ## Results
 
 Medians, v0.8.0 → candidate, then the paired median change and its 95% interval.

@@ -1261,8 +1261,8 @@ pub fn prepare_capture(request: &RootsRequest, delivery: &Delivery) -> Result<Pr
 /// is as low as keeps small roots pooled: 570 of 586 crates hold no more. An attempt that
 /// lists this many costs less than a small root saves by being pooled, which is what lets
 /// the pool weigh attempts given back against those kept. With 4 tiny roots and then 28
-/// just past the cap, a cap of 1,024 took 1.22 of v0.8.0's CPU time, and this one 1.08 and
-/// 1.04 of its wall time, 1 ms (`H222`). Measured on a 4-CPU Linux VM; macOS and Windows
+/// just past the cap, a cap of 1,024 took 1.22 of v0.8.0's CPU time, and this one 1.04 for
+/// the same wall time (`H222`). Measured on a 4-CPU Linux VM; macOS and Windows
 /// inherit it.
 const POOLED_ROOT_ENTRIES: u64 = 256;
 
@@ -1424,7 +1424,8 @@ fn run_root_of_several(
 /// sequential route assembles them, and a large root costs at most its bounded attempt.
 /// Its walk runs beside the state of every root kept, later ones included: about 3 MB over
 /// v0.8.0's 10 MB with 400 roots of 219 entries. Pausing the pool at each root given back
-/// avoids that, and cost cold analysis of 586 crates 0.74 of v0.8.0's time instead of 0.63.
+/// avoids that, and cost cold analysis of 586 crates 0.74 of v0.8.0's time instead of 0.63
+/// in the same run.
 ///
 /// Each attempt counts on a progress handle of its own, added to the caller's only when
 /// its root is kept, so a root given back is counted once and no counter moves back; the
@@ -1433,7 +1434,7 @@ fn run_root_of_several(
 /// as the sequential route would not reach it, and none once more attempts have been given
 /// back than kept, or `pool_workers` in a row. The attempts run one at a time until one is
 /// kept, and only then on every worker, so roots that are mostly large cost one attempt, and
-/// small roots followed by large ones at most two for each worker, however many were kept.
+/// small roots followed by large ones about two for each worker, however many were kept.
 ///
 /// The calling thread is one of the `pool_workers`: a root it claims is run where the
 /// sequential route would run it, with the caller's own allocator, and the pool adds one
@@ -6811,17 +6812,45 @@ mod tests {
         let mut several_small_first = vec![past; many];
         several_small_first[..kept].fill(12);
         let tree = Query { views: vec![ViewSpec::Tree], ..Query::default() };
-        for (label, entries, most) in [
-            ("all large", vec![past; many], 1),
-            ("large first", layout(&[(0, past)]), 1),
+        // Each other worker may be finishing a small root when the large ones begin, and
+        // one kept late starts the run of give-backs again: nearly a run each.
+        let restarted = (POOL_WORKERS - 1) * (POOL_WORKERS - 1);
+        for (label, entries, late, most) in [
+            ("all large", vec![past; many], None, 1),
+            ("large first", layout(&[(0, past)]), None, 1),
             // One kept, then two given back, and any begun meanwhile.
-            ("small first", small_first, 3 + POOL_WORKERS - 1),
+            ("small first", small_first, None, 3 + POOL_WORKERS - 1),
             // However many were kept, no more than `POOL_WORKERS` given back in a row, and
             // any begun meanwhile.
-            ("several small first", several_small_first, kept + 2 * POOL_WORKERS - 1),
-            ("large last", layout(&[(POOL_ROOTS - 1, past)]), POOL_ROOTS),
+            (
+                "several small first",
+                several_small_first.clone(),
+                None,
+                kept + restarted + 2 * POOL_WORKERS - 1,
+            ),
+            (
+                "the last small one late",
+                several_small_first,
+                Some(kept - 1),
+                kept + restarted + 2 * POOL_WORKERS - 1,
+            ),
+            ("large last", layout(&[(POOL_ROOTS - 1, past)]), None, POOL_ROOTS),
         ] {
             let (base, roots) = sized_roots(&entries);
+            // The late root's lookups wait until a large one has been given back.
+            let _hook = late.map(|late: usize| {
+                let path = base.path().to_path_buf();
+                let late = &roots.as_slice()[late].path;
+                crate::scan::install_child_metadata_hook(late, move |_| {
+                    let begun = std::time::Instant::now();
+                    while !attempts_under(&path).iter().any(|&(_, given_back)| given_back)
+                        && begun.elapsed() < std::time::Duration::from_secs(10)
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    None
+                })
+            });
             let (request, delivery) = roots_split(&roots, &config(CachePolicy::Off, None), &tree);
             assert_same_runs(&request, &pooled(&delivery), &sequential(&delivery), label);
             let attempts = attempts_under(base.path());

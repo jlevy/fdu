@@ -1043,6 +1043,8 @@ The control is the v0.8.0 engine behind the current probe; the candidate is ever
 since. These numbers are not comparable with the uncontrolled macOS runs of the same
 jobs.
 
+It includes the heredoc check asked once per piece (`e1a7d101`).
+
 ## Results
 
 Medians, v0.8.0 → candidate, then the paired median change and its 95% interval.

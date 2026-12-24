@@ -305,6 +305,10 @@ The control is the v0.8.0 engine behind the current probe; the candidate is ever
 since. These numbers are not comparable with the uncontrolled macOS runs of the same
 jobs.
 
+It includes #506’s graph fixes: 8 MiB worker stacks (`9538a5bf`), the span table cleared
+after every file (`9a3ec43b`), the bound on what workers keep by parse size
+(`1a1a9623`), and every waiting worker woken for a queued file (`8754cfb3`).
+
 ## Results
 
 Medians, v0.8.0 → candidate, then the paired median change and its 95% interval.

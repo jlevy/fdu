@@ -294,9 +294,15 @@ experiment:
 ---
 ## Context
 
-The larger the tree, the smaller the share of the peak that the parallel parsers add.
-An indicative reading over four copies of these crates, 26 million lines, took 36 s
-against 119 s and peaked at 482 MiB against 404 MiB.
+The peak the parallel parsers add is not a fixed amount: single readings of v0.8.0 and
+three of the candidate, over copies of these crates, went from 335 to about 360 MiB for
+one copy, 385 to 472–495 MiB for two, and 408 to 476–516 MiB for four.
+
+One copy is about the most a graph holds.
+Past 2,000,000 definitions in all (`max_total_entities`), v0.8.0 and the candidate alike
+leave the remaining files out, say so in the summary’s `capped_files`, and exit with
+status 2; four copies, 26 million lines, kept 26,336 of 65,068 source files.
+Both still parse every file, so four copies took 118 s against 30 to 34 s.
 
 Measured on a quiet 4-CPU x86_64 Linux VM (ext4, warm page cache): 20 timed trials for
 each variant after 3 discarded warmups, interleaved, with no invalid sample.

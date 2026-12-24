@@ -286,6 +286,9 @@ The control is the v0.8.0 engine behind the current probe; the candidate is ever
 since. These numbers are not comparable with the uncontrolled macOS runs of the same
 jobs.
 
+The shapes where the pool gives roots back, which this tree hardly has, are measured in
+`docs/project/experiments/evidence/exp-253/pool-shapes.txt`, with peak memory.
+
 ## Results
 
 Medians, v0.8.0 → candidate, then the paired median change and its 95% interval.
