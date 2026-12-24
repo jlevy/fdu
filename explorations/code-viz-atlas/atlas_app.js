@@ -254,16 +254,19 @@
     return typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   }
 
-  // Smooth cubic-bezier-like ease-out curve matching metabrowser's 150-180ms motion feel
-  function easeOutCubic(t) {
-    const u = 1 - Math.max(0, Math.min(1, t));
-    return 1 - u * u * u;
-  }
-
   function boot() {
     const dataEl = document.getElementById("atlas-data");
     if (!dataEl) return;
-    const DATASETS = JSON.parse(dataEl.textContent || "{}");
+    let DATASETS = {};
+    try {
+      DATASETS = JSON.parse(dataEl.textContent || "{}");
+    } catch (err) {
+      const stack = document.getElementById("plates-stack");
+      if (stack) {
+        stack.innerHTML = `<div class="src-notice-bar" style="margin:24px">Failed to parse embedded atlas dataset: ${escHtml(err && err.message ? err.message : String(err))}</div>`;
+      }
+      return;
+    }
 
     let activeDsKey = "fdu_full";
     let isDark = false;
@@ -335,6 +338,7 @@
     // ── Lazy Full-Document Content Provider (Gzipped Offline Archive / Live Hook) ─
     let contentArchivePromise = null;
     let contentArchiveCache = null;
+    let contentArchiveError = null;
 
     async function loadContentArchive() {
       if (contentArchiveCache) return contentArchiveCache;
@@ -342,22 +346,27 @@
       contentArchivePromise = (async () => {
         const el = document.getElementById("atlas-content-gz");
         const b64 = (el && el.textContent || "").trim();
-        if (!b64) { contentArchiveCache = {}; return contentArchiveCache; }
+        if (!b64) { contentArchiveCache = {}; contentArchiveError = null; return contentArchiveCache; }
+        if (typeof DecompressionStream !== "function") {
+          contentArchiveError = "Browser does not support DecompressionStream('gzip'); showing extracted skeletons.";
+          contentArchivePromise = null;
+          return {};
+        }
         try {
           const bin = atob(b64);
           const bytes = new Uint8Array(bin.length);
           for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          if (typeof DecompressionStream === "function") {
-            const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
-            const txt = await new Response(stream).text();
-            contentArchiveCache = JSON.parse(txt);
-            return contentArchiveCache;
-          }
+          const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+          const txt = await new Response(stream).text();
+          contentArchiveCache = JSON.parse(txt);
+          contentArchiveError = null;
+          return contentArchiveCache;
         } catch (err) {
+          contentArchiveError = `Embedded source archive could not be decompressed (${err && err.message ? err.message : "unknown error"}); showing extracted skeleton.`;
           console.warn("Failed to decompress embedded full-content archive:", err);
+          contentArchivePromise = null;
+          return {};
         }
-        contentArchiveCache = {};
-        return contentArchiveCache;
       })();
       return contentArchivePromise;
     }
@@ -490,7 +499,7 @@
       out = out
         .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
         .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
-        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<span style="color:var(--accent);text-decoration:underline;text-underline-offset:2px">$1</span>');
+        .replace(/\[([^\]]+)\]\(((?:[^()\s]+|\([^()\s]*\))+)\)/g, '<span style="color:var(--accent);text-decoration:underline;text-underline-offset:2px">$1</span>');
       return out.replace(/\x00C(\d+)\x00/g, (_, idx) => codeSlots[Number(idx)] || "");
     }
 
@@ -1147,6 +1156,7 @@
       }, { passive: true });
     }
 
+    let anchorHighlightTimer = null;
     function jumpToReaderAnchor(targetId, lineNum) {
       if (activeCodePager && activeCodePager.mode === "plain" && lineNum > 0) {
         scrollReaderToLine(lineNum);
@@ -1162,7 +1172,11 @@
       const cls = targetId.startsWith("L") ? "src-row-target" : "md-sec-target";
       readerMain.querySelectorAll(`.${cls}`).forEach((n) => n.classList.remove(cls));
       el.classList.add(cls);
-      setTimeout(() => el.classList.remove(cls), 1600);
+      if (anchorHighlightTimer != null) clearTimeout(anchorHighlightTimer);
+      anchorHighlightTimer = setTimeout(() => {
+        anchorHighlightTimer = null;
+        el.classList.remove(cls);
+      }, 1600);
     }
 
     function runFlipExpand(originRect) {
@@ -1270,6 +1284,12 @@
       } else {
         mountFullCodeViewer(rawText, f, ds);
       }
+      if (rawText == null && contentArchiveError) {
+        const notice = document.createElement("div");
+        notice.className = "src-notice-bar";
+        notice.textContent = contentArchiveError;
+        readerMain.prepend(notice);
+      }
       readerMain.scrollTop = 0;
 
       // Render left-hand synchronized minimap from the ACTUAL full rawText!
@@ -1345,6 +1365,14 @@
       readerOpen = false;
       readerActiveFile = null;
       activeCodePager = null;
+      if (tileRibbon) {
+        tileRibbon.dispose();
+        tileRibbon = null;
+      }
+      if (readerMinimapCanvas) {
+        readerMinimapCanvas.width = 0;
+        readerMinimapCanvas.height = 0;
+      }
       if (readerCard && readerLastOrigin && !prefersReducedMotion()) {
         const dst = readerCard.getBoundingClientRect();
         if (dst.width && dst.height) {
@@ -1406,7 +1434,6 @@
     const POINTER_CLEAR = 14;
     let lastThumbKey = null;
     let activeHitKey = null;
-    let activeAnchorKey = null;
     let activeDockSlot = null;
     let currentHoverFileIdx = null;
     let panelHovered = false;
@@ -1462,7 +1489,6 @@
       setHoverPinned(false);
       hoverPanel.classList.remove("is-vis");
       activeHitKey = null;
-      activeAnchorKey = null;
       activeDockSlot = null;
       currentHoverFileIdx = null;
       lastThumbKey = null;
@@ -1616,6 +1642,7 @@
       const fallbackCtx = canvas.getContext("2d");
       let lastCtrl = null;
       let repaintRaf = null;
+      let leaveTimer = null;
       let repaintQueued = false;
       let destroyed = false;
       const repaintFn = () => {
@@ -1882,8 +1909,10 @@
         if (hoverPinned || panelHovered) return;
         scheduleHideHover(260);
         // Keep active mark highlighted during the brief crossing onto #hover-panel; clear if it actually hides
-        setTimeout(() => {
-          if (!panelHovered && !hoverPinned && !hoverPanel.classList.contains("is-vis")) {
+        if (leaveTimer != null) clearTimeout(leaveTimer);
+        leaveTimer = setTimeout(() => {
+          leaveTimer = null;
+          if (!destroyed && !panelHovered && !hoverPinned && !hoverPanel.classList.contains("is-vis")) {
             if (st.hoverId != null || st.hoverIdx != null) {
               st.hoverId = null;
               st.hoverIdx = null;
@@ -1950,6 +1979,10 @@
         destroy: () => {
           if (destroyed) return;
           destroyed = true;
+          if (leaveTimer != null) {
+            clearTimeout(leaveTimer);
+            leaveTimer = null;
+          }
           if (compositor) compositor.destroy();
           if (repaintRaf != null) {
             cancelAnimationFrame(repaintRaf);
@@ -2107,6 +2140,7 @@
     modalBg.addEventListener("click", (ev) => { if (ev.target === modalBg) closeModal(); });
     window.addEventListener("keydown", (ev) => {
       if (ev.key !== "Escape") return;
+      if (vdDrawer && vdDrawer.classList.contains("is-open")) { toggleVizDocDrawer(false); return; }
       if (readerOpen) { closeFileReader(); return; }
       if (hoverPinned) { hideHoverNow(); return; }
       if (modalPlate) closeModal();

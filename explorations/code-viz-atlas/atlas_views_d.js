@@ -974,7 +974,7 @@
     rrect(ctx, pillX, pillY, pillW, 15, 7);
     ctx.fillStyle = pal.accent;
     ctx.fill();
-    ctx.fillStyle = "#ffffff";
+    ctx.fillStyle = pal.isDark ? "#0f172a" : "#ffffff";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(pillTxt, pillX + pillW / 2, pillY + 7.5);
