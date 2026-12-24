@@ -24,7 +24,7 @@ mod content_model;
 mod content_unit_sets_tests;
 
 #[cfg(test)]
-pub(crate) use content_analysis::ANALYSIS_WORKERS;
+pub(crate) use content_analysis::{ANALYSIS_READERS, ANALYSIS_WORKERS};
 pub use content_analysis::{AnalysisReport, AnalyzerCoverage, analyze_index};
 pub(crate) use content_analysis::{
     MARKDOWN_EXACT_BYTES, VerifiedSourceRefusal, analyze_index_observed, read_verified_source_into,

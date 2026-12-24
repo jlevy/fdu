@@ -6741,5 +6741,11 @@ mod tests {
             .get(&many)
             .copied();
         assert_eq!(ran, Some(2), "promoted part-way through");
+        let read = crate::content::ANALYSIS_READERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&many)
+            .copied();
+        assert_eq!(read, Some(2), "both workers read");
     }
 }

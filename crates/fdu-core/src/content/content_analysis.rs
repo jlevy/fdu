@@ -69,6 +69,13 @@ pub(crate) static ANALYSIS_WORKERS: std::sync::Mutex<
     std::collections::BTreeMap<std::path::PathBuf, usize>,
 > = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+/// The worker threads that read at least one candidate in each root's last analysis pass,
+/// by the root's path: a test seam for how many a promoted pass actually started.
+#[cfg(test)]
+pub(crate) static ANALYSIS_READERS: std::sync::Mutex<
+    std::collections::BTreeMap<std::path::PathBuf, usize>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
 /// Operational counters from one content-analysis pass.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[non_exhaustive]
@@ -341,6 +348,11 @@ fn analyze_candidates(
     let (sender, results) = mpsc::sync_channel(most.saturating_mul(2).max(1));
     #[cfg(test)]
     let root = index.root_path().to_path_buf();
+    #[cfg(test)]
+    ANALYSIS_READERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(root.clone(), 0);
 
     std::thread::scope(|scope| {
         // Owned here, so that if this thread panics the results close as it unwinds, and a
@@ -348,15 +360,27 @@ fn analyze_candidates(
         let results = results;
         let spawn = |sender: mpsc::SyncSender<WorkerMessage>| {
             let queue = &queue;
+            #[cfg(test)]
+            let root = &root;
             scope.spawn(move || {
                 let worker = Stopping(sender);
                 let _counter_guard = crate::counters::thread_flush_guard();
                 let mut scratch = WorkerScratch::new();
+                #[cfg(test)]
+                let mut read = false;
                 loop {
                     // The lock is released at the end of this statement, before the read.
                     let next =
                         queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recv();
                     let Ok(candidate) = next else { break };
+                    #[cfg(test)]
+                    if !std::mem::replace(&mut read, true) {
+                        *ANALYSIS_READERS
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .entry(root.clone())
+                            .or_default() += 1;
+                    }
                     let size = candidate.attrs.size;
                     let analyzed = analyze_candidate(
                         types,
