@@ -99,6 +99,7 @@ Prefer the doc comment: it is what the next person editing the value will read.
 | `macos_bulk::BUFFER_BYTES` | 64 KiB | M1 Pro; 256 KiB refuted (exp-029/039) | Not applicable — macOS only |
 | `linux_dents::CHUNK_BYTES` | 64 KiB | Never measured; mirrors `macos_bulk::BUFFER_BYTES`, twice glibc’s 32 KiB `readdir` request | **None yet.** H169 phase 1 measures the reader, not this size |
 | `content_analysis::READ_CHUNK_BYTES` | 64 KiB | M1 Pro, 307–2,001-entry trees; deciding-scale metabrowser read-call mix ~2/file (exp-121) | **None.** A larger chunk cannot clear 3% wall: almost every admitted file is already one data read plus EOF |
+| `POOLED_ROOTS_PER_WORKER`, `POOLED_ROOT_ENTRIES`, `POOLED_ROOT_BYTES` | 8, 256, 1 MiB | Shared 4-vCPU Linux VM, warm (`H222`) | Chosen here, on an uncontrolled host; macOS and Windows inherit them |
 | Global allocator | system | Never chosen by measurement | Measured, not adopted. mimalloc wins **only the aggregate tier** (−23.0% [−28.4%, −16.7%]); the index tier and snapshot load both span zero. Costs +139% peak RSS on that tier and is unmeasured on macOS, where the system allocator differs. See H74/H85 |
 
 ### The adaptive threshold is the clearest suspected mismatch

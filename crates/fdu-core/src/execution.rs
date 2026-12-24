@@ -1261,8 +1261,9 @@ pub fn prepare_capture(request: &RootsRequest, delivery: &Delivery) -> Result<Pr
 /// is as low as keeps small roots pooled: 570 of 586 crates hold no more. An attempt that
 /// lists this many costs less than a small root saves by being pooled, which is what lets
 /// the pool weigh attempts given back against those kept. With 4 tiny roots and then 28
-/// just past the cap on a 4-CPU Linux host, a cap of 1,024 took 1.22 of v0.8.0's CPU time
-/// and this one 1.04 (`H222`).
+/// just past the cap, a cap of 1,024 took 1.22 of v0.8.0's CPU time, and this one 1.03
+/// [1.00, 1.08] for the same wall time within noise (`H222`). Measured on a shared 4-CPU
+/// Linux VM; macOS and Windows inherit it.
 const POOLED_ROOT_ENTRIES: u64 = 256;
 
 /// Roots per worker below which a report runs its roots in turn, as v0.8.0 did.
@@ -1270,17 +1271,19 @@ const POOLED_ROOT_ENTRIES: u64 = 256;
 /// The pool pays off only where many small roots would each start a walk of their own,
 /// and the attempts it gives back are a smaller part of the run the more roots it has. On
 /// a 4-CPU Linux host, 32 crates as roots took 0.33 of v0.8.0's time, and 32 roots just
-/// past the entry cap 0.98; at 4 per worker and a cap of 1,024 entries, 16 roots just past
-/// it took 1.10 (`H222`).
+/// past the entry cap the same time within noise; at 4 per worker and a cap of 1,024
+/// entries, 16 roots just past it took 1.10 (`H222`). Inherited on other platforms.
 const POOLED_ROOTS_PER_WORKER: usize = 8;
 
 /// Apparent bytes a pooled attempt may analyze on its one worker before it gives its root
 /// back to be analyzed with the caller's own workers ([`crate::within_analysis_cap`]).
 ///
 /// A root of few entries can hold more content than one worker should read while the
-/// others wait: claimed last beside 15 tiny roots, a root of 3.8 MB took 1.33 of v0.8.0's
-/// time under a cap of 4 MiB, and one of 1 MB 1.04 under this one. The file count needs no
-/// cap of its own, as a kept root has at most [`POOLED_ROOT_ENTRIES`] entries.
+/// others wait: claimed last beside 15 tiny roots, when so few were pooled, a root of
+/// 3.8 MB took 1.33 of v0.8.0's time under a cap of 4 MiB. Beside 31 tiny ones, a root of
+/// 1 MB, which this cap keeps, took 0.78 of it in 100 files and 0.55 in one, on a 4-CPU
+/// Linux host; other platforms inherit it. The file count needs no cap of its own, as a
+/// kept root has at most [`POOLED_ROOT_ENTRIES`] entries.
 pub(crate) const POOLED_ROOT_BYTES: u64 = 1 << 20;
 
 struct RootsRun {
@@ -1419,6 +1422,9 @@ fn run_root_of_several(
 /// with the caller's own workers once the pool is done, in its place in the roots' order,
 /// as it runs every root the pool did not claim. So the roots are assembled exactly as the
 /// sequential route assembles them, and a large root costs at most its bounded attempt.
+/// Its walk runs beside the state of every root kept, later ones included: about 3 MB over
+/// v0.8.0's 10 MB with 400 roots of 219 entries. Pausing the pool at each root given back
+/// avoids that, and cost cold analysis of 586 crates 0.74 of v0.8.0's time instead of 0.63.
 ///
 /// Each attempt counts on a progress handle of its own, added to the caller's only when
 /// its root is kept, so a root given back is counted once and no counter moves back; the
@@ -6363,7 +6369,7 @@ mod tests {
         let large = 2 * POOLED_ROOT_ENTRIES + 7;
         let tree = Query { views: vec![ViewSpec::Tree], ..Query::default() };
         for vanished in [0, 3] {
-            let (_base, roots) = sized_roots(&layout(&[(1, large)]));
+            let (base, roots) = sized_roots(&layout(&[(1, large)]));
             fs::remove_dir_all(&roots.as_slice()[vanished].path).expect("vanish after validation");
             let (request, delivery) = roots_split(&roots, &config(CachePolicy::On, None), &tree);
             let caches = [(); 2].map(|()| tempfile::tempdir().expect("cache dir"));
@@ -6384,6 +6390,10 @@ mod tests {
                 snapshots_in(caches[1].path(), &roots),
                 "root {vanished}"
             );
+            if vanished == 0 {
+                // The pool begins with one attempt, so none is running to finish beside it.
+                assert_eq!(attempts_under(base.path()), [(0, false)], "none after a failure");
+            }
         }
     }
 

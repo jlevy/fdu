@@ -82,8 +82,13 @@ commands, and prioritized Linux queue so a fresh agent session can execute Tier 
    one is kept, and stops once more are given back than kept, or one for each worker in
    a row. So also confirm that 32 to 64 roots just past the entry cap, alone or after a
    few tiny ones (the worst cases, one attempt or about two for each worker wasted), a
-   large root first, last, or among 39 tiny ones, and a root of a few large files beside
-   15 tiny ones are no slower than v0.8.0, with and without `--analyze code`.
+   large root first, last, or among 39 tiny ones, small roots alternating with ones just
+   past the cap, and 31 tiny roots with one of just under 1 MiB last are no slower than
+   v0.8.0, with and without `--analyze code`. A large root second among 400 small ones
+   holds about 3 MB more than v0.8.0 in the summary view, which is accepted for the
+   speed; confirm it stays about that.
+   Read peak memory through a small launcher such as `/usr/bin/time`: a child started
+   from Python reports the interpreter’s own memory when it is the larger.
 4. **Arena & `Slot` peak RSS under glibc (`H216`–`H219`):** Verify `warm-snapshot-load`,
    `warm-revalidate`, `cold-scan-index`, and `opened-discovery` peak RSS on Linux glibc
    malloc (size-class rounding and `M_MMAP_THRESHOLD` differ from macOS `libmalloc`).
