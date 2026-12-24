@@ -1163,8 +1163,10 @@
     const hovId = state.hoverId;
     const placedLabels = [];
 
-    // Draw largest packages underneath so small hot packages stay hoverable!
+    // Draw largest packages underneath so small hot packages stay hoverable,
+    // and promote the currently hovered package + its label last on top!
     const ordered = shownPkgs.slice().sort((a, b) => b.loc - a.loc);
+    let hoveredPt = null;
     for (const pk of ordered) {
       const px = padL + (pk.avgD / maxD) * plotW;
       const py = padT + plotH - (Math.log2((pk.prs || 0) + 1) / maxLogPr) * plotH;
@@ -1173,19 +1175,23 @@
       const isHov = hovId === `m5:p:${pk.i}`;
       const isFresh = timeT < 0.999 && Math.abs(pk.bt - timeT) < 0.04;
 
+      pts.push({ pk, x: px, y: py, r });
+      if (isHov) {
+        hoveredPt = { pk, x: px, y: py, r, cCol };
+        continue;
+      }
+
       ctx.beginPath();
-      ctx.arc(px, py, isHov ? r + 2.5 : r, 0, Math.PI * 2);
-      ctx.fillStyle = isHov ? hoverShade(cCol, pal.isDark) : hexA(cCol, pal.isDark ? 0.68 : 0.64);
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fillStyle = hexA(cCol, pal.isDark ? 0.68 : 0.64);
       ctx.fill();
-      ctx.strokeStyle = isHov ? pal.text : isFresh ? "#f59e0b" : hexA(cCol, 0.95);
-      ctx.lineWidth = isHov ? 2.2 : isFresh ? 1.8 : 0.8;
+      ctx.strokeStyle = isFresh ? "#f59e0b" : hexA(cCol, 0.95);
+      ctx.lineWidth = isFresh ? 1.8 : 0.8;
       ctx.stroke();
 
-      pts.push({ pk, x: px, y: py, r });
-
       // Label top landmark packages without overlaps
-      if ((r >= 8.5 || pk.prs >= 350 || isHov) && placedLabels.length < 22) {
-        ctx.font = `${isHov ? 700 : 600} 9px ${pal.fontSans}`;
+      if ((r >= 8.5 || pk.prs >= 350) && placedLabels.length < 22) {
+        ctx.font = `600 9px ${pal.fontSans}`;
         const tw = ctx.measureText(pk.id).width;
         const lx = px + r + 4;
         const ly = py;
@@ -1197,6 +1203,32 @@
           ctx.fillText(pk.id, lx, ly);
         }
       }
+    }
+
+    // Paint the active hovered circle + pill label last on top so dense clusters never occlude it
+    if (hoveredPt) {
+      const { pk, x: px, y: py, r, cCol } = hoveredPt;
+      const hr = r + 2.5;
+      ctx.beginPath();
+      ctx.arc(px, py, hr, 0, Math.PI * 2);
+      ctx.fillStyle = hoverShade(cCol, pal.isDark);
+      ctx.fill();
+      ctx.strokeStyle = pal.text;
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+
+      ctx.font = `700 9.5px ${pal.fontSans}`;
+      const tw = ctx.measureText(pk.id).width;
+      const lx = px + hr + 5 + tw + 8 < padL + plotW ? px + hr + 5 : Math.max(padL + 4, px - hr - 5 - tw - 8);
+      ctx.fillStyle = pal.surface;
+      ctx.fillRect(lx - 3, py - 8, tw + 6, 16);
+      ctx.strokeStyle = pal.borderStrong;
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(lx - 3, py - 8, tw + 6, 16);
+      ctx.fillStyle = pal.text;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(pk.id, lx, py);
     }
 
     // Bottom 32%: Synchronized CodeRiver Playhead Strip!

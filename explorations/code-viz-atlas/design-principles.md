@@ -93,13 +93,13 @@ VizDoc preview cards on dense canvases (`tooltip_dock.js`):
 - **Zero Magnetic Repulsion:** Pointer-exclusion (`14 px` clearance) applies only on
   initial reveal and on genuine colliding-item slot flips—never while staying on the
   active item or approaching the tooltip border to hover or click it.
-- **Safe-Triangle Hover Corridor (`safePolygon`):** Moving from the active item toward
-  the docked tooltip inside the trapezoid corridor spanning the origin (`±14 px` buffer)
-  to the tooltip’s silhouette corners (`+16 px` halo) freezes focus and canvas
-  highlights across intervening items so you can always glide onto the tooltip and click
-  its VizDoc thumbnail.
-  Moving perpendicular or away from the tooltip, or pausing motionless on a new item for
-  `> 220 ms`, releases the lock cleanly.
+- **Velocity-Gated Safe-Triangle Hover Corridor (`safePolygon`):** During brisk radial
+  flight (`>= 200 px/s`) from the active item toward the docked tooltip inside the
+  trapezoid corridor (`±14 px` origin buffer to `+16 px` panel halo)—even after an
+  arbitrary reading pause—focus and canvas highlights stay frozen across intervening
+  items so you can always glide onto the tooltip and click its VizDoc thumbnail.
+  Non-advancing hops stay instant (`0 ms`), gentle browsing hops inside the cone release
+  within `~32 ms`, and pulling away or pausing motionless releases within `<= 55 ms`.
 - **Click-to-Pin and Direct Drill:** Clicking the thumbnail opens the full Reader
   immediately; pinning (`atlas_app.js`) or `Esc` gives explicit manual control.
 

@@ -205,35 +205,41 @@
       const result = cfg.paint(nextCtx);
       hasPainted = true;
 
-      const curve = mode === "layout" ? easeReveal : easeCss;
-      let t0 = null;
+      // Fast-pickup ease-out curve (--motion-reveal) + immediate first-frame blend
+      // so hover highlights respond on frame 1 (zero double-rAF dead time) while
+      // decelerating smoothly over the full token duration.
+      const curve = easeReveal;
+      const stepSeed = Math.min(16, duration * 0.25);
+      const drawBlend = (alpha) => {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, tw, th);
+        if (alpha < 1) {
+          ctx.globalAlpha = 1;
+          ctx.drawImage(prevBuf, 0, 0);
+          ctx.globalAlpha = alpha;
+          ctx.drawImage(nextBuf, 0, 0);
+          ctx.globalAlpha = 1;
+        } else {
+          ctx.globalAlpha = 1;
+          ctx.drawImage(nextBuf, 0, 0);
+        }
+      };
 
-      // Keep the prior frame cleanly onscreen until the first rAF tick so frame 1
-      // never flashes or suffers performance.now() vs rAF clock-origin skew.
+      drawBlend(curve(Math.min(0.99, stepSeed / duration)));
+
+      let t0 = null;
       const step = (now) => {
         if (destroyed) {
           animRaf = null;
           return;
         }
-        if (t0 === null) t0 = now;
-        // Start slightly past 0 on the very first rAF tick (~1 frame elapsed) so
-        // hover feedback is immediately perceptible while still easing smoothly!
-        const elapsed = Math.max(8, now - t0 + 8);
+        if (t0 === null) t0 = now - stepSeed * 2;
+        const elapsed = Math.max(stepSeed * 2, now - t0);
         const p = Math.min(1, elapsed / duration);
-        const a = curve(p);
-
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.clearRect(0, 0, tw, th);
+        drawBlend(p < 1 ? curve(p) : 1);
         if (p < 1) {
-          ctx.globalAlpha = 1;
-          ctx.drawImage(prevBuf, 0, 0);
-          ctx.globalAlpha = a;
-          ctx.drawImage(nextBuf, 0, 0);
-          ctx.globalAlpha = 1;
           animRaf = raf(step);
         } else {
-          ctx.globalAlpha = 1;
-          ctx.drawImage(nextBuf, 0, 0);
           animRaf = null;
         }
       };

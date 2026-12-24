@@ -78,7 +78,7 @@ test("createStageCompositor runs multi-frame hover & layout cross-dissolves and 
   assert.deepEqual(api0, { tag: "init" });
   assert.equal(comp.isAnimating(), false);
 
-  // Subsequent hover schedules smooth multi-frame cross-dissolve (0 < alpha < 1 intermediate frames)
+  // Subsequent hover paints frame-1 pickup immediately (zero double-rAF lag) and schedules smooth multi-frame cross-dissolve
   onscreen.ops.length = 0;
   comp.render({
     tw: 400,
@@ -90,6 +90,9 @@ test("createStageCompositor runs multi-frame hover & layout cross-dissolves and 
     },
   });
   assert.equal(comp.isAnimating(), true);
+  const frame1Alphas = onscreen.ops.filter((o) => o.op === "drawImage" && o.alpha > 0 && o.alpha < 1).map((o) => o.alpha);
+  assert.equal(frame1Alphas.length, 1, "must paint an immediate frame-1 blend with zero extra rAF dead-time");
+  assert.ok(frame1Alphas[0] >= 0.25 && frame1Alphas[0] < 0.7, `expected crisp frame-1 pickup alpha, got ${frame1Alphas[0]}`);
 
   // Step through 3 frames at 0ms, 45ms, 130ms
   const runTick = (ts) => {

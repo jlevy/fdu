@@ -433,7 +433,7 @@
   let hoverPanelHovered = false;
   const POINTER_CLEAR = 14;
   const VP_MARGIN = 12;
-  const corridorGuard = TD ? TD.createCorridorGuard({ dwellMs: 220 }) : null;
+  const corridorGuard = TD ? TD.createCorridorGuard({ dwellMs: 55 }) : null;
 
   function getHoverPanelRect() {
     if (!hoverPanel || !hoverPanel.classList.contains("is-vis")) return null;

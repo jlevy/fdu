@@ -253,20 +253,27 @@
   }
 
   /**
-   * Stateful Safe-Triangle Corridor guard that prevents intervening canvas items
-   * from stealing tooltip focus while the user moves from the active item toward
-   * the docked tooltip to hover or click its expandable VizDoc content.
+   * Stateful velocity-gated Safe-Triangle Corridor guard that prevents intervening
+   * canvas items from stealing tooltip focus during brisk flight toward the docked
+   * tooltip (even after an arbitrary reading pause), while keeping non-advancing
+   * moves instant (0ms), gentle browsing hops fast (~32ms), and pauses <=55ms.
    */
   function createCorridorGuard(opts) {
     const o = opts || {};
     const panelPad = o.panelPad != null ? o.panelPad : DEFAULT_PANEL_PAD;
     const originBuffer = o.originBuffer != null ? o.originBuffer : DEFAULT_ORIGIN_BUFFER;
-    const pullAwayPx = o.pullAwayPx != null ? o.pullAwayPx : 24;
-    const dwellMs = o.dwellMs != null ? o.dwellMs : 220;
-    const maxTravelMs = o.maxTravelMs != null ? o.maxTravelMs : 1200;
+    const pullAwayPx = o.pullAwayPx != null ? o.pullAwayPx : 18;
+    const dwellMs = o.dwellMs != null ? o.dwellMs : 55;
+    const maxTravelMs = o.maxTravelMs != null ? o.maxTravelMs : 900;
+    const minFlightSpeed = o.minFlightSpeed != null ? o.minFlightSpeed : 0.20; // px/ms (200 px/s) sustained toward panel
+    const nearHaloPx = o.nearHaloPx != null ? o.nearHaloPx : 44;
     const nowFn = typeof o.nowFn === "function" ? o.nowFn : () => Date.now();
 
     let originPt = null;
+    let originDist = Infinity;
+    let prevTime = 0;
+    let prevDist = Infinity;
+    let slowStreak = 0;
     let corridorStart = 0;
     let lastAdvanceAt = 0;
     let minDist = Infinity;
@@ -282,17 +289,26 @@
     function reset() {
       cancelDwell();
       originPt = null;
+      originDist = Infinity;
+      prevTime = 0;
+      prevDist = Infinity;
+      slowStreak = 0;
       corridorStart = 0;
       lastAdvanceAt = 0;
       minDist = Infinity;
     }
 
-    function noteOnActiveItem(ptr, panelRect) {
+    function noteOnActiveItem(ptr, panelRect, nowOverride) {
       cancelDwell();
+      const now = nowOverride != null ? nowOverride : nowFn();
       if (ptr && Number.isFinite(ptr.x) && Number.isFinite(ptr.y)) {
         originPt = { x: ptr.x, y: ptr.y };
-        minDist = panelRect ? distPointToRect(ptr.x, ptr.y, panelRect) : Infinity;
+        originDist = panelRect ? distPointToRect(ptr.x, ptr.y, panelRect) : Infinity;
+        prevTime = now;
+        prevDist = originDist;
+        minDist = originDist;
       }
+      slowStreak = 0;
       corridorStart = 0;
       lastAdvanceAt = 0;
     }
@@ -302,10 +318,13 @@
       const now = nowOverride != null ? nowOverride : nowFn();
       const dist = distPointToRect(ptr.x, ptr.y, panelRect);
 
-      // Inside or right at the tooltip border halo: always hold steady so the user can enter
+      // Inside or right at the tooltip border halo: always hold steady so the user can enter cleanly
       if (dist <= panelPad) {
         if (!corridorStart) corridorStart = now;
         lastAdvanceAt = now;
+        prevTime = now;
+        prevDist = dist;
+        slowStreak = 0;
         if (dist < minDist) minDist = dist;
         return true;
       }
@@ -315,12 +334,27 @@
         return false;
       }
 
+      // First step leaving the active item: never divide by the reading-pause interval!
+      // Engage only if actually moving closer to the docked tooltip (or inside nearHaloPx);
+      // sideways/non-advancing hops inside the origin buffer stay 0ms instant.
       if (!corridorStart) {
+        if (dist >= originDist - 1 && dist > nearHaloPx) {
+          reset();
+          return false;
+        }
         corridorStart = now;
         lastAdvanceAt = now;
-        minDist = dist;
+        prevTime = now;
+        prevDist = dist;
+        minDist = Math.min(minDist, dist);
+        slowStreak = 0;
         return true;
       }
+
+      const dt = Math.max(1, now - prevTime);
+      const radialSpeed = Number.isFinite(prevDist) ? (prevDist - dist) / dt : 0;
+      prevTime = now;
+      prevDist = dist;
 
       // User reversed course away from the tooltip: release immediately
       if (dist > minDist + pullAwayPx) {
@@ -328,10 +362,18 @@
         return false;
       }
 
-      // User is making forward progress toward the tooltip: refresh dwell timer
-      if (dist < minDist - 1.5) {
+      // Sustained brisk radial flight toward the tooltip: keep locked cleanly
+      if (dist < minDist - 0.5 && radialSpeed >= minFlightSpeed) {
         minDist = dist;
         lastAdvanceAt = now;
+        slowStreak = 0;
+      } else if (dist > nearHaloPx) {
+        // Gentle browsing or decelerating onto an intermediate circle/item: release promptly (~32ms)
+        slowStreak++;
+        if (now - corridorStart >= 24 && slowStreak >= 2 && radialSpeed < minFlightSpeed) {
+          reset();
+          return false;
+        }
       }
 
       // User lingered inside the corridor without advancing toward the tooltip
@@ -350,7 +392,7 @@
         dwellTimer = null;
         reset();
         onBreak();
-      }, customMs != null ? customMs : dwellMs + 10);
+      }, customMs != null ? customMs : dwellMs + 8);
     }
 
     return {

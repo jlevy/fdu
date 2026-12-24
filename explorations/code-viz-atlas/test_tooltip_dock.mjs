@@ -127,14 +127,15 @@ test("computeDockSlot handles narrow 760px viewports cleanly using bottom corner
   assert.equal(TD.rectOverlapsPoint(slot.x, slot.y, 518, 260, ptr.x, ptr.y, 14), false);
 });
 
-test("createCorridorGuard freezes across a 20-step trajectory toward panel, breaks on pull-away and dwell", () => {
+test("createCorridorGuard freezes brisk flight even after a reading pause, releases gentle hops in ~32ms, and breaks pauses in <=55ms", () => {
   let t = 1000;
-  const guard = TD.createCorridorGuard({ nowFn: () => t, dwellMs: 220 });
+  const guard = TD.createCorridorGuard({ nowFn: () => t, dwellMs: 55 });
   const panel = { left: 760, top: 140, right: 1240, bottom: 400 };
   const start = { x: 180, y: 310 };
   guard.noteOnActiveItem(start, panel);
 
-  // 20-step smooth trajectory crossing intervening items directly into panel
+  // 1. User pauses 600ms reading the tooltip, then takes a brisk 20-step flight into panel!
+  t += 600;
   for (let step = 1; step <= 20; step++) {
     t += 16;
     const f = step / 20;
@@ -143,21 +144,43 @@ test("createCorridorGuard freezes across a 20-step trajectory toward panel, brea
     assert.equal(
       guard.shouldFreeze({ x: px, y: py }, panel),
       true,
-      `step ${step} toward panel must remain frozen`
+      `step ${step} during brisk flight after reading pause must remain frozen`
     );
   }
 
-  // Pull-away releases immediately
+  // 2. Non-advancing sideways hop inside origin buffer -> 0ms delay!
+  guard.noteOnActiveItem(start, panel);
+  t += 16;
+  assert.equal(
+    guard.shouldFreeze({ x: 180, y: 302 }, panel),
+    false,
+    "non-advancing sideways hop must switch immediately with 0ms freeze"
+  );
+
+  // 3. Gentle slow browsing hop inside cone (e.g. creeping onto adjacent scatter circles at ~100 px/s) -> releases within ~32ms!
+  guard.noteOnActiveItem(start, panel);
+  t += 300;
+  assert.equal(guard.shouldFreeze({ x: 184, y: 309 }, panel), true, "step 1 enters provisionally");
+  t += 16;
+  assert.equal(guard.shouldFreeze({ x: 185.5, y: 309 }, panel), true, "slow sample 1");
+  t += 16;
+  assert.equal(
+    guard.shouldFreeze({ x: 187, y: 309 }, panel),
+    false,
+    "gentle browsing hop (<200 px/s) must release cleanly by ~32ms"
+  );
+
+  // 4. Pull-away releases immediately
   guard.noteOnActiveItem(start, panel);
   t += 16;
   assert.equal(guard.shouldFreeze({ x: 360, y: 280 }, panel), true);
   t += 16;
-  assert.equal(guard.shouldFreeze({ x: 300, y: 290 }, panel), false, "pulling away by >24px must break corridor lock");
+  assert.equal(guard.shouldFreeze({ x: 300, y: 290 }, panel), false, "pulling away must break corridor lock");
 
-  // Pausing motionless inside corridor releases after dwellMs
+  // 5. Pausing motionless inside corridor releases promptly after dwellMs (55ms)
   guard.noteOnActiveItem(start, panel);
   t += 16;
   assert.equal(guard.shouldFreeze({ x: 320, y: 290 }, panel), true);
-  t += 260;
-  assert.equal(guard.shouldFreeze({ x: 321, y: 290 }, panel), false, "lingering without advancing must break lock after dwellMs");
+  t += 65;
+  assert.equal(guard.shouldFreeze({ x: 321, y: 290 }, panel), false, "lingering without advancing must break lock within ~55ms");
 });

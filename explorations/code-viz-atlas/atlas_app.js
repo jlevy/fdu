@@ -1413,7 +1413,7 @@
     let hoverPinned = false;
     let lastPos = null;
     let hideTimer = null;
-    const corridorGuard = TD ? TD.createCorridorGuard({ dwellMs: 220 }) : null;
+    const corridorGuard = TD ? TD.createCorridorGuard({ dwellMs: 55 }) : null;
 
     function getPanelRect() {
       if (!hoverPanel || !hoverPanel.classList.contains("is-vis")) return null;
