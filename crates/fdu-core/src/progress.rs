@@ -41,10 +41,9 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 ///
 /// A report over several roots runs each root's route on one handle, so the phase starts
 /// over at each root (`Loading` or `Scanning` again) while the counters keep adding, and
-/// the snapshot's `root` says how far through the roots the run is; the run ends at
-/// `Summarizing` once, after the last root. Roots that share the workers, one each, count
-/// on handles of their own, added to this one as each root finishes, so the counters then
-/// advance a root at a time and never count a walk twice.
+/// the snapshot's `root` says which root is being worked on; the run ends at
+/// `Summarizing` once, after the last root. Roots that share the workers, one each, add to
+/// the counters side by side, and each root's work is counted once.
 ///
 /// A watch start builds no answer through these phases and ends at its save, if it
 /// writes one. It then
@@ -154,7 +153,10 @@ pub struct ProgressSnapshot {
     ///
     /// A report over several roots counts them all on one handle, so the counters above
     /// are cumulative across roots and this is what says how far through them the run
-    /// is: the furthest root begun, which never moves back.
+    /// is. While several roots share the workers, one each, it is the furthest begun of
+    /// those still running; while one root has every worker, and no other runs, it is that
+    /// root. Either can be an earlier one than it named before. The counters never move
+    /// back.
     pub root: Option<(u64, u64)>,
 }
 
@@ -266,12 +268,11 @@ impl Progress {
     /// Record that a report over `count` roots has begun the root at zero-based
     /// `position`, unless it has begun a later one.
     ///
-    /// A pool of roots begins them out of order, and runs a root it gave back after later
-    /// ones, so the position only advances: a poller never sees it move back.
+    /// Roots that share the workers begin out of order, so beginning one never moves the
+    /// position back ([`Self::work_on_root`] is what does).
     pub(crate) fn enter_root(&self, position: usize, count: usize) {
-        let half = |value: usize| u64::try_from(value).unwrap_or(u64::MAX).min(u64::from(u32::MAX));
-        let count_low = half(count);
-        let packed = (half(position.saturating_add(1)) << 32) | count_low;
+        let count_low = Self::half(count);
+        let packed = Self::packed_root(position, count);
         let mut current = self.cells.root.0.load(Ordering::Relaxed);
         while current == 0 || (current & u64::from(u32::MAX)) != count_low || packed > current {
             match self.cells.root.0.compare_exchange_weak(
@@ -286,21 +287,31 @@ impl Progress {
         }
     }
 
-    /// Add everything `attempt` counted to this handle, and enter the phase it reached.
+    /// Record that the root at `position` of `count` is the one being worked on, wherever
+    /// the run has got to.
     ///
-    /// A pooled attempt at one of several roots counts on a handle of its own, added here
-    /// only once its root is kept: a root it gives back is counted once, by the walk that
-    /// keeps it, and no counter here ever moves back.
-    pub(crate) fn absorb(&self, attempt: &Self) {
-        let done = attempt.snapshot();
-        self.add_walked(done.directories, done.files, done.bytes, done.allocated);
-        if let Some((analyzed, candidates)) = done.analysis {
-            self.begin_analysis(candidates);
-            self.add_analyzed(analyzed);
-        }
-        if done.phase != ProgressPhase::Starting {
-            self.enter(done.phase);
-        }
+    /// For a root of several that has every worker while no other root runs
+    /// (`roots_pool::promote`), or that is still running when the root named has finished
+    /// (`roots_pool::Pool::finish`): it may be earlier than the furthest begun, and a poller
+    /// should be told which root the counters are moving for. Only the position moves; no
+    /// counter does.
+    pub(crate) fn work_on_root(&self, position: usize, count: usize) {
+        self.cells.root.0.store(Self::packed_root(position, count), Ordering::Relaxed);
+    }
+
+    /// Whether the root cell names the root at zero-based `position` of `count`.
+    pub(crate) fn names_root(&self, position: usize, count: usize) -> bool {
+        self.cells.root.0.load(Ordering::Relaxed) == Self::packed_root(position, count)
+    }
+
+    /// A count or position as the root cell's half holds it.
+    fn half(value: usize) -> u64 {
+        u64::try_from(value).unwrap_or(u64::MAX).min(u64::from(u32::MAX))
+    }
+
+    /// The root cell's value for `position` of `count`.
+    fn packed_root(position: usize, count: usize) -> u64 {
+        (Self::half(position.saturating_add(1)) << 32) | Self::half(count)
     }
 
     /// Begin a second pass at `phase`, with the walk counters back at zero.
@@ -433,7 +444,8 @@ mod tests {
         assert_eq!((snapshot.root, snapshot.analysis), (Some((2, 3)), Some((2, 7))));
         assert!(format!("{progress:?}").ends_with("analysis: Some((2, 7)), root: (2, 3) }"));
 
-        // A lower position entered after a higher one of the same run leaves it in place.
+        // A lower position entered after a higher one of the same run leaves it in place;
+        // the root being worked on alone moves it anywhere, and later roots move it on.
         let parallel = Progress::new();
         parallel.enter_root(5, 12);
         assert_eq!(parallel.snapshot().root, Some((5, 12)));
@@ -441,6 +453,10 @@ mod tests {
         assert_eq!(parallel.snapshot().root, Some((5, 12)));
         parallel.enter_root(9, 12);
         assert_eq!(parallel.snapshot().root, Some((9, 12)));
+        parallel.work_on_root(3, 12);
+        assert_eq!(parallel.snapshot().root, Some((3, 12)));
+        parallel.enter_root(10, 12);
+        assert_eq!(parallel.snapshot().root, Some((10, 12)));
     }
 
     #[test]

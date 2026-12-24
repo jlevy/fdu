@@ -384,8 +384,11 @@ impl ScanConfig {
     }
 
     /// Resolve the worker count for immutable-baseline reconciliation waves.
+    ///
+    /// The caller's count once a pooled root of several is promoted
+    /// ([`crate::roots_pool::scan_threads`]), as for every pool this resolves.
     fn reconciliation_worker_threads(&self) -> usize {
-        match self.threads {
+        match crate::roots_pool::scan_threads(self.threads) {
             Some(threads) => threads.clamp(1, MAX_SCAN_THREADS),
             None => std::thread::available_parallelism()
                 .map_or(1, std::num::NonZero::get)
@@ -400,8 +403,12 @@ impl ScanConfig {
     }
 
     /// Resolve the worker pool from one captured operating-system parallelism value.
+    ///
+    /// A pooled root of several runs with a configuration of one worker until it is
+    /// promoted, and with the caller's count from then on
+    /// ([`crate::roots_pool::scan_threads`]).
     fn worker_pool_for(&self, available_parallelism: usize) -> WorkerPool {
-        match self.threads {
+        match crate::roots_pool::scan_threads(self.threads) {
             Some(threads) => WorkerPool::fixed(threads.clamp(1, MAX_SCAN_THREADS)),
             None => automatic_worker_pool(available_parallelism),
         }
@@ -2080,7 +2087,16 @@ fn scan_internal(
         && diagnostics.is_none();
     #[cfg(not(target_os = "macos"))]
     let macos_inline_bulk = false;
-    if config.max_depth != Some(0) && (pool.initial > 1 || groups || macos_inline_bulk) {
+    // A pooled root of several walks inline on its one worker until it is promoted, which
+    // the serial walk below cannot do: the inline walk keeps the queue the caller's workers
+    // resume from ([`crate::roots_pool`]). A narrowed population walks serially on one
+    // worker however many the caller has, so it is never promoted.
+    let promotable = diagnostics.is_none()
+        && config.population == crate::query::IgnoredEntries::Include
+        && crate::roots_pool::may_promote();
+    if config.max_depth != Some(0)
+        && (pool.initial > 1 || groups || macos_inline_bulk || promotable)
+    {
         let report = scan_concurrent(
             root,
             config,
@@ -2090,8 +2106,8 @@ fn scan_internal(
             diagnostics.as_ref(),
             policy,
             sink_mode,
+            promotable,
         );
-        within_entry_cap(root, report.entries)?;
         return Ok((report, diagnostics.as_ref().map(|value| value.finish())));
     }
 
@@ -2118,7 +2134,6 @@ fn scan_internal(
         skip_dir_symlink_stat: sink_mode.skips_dir_symlink_stat(),
         one_filesystem: config.one_filesystem,
     };
-    let cap = entry_cap();
     // Every batch leaves through here, so the batch is where the serial walk reports
     // its progress: the handoff the consumer already pays for, never the entry.
     let mut emit = |ops: Vec<ObservationOp>, report: &mut ScanReport| {
@@ -2129,10 +2144,6 @@ fn scan_internal(
     };
 
     while let Some((rel_dir, depth, dir_dev)) = take_next(&mut queue, config.order) {
-        // Past this thread's entry cap the walk reads no further, and fails below.
-        if cap.is_some_and(|cap| report.entries > cap) {
-            break;
-        }
         let abs_dir = root.join(&rel_dir);
         if let Some(controls) = controls.as_mut() {
             let control_path = rel_dir.join(crate::control::CONTROL_FILE_NAME);
@@ -2257,7 +2268,6 @@ fn scan_internal(
     if let Some(diagnostics) = &diagnostics {
         diagnostics.record_queue_finish(0, 0);
     }
-    within_entry_cap(root, report.entries)?;
     Ok((report, diagnostics.as_ref().map(|value| value.finish())))
 }
 
@@ -2958,66 +2968,6 @@ pub(crate) fn multi_root_worker_budget(threads: Option<usize>) -> usize {
     }
 }
 
-std::thread_local! {
-    /// The cap this thread's walks run under ([`EntryCap`]), and whether one passed it.
-    static ENTRY_CAP: std::cell::Cell<(Option<u64>, bool)> =
-        const { std::cell::Cell::new((None, false)) };
-}
-
-/// A bound on the entries every walk on this thread reads while the guard lives: what
-/// lets a one-worker attempt at one of several roots hand a root too large for one worker
-/// back to the caller's own workers, rather than walk all of it (`attempt_roots`).
-///
-/// Operational, as [`ScanConfig::threads`] is: it decides whether a walk finishes, never
-/// what a finished walk observed, and a walk past it fails rather than returning part of
-/// the tree, so nothing it stopped can be taken for an answer. It is no field of
-/// [`ScanConfig`], so it is no part of the public configuration, of [`ScanScope`], or of
-/// any snapshot. Per thread, because a one-worker walk runs on the thread that asked for
-/// it: the inline walk ([`walk_inline_with`]), the serial walk in [`scan_internal`], and
-/// serial reconciliation each check it once per chunk or directory and stop past it, and
-/// every walk fails past it once it returns ([`within_entry_cap`]), a walk with workers of
-/// its own too, though nothing stops that one early.
-pub(crate) struct EntryCap {
-    outer: (Option<u64>, bool),
-}
-
-impl EntryCap {
-    /// Cap every walk on this thread at `limit` entries, the root not counted, until the
-    /// guard drops.
-    pub(crate) fn enter(limit: u64) -> Self {
-        Self { outer: ENTRY_CAP.replace((Some(limit), false)) }
-    }
-
-    /// Lift the cap, returning whether a walk under it passed it, and so failed.
-    pub(crate) fn finish(self) -> bool {
-        let passed = ENTRY_CAP.get().1;
-        drop(self);
-        passed
-    }
-}
-
-impl Drop for EntryCap {
-    fn drop(&mut self) {
-        ENTRY_CAP.set(self.outer);
-    }
-}
-
-/// This thread's entry cap, which a walk reads once before its loop.
-pub(crate) fn entry_cap() -> Option<u64> {
-    ENTRY_CAP.get().0
-}
-
-/// Fail as a walk past this thread's entry cap fails, if `entries` are past it: a walk's
-/// own count once it returns, or what a snapshot holds before it is reconciled.
-pub(crate) fn within_entry_cap(root: &Path, entries: u64) -> Result<()> {
-    let (cap, _) = ENTRY_CAP.get();
-    if cap.is_none_or(|cap| entries <= cap) {
-        return Ok(());
-    }
-    ENTRY_CAP.set((cap, true));
-    Err(Error::io(root, std::io::Error::other("the walk passed its entry cap")))
-}
-
 fn automatic_worker_pool(available: usize) -> WorkerPool {
     let initial = available.clamp(1, DEFAULT_SCAN_THREADS_CAP);
     // Preserve the serial fallback when the platform cannot report more than one
@@ -3058,6 +3008,10 @@ const DIR_CLAIM: usize = 4;
 /// filesystem work. The resulting index is byte-identical to the serial walker's,
 /// which the benchmark harness re-proves on every trial by comparing engine digests
 /// against an independent oracle.
+///
+/// `promotable` is whether a one-worker walk is a pooled root's that may be promoted: it
+/// stops when [`crate::roots_pool::walk_due`] says so and the caller's workers resume it
+/// from the queue it left ([`resume_promoted_walk`]).
 #[allow(clippy::too_many_arguments)]
 fn scan_concurrent(
     root: &Path,
@@ -3068,6 +3022,7 @@ fn scan_concurrent(
     diagnostics: Option<&std::sync::Arc<ScanDiagnosticsRecorder>>,
     policy: WorkerPolicyExperiment,
     sink_mode: SinkMode,
+    promotable: bool,
 ) -> ScanReport {
     let mut consume = |message| match message {
         WalkMessage::Batch(batch) => {
@@ -3083,31 +3038,62 @@ fn scan_concurrent(
             unreachable!("the shared runner consumes scale-up messages")
         }
     };
+    let worker: WalkWorker = match sink_mode {
+        SinkMode::Retained => walk_worker,
+        SinkMode::TransientFold => walk_worker_transient_fold,
+        SinkMode::TransientFoldIdentified => walk_worker_transient_fold_identified,
+    };
     if pool.initial == 1 && pool.maximum == 1 && diagnostics.is_none() {
-        let mut report = walk_inline_with(
+        let (mut report, rest) = walk_inline_with(
             root,
             config,
             root_dev,
             StreamingEmission::for_sink(config, sink_mode),
             &mut consume,
+            promotable,
         );
+        if let Some(rest) = rest {
+            report.absorb(resume_promoted_walk(
+                root,
+                config,
+                root_dev,
+                rest,
+                policy,
+                worker,
+                &mut consume,
+            ));
+        }
         report.errors.sort_by_cached_key(ToString::to_string);
         return report;
     }
-    run_concurrent_walk(
-        root,
-        config,
-        root_dev,
-        pool,
-        diagnostics,
-        policy,
-        match sink_mode {
-            SinkMode::Retained => walk_worker,
-            SinkMode::TransientFold => walk_worker_transient_fold,
-            SinkMode::TransientFoldIdentified => walk_worker_transient_fold_identified,
-        },
-        &mut consume,
-    )
+    run_concurrent_walk(root, config, root_dev, pool, diagnostics, policy, worker, &mut consume)
+}
+
+/// Promote the pooled root whose inline walk stopped with `rest` still queued, and walk
+/// the rest with the caller's workers into the same consumer.
+///
+/// The inline walk stopped between chunks, having published every listing it read and
+/// every directory it queued, so the workers continue the walk where it was: from the same
+/// queue, in the order its state holds, and nothing it read is read again. The pool is the
+/// one the caller's configuration resolves to once the root holds every worker, the one it
+/// would have walked with alone ([`ScanConfig::worker_pool_for`]).
+fn resume_promoted_walk<C>(
+    root: &Path,
+    config: &ScanConfig,
+    root_dev: u64,
+    rest: DirectoryQueueState,
+    policy: WorkerPolicyExperiment,
+    worker: WalkWorker,
+    consume: &mut C,
+) -> ScanReport
+where
+    C: FnMut(WalkMessage),
+{
+    crate::roots_pool::promote();
+    let pool = config
+        .worker_pool_for(std::thread::available_parallelism().map_or(1, std::num::NonZero::get));
+    let queue = DirectoryQueue::resuming(rest.resumed(pool, policy), config.order);
+    run_queued_walk(&queue, root, config, root_dev, pool, None, worker, consume)
 }
 
 /// Parallel cold walk for a detached index that has no streaming consumer.
@@ -3115,7 +3101,8 @@ fn scan_concurrent(
 /// Workers publish directory-shaped facts before making their children claimable. The
 /// caller consumes those groups into a private builder while filesystem work continues,
 /// preserving parent-first causality and pipeline overlap without sending one full path
-/// or public observation per entry.
+/// or public observation per entry. `promotable` is as for [`scan_concurrent`].
+#[allow(clippy::too_many_arguments)]
 fn scan_concurrent_detached(
     root: &Path,
     config: &ScanConfig,
@@ -3124,6 +3111,7 @@ fn scan_concurrent_detached(
     diagnostics: Option<&std::sync::Arc<ScanDiagnosticsRecorder>>,
     policy: WorkerPolicyExperiment,
     retention: Option<TreeRetention>,
+    promotable: bool,
 ) -> Result<(ScanReport, DetachedIndexBuilder)> {
     let mut builder = detached_builder(root, config, root_dev, retention);
     let mut build_error = None;
@@ -3155,8 +3143,25 @@ fn scan_concurrent_detached(
         // A folded index and a full one observe every entry alike, so a tree row's age is
         // the same on either ([`DetachedEmission`]).
         if pool.initial == 1 && pool.maximum == 1 && diagnostics.is_none() {
-            let mut report =
-                walk_inline_with(root, config, root_dev, DetachedEmission::new(), &mut consume);
+            let (mut report, rest) = walk_inline_with(
+                root,
+                config,
+                root_dev,
+                DetachedEmission::new(),
+                &mut consume,
+                promotable,
+            );
+            if let Some(rest) = rest {
+                report.absorb(resume_promoted_walk(
+                    root,
+                    config,
+                    root_dev,
+                    rest,
+                    policy,
+                    walk_detached_worker,
+                    &mut consume,
+                ));
+            }
             report.errors.sort_by_cached_key(ToString::to_string);
             report
         } else {
@@ -3206,23 +3211,41 @@ fn run_concurrent_walk<C>(
 where
     C: FnMut(WalkMessage),
 {
-    let diagnostics = diagnostics.cloned();
     let queue = DirectoryQueue::new_with_policy(
         (PathBuf::new(), 0, root_dev),
         config.order,
         pool.calibration,
-        diagnostics.clone(),
+        diagnostics.cloned(),
         pool.initial,
         pool.maximum,
         policy,
     );
+    run_queued_walk(&queue, root, config, root_dev, pool, diagnostics, worker, consume)
+}
+
+/// [`run_concurrent_walk`] over a queue already made: seeded with the root, or holding
+/// the rest of a walk one worker began ([`resume_promoted_walk`]).
+#[allow(clippy::too_many_arguments)]
+fn run_queued_walk<C>(
+    queue: &DirectoryQueue,
+    root: &Path,
+    config: &ScanConfig,
+    root_dev: u64,
+    pool: WorkerPool,
+    diagnostics: Option<&std::sync::Arc<ScanDiagnosticsRecorder>>,
+    worker: WalkWorker,
+    consume: &mut C,
+) -> ScanReport
+where
+    C: FnMut(WalkMessage),
+{
+    let diagnostics = diagnostics.cloned();
     let (sender, receiver) = std::sync::mpsc::channel::<WalkMessage>();
 
     let mut report = std::thread::scope(|scope| {
         let mut handles: Vec<_> = (0..pool.initial)
             .map(|_| {
                 let sender = sender.clone();
-                let queue = &queue;
                 let diagnostics = diagnostics.clone();
                 scope.spawn(move || {
                     worker(root, config, root_dev, queue, &sender, diagnostics.as_ref())
@@ -3242,7 +3265,6 @@ where
                     record_adaptive_worker_expansion(diagnostics.as_ref());
                     for _ in spawned_workers..target_workers {
                         let sender = sender.clone();
-                        let queue = &queue;
                         let diagnostics = diagnostics.clone();
                         handles.push(scope.spawn(move || {
                             worker(root, config, root_dev, queue, &sender, diagnostics.as_ref())
@@ -4190,13 +4212,21 @@ fn read_walk_directory<E: WalkEmission>(
 /// Inline single-worker walk directly on the calling thread, avoiding OS thread spawns,
 /// `mpsc` walk channels, and queue locks while keeping identical `DirectoryQueueState`
 /// traversal order (`H222`).
+///
+/// A `promotable` walk, a pooled root's ([`crate::roots_pool`]), stops between chunks once
+/// [`crate::roots_pool::walk_due`] says one worker should not finish it, and returns the
+/// queue it leaves beside its report. Every listing it read and every directory it queued
+/// has been published by then, so the caller's workers resume from that queue
+/// ([`resume_promoted_walk`]) and the walk reads nothing twice. A walk that finishes
+/// returns no queue.
 fn walk_inline_with<E, C>(
     root: &Path,
     config: &ScanConfig,
     root_dev: u64,
     mut emission: E,
     consume: &mut C,
-) -> ScanReport
+    promotable: bool,
+) -> (ScanReport, Option<DirectoryQueueState>)
 where
     E: WalkEmission,
     C: FnMut(WalkMessage),
@@ -4217,7 +4247,7 @@ where
     let mut readers = WalkDirReaders::new();
     let mut sink = InlineSink(consume);
     let mut consumer_gone = false;
-    let cap = entry_cap();
+    let mut stopped = false;
 
     'walk: while state.take(DIR_CLAIM, config.order, &mut claimed) > 0 {
         let chunk_started = std::time::Instant::now();
@@ -4257,12 +4287,17 @@ where
         report.attribution.send_ns += chunk_send_ns;
         report.attribution.work_ns += elapsed_ns(chunk_started).saturating_sub(chunk_send_ns);
         tally.flush(&report);
-        // Past this thread's entry cap the walk reads no further; its caller fails it.
-        if cap.is_some_and(|cap| report.entries > cap) {
-            break;
-        }
         for item in discovered.drain(..) {
             state.push(item, config.order);
+        }
+        // Between chunks, with every directory this one found queued: the caller's
+        // workers can take the walk over from here.
+        if promotable
+            && !state.is_empty(config.order)
+            && crate::roots_pool::walk_due(report.entries)
+        {
+            stopped = true;
+            break;
         }
     }
 
@@ -4271,7 +4306,7 @@ where
     }
     tally.flush(&report);
     report.attribution.wall_ns = elapsed_ns(worker_started);
-    report
+    (report, stopped.then_some(state))
 }
 
 fn walk_worker_with<E: WalkEmission>(
@@ -5181,6 +5216,50 @@ impl DirectoryQueueState {
         state
     }
 
+    /// The directories a serial walk still had to read, for a wave of workers to take on:
+    /// each a region of its own, which its children inherit, as the root's children are.
+    fn holding(queued: VecDeque<(PathBuf, usize, u64)>, order: ScanOrder) -> Self {
+        let mut state = Self {
+            pending: VecDeque::new(),
+            regions: Vec::new(),
+            ready_ring: VecDeque::new(),
+            enqueued: Vec::new(),
+            ready_directories: 0,
+            in_flight_directories: 0,
+            outstanding: 0,
+            finished: false,
+            controller: None,
+            shadow_calibration: None,
+            next_policy_sequence: 0,
+            worker_target: 1,
+            maximum_workers: 1,
+        };
+        for (path, depth, dev) in queued {
+            state.push((path, depth, RegionId::UNASSIGNED, dev), order);
+        }
+        state
+    }
+
+    /// The rest of a walk one worker began inline ([`walk_inline_with`]), for `pool` to
+    /// finish ([`resume_promoted_walk`]): the same directories in the same structure, with
+    /// the worker policy `pool` would have started the walk under, its calibration
+    /// observing the chunks from here.
+    ///
+    /// The inline walk takes without claiming, so nothing is in flight and the ready count
+    /// is taken afresh from what is queued.
+    fn resumed(mut self, pool: WorkerPool, policy: WorkerPolicyExperiment) -> Self {
+        self.ready_directories =
+            self.pending.len() + self.regions.iter().map(Vec::len).sum::<usize>();
+        self.in_flight_directories = 0;
+        self.outstanding = 0;
+        self.finished = false;
+        self.controller = pool.calibration.map(|value| WorkerController::new(value, policy));
+        self.shadow_calibration = None;
+        self.worker_target = pool.initial;
+        self.maximum_workers = pool.maximum;
+        self
+    }
+
     /// Push one directory into the structure the order uses.
     fn push(&mut self, item: QueuedDirectory, order: ScanOrder) {
         self.ready_directories = self.ready_directories.saturating_add(1);
@@ -5307,6 +5386,17 @@ impl DirectoryQueue {
             ready: std::sync::Condvar::new(),
             order,
             diagnostics,
+        }
+    }
+
+    /// A queue over `state`, the rest of a walk one worker began
+    /// ([`DirectoryQueueState::resumed`]).
+    fn resuming(state: DirectoryQueueState, order: ScanOrder) -> Self {
+        Self {
+            state: std::sync::Mutex::new(state),
+            ready: std::sync::Condvar::new(),
+            order,
+            diagnostics: None,
         }
     }
 
@@ -5645,6 +5735,9 @@ fn scan_detached_directories(
     }
 
     let walk_started = crate::counters::enabled().then(std::time::Instant::now);
+    // A pooled root of several, which walks inline until it is promoted
+    // ([`crate::roots_pool`]); a detached walk is always of the whole population.
+    let promotable = diagnostics.is_none() && crate::roots_pool::may_promote();
     let (output, builder) = scan_concurrent_detached(
         root,
         config,
@@ -5653,8 +5746,8 @@ fn scan_detached_directories(
         diagnostics.as_ref(),
         policy,
         retention,
+        promotable,
     )?;
-    within_entry_cap(root, output.entries)?;
     // Also reached by a walk no worker left, such as a single-threaded one, so every
     // cold index ends its walk in the same phase.
     if let Some(progress) = &config.progress {
@@ -6627,12 +6720,18 @@ fn reconcile_target_inner(
         // The root's record, where it moved, commits before the waves, which own no batch.
         flush_reconcile_batch(target, &mut batch, sink, &mut report)?;
         if let ReconcileTarget::Direct(index) = target {
-            match reconcile_direct_parallel(index, &root, root_dev, config, max_deferred_ops, sink)?
-            {
+            match reconcile_direct_parallel(
+                index,
+                &root,
+                root_dev,
+                config,
+                max_deferred_ops,
+                sink,
+                None,
+            )? {
                 DirectParallelOutcome::Complete(mut parallel) => {
                     // What the root's own record counted.
                     merge_reconcile_report(&mut parallel, report);
-                    within_entry_cap(&root, parallel.scan.entries)?;
                     return Ok(parallel);
                 }
                 DirectParallelOutcome::RetrySerial { prefix, remaining } => {
@@ -6663,12 +6762,53 @@ fn reconcile_target_inner(
     let mut bulk_reader = macos_bulk::Reader::new();
     let mut readers = Readers::new();
     let policy = ListingPolicy::every_child_stated(config.one_filesystem);
-    let cap = entry_cap();
-    while let Some((rel_dir, depth, dir_dev)) = take_next(&mut queue, config.order) {
-        // Past this thread's entry cap the walk reads no further, and fails below.
-        if cap.is_some_and(|cap| report.scan.entries > cap) {
-            break;
+    // A pooled root of several reconciling its whole tree on one worker, which hands the
+    // rest to the caller's workers if the tree has grown past what one worker should read
+    // since its snapshot ([`crate::roots_pool`]). Only the whole population of an exclusive
+    // index is reconciled in waves, so only that is promoted.
+    let mut promotable = crate::roots_pool::may_promote()
+        && subtree.as_os_str().is_empty()
+        && config.population == crate::query::IgnoredEntries::Include
+        && matches!(target, ReconcileTarget::Direct(_));
+    loop {
+        if promotable && !queue.is_empty() && crate::roots_pool::walk_due(report.scan.entries) {
+            promotable = false;
+            // Every directory queued has its parent's listing in this batch or an earlier
+            // one, so it is committed before the waves read under it.
+            flush_reconcile_batch(target, &mut batch, sink, &mut report)?;
+            crate::roots_pool::promote();
+            if config.reconciliation_worker_threads() > 1
+                && let ReconcileTarget::Direct(index) = target
+            {
+                let from = std::mem::take(&mut queue);
+                match reconcile_direct_parallel(
+                    index,
+                    &root,
+                    root_dev,
+                    config,
+                    max_deferred_ops,
+                    sink,
+                    Some(from),
+                )? {
+                    DirectParallelOutcome::Complete(parallel) => {
+                        merge_reconcile_report(&mut report, parallel);
+                        // The wave workers counted their own reads.
+                        tally.skip_to(&report.scan);
+                        break;
+                    }
+                    DirectParallelOutcome::RetrySerial { prefix, remaining } => {
+                        // As when the waves begin at the root: the serial walk resumes at
+                        // the wave that overflowed, which progress then counts twice.
+                        merge_reconcile_report(&mut report, prefix);
+                        tally.skip_to(&report.scan);
+                        queue = remaining;
+                    }
+                }
+            }
         }
+        let Some((rel_dir, depth, dir_dev)) = take_next(&mut queue, config.order) else {
+            break;
+        };
         let errors_before = report.scan.errors.len();
         let abs_dir = root.join(&rel_dir);
         let control_path = rel_dir.join(crate::control::CONTROL_FILE_NAME);
@@ -6937,7 +7077,6 @@ fn reconcile_target_inner(
         // Per directory, as in `revalidate`: an unchanged tree hands the sink nothing.
         tally.flush(&report.scan);
     }
-    within_entry_cap(&root, report.scan.entries)?;
 
     flush_reconcile_batch(target, &mut batch, sink, &mut report)?;
     report.scan.errors.sort_by_cached_key(ToString::to_string);
@@ -6980,6 +7119,10 @@ enum DirectParallelOutcome {
 /// workers run, so no baseline a worker compared against can go stale beneath it. And
 /// a directory is only reconciled in a wave after the wave that discovered it has
 /// committed, so a parent is never absent when its children arrive.
+///
+/// The waves begin at the root, or with `from`, the directories a serial reconciliation
+/// had still to read when its pooled root was promoted, every one of whose parents it has
+/// committed ([`crate::roots_pool`]).
 fn reconcile_direct_parallel(
     index: &mut Index,
     root: &Path,
@@ -6987,15 +7130,19 @@ fn reconcile_direct_parallel(
     config: &ScanConfig,
     max_deferred_ops: usize,
     sink: &mut dyn FnMut(&Commit),
+    from: Option<VecDeque<(PathBuf, usize, u64)>>,
 ) -> Result<DirectParallelOutcome> {
-    let mut frontier = DirectoryQueueState::seeded(
-        (PathBuf::new(), 0, root_dev),
-        config.order,
-        None,
-        1,
-        1,
-        WorkerPolicyExperiment::ShippedOneShot,
-    );
+    let mut frontier = match from {
+        Some(queued) => DirectoryQueueState::holding(queued, config.order),
+        None => DirectoryQueueState::seeded(
+            (PathBuf::new(), 0, root_dev),
+            config.order,
+            None,
+            1,
+            1,
+            WorkerPolicyExperiment::ShippedOneShot,
+        ),
+    };
     let mut report = ReconcileReport::default();
     while !frontier.is_empty(config.order) {
         let mut wave = Vec::with_capacity(RECONCILE_WAVE_DIRECTORIES);
@@ -12538,11 +12685,16 @@ mod tests {
         .expect("root metadata");
         let mut commits = Vec::new();
         let root_dev = root_device(&root, &root_meta).expect("root device");
-        let outcome =
-            reconcile_direct_parallel(&mut index, &root, root_dev, &config, 1, &mut |commit| {
-                commits.push(commit.clone());
-            })
-            .expect("parallel attempt");
+        let outcome = reconcile_direct_parallel(
+            &mut index,
+            &root,
+            root_dev,
+            &config,
+            1,
+            &mut |commit| commits.push(commit.clone()),
+            None,
+        )
+        .expect("parallel attempt");
         let DirectParallelOutcome::RetrySerial { prefix, remaining } = outcome else {
             panic!("the deliberately tiny deferred budget must trigger the retry");
         };
@@ -12752,76 +12904,134 @@ mod tests {
         assert_eq!(snapshot.allocated, report.scan.allocated_walked + rewalked * allocated);
     }
 
-    /// Every walk a pooled one-worker attempt can take honours its thread's entry cap: past
-    /// it the walk reads no further and fails, and the guard records why; at it the walk
-    /// completes as if there were none. The inline streaming walk (a summary that reads
-    /// `.gitignore`), the serial walk (a summary that does not, and an index of a narrowed
-    /// population), the inline detached walk (an index), and serial reconciliation.
+    /// Every walk a pooled root's one worker can take is promoted once one worker should
+    /// not finish it, carries on with the caller's workers from where it stopped, and
+    /// answers as a walk outside the pool does, stating no entry twice: the inline
+    /// streaming walk (a summary that reads `.gitignore`), the summary that does not, the
+    /// inline detached walk (an index), and a serial reconciliation of a tree grown past
+    /// the threshold since its index was taken, which hands the rest to waves. An index of
+    /// a narrowed population walks serially on one worker, as it does outside the pool, and
+    /// is never promoted; nor is a walk while roots are left to claim, or one at the
+    /// threshold.
     #[test]
-    fn every_one_worker_walk_stops_and_fails_past_its_entry_cap() {
-        type Walk<'a> = Box<dyn Fn(&ScanConfig) -> Result<()> + 'a>;
+    fn every_pooled_walk_past_its_threshold_is_promoted_and_answers_as_outside_the_pool() {
+        use crate::roots_pool::{CallerWorkers, PROMOTE_ENTRIES, Pool};
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+        type Walk<'a> = Box<dyn Fn(&ScanConfig) -> Result<String> + 'a>;
         let dir = tempfile::tempdir().expect("tempdir");
-        let directories = 12_u64;
-        for directory in 0..directories {
-            for file in 0..9 {
-                write_file(&dir.path().join(format!("d{directory:02}/f{file}.txt")), b"file");
-            }
-        }
         write_file(&dir.path().join(".gitignore"), b"*.log\n");
+        write_file(&dir.path().join("noise.log"), b"ignored");
+        // Directories of 31 files: 32 entries each, so the threshold falls inside the walk.
+        let directories = 2 * PROMOTE_ENTRIES / 32 + 3;
+        let grow = |from: u64, to: u64| {
+            for directory in from..to {
+                for file in 0..31 {
+                    let path = dir.path().join(format!("d{directory:04}/f{file:02}.txt"));
+                    write_file(&path, b"file");
+                }
+            }
+        };
+        grow(0, 2);
         let one = ScanConfig { threads: Some(1), ..ScanConfig::default() };
-        let (index, report) = scan_into_index(dir.path(), &one).expect("uncapped");
-        let entries = directories * 10 + 1;
-        assert_eq!(report.entries, entries, "every directory, file, and the control file");
-        let index = std::cell::RefCell::new(index);
+        // Two indexes of the tree as it was, for reconciliations in and out of the pool.
+        let before = [(); 2].map(|()| {
+            std::cell::RefCell::new(scan_into_index(dir.path(), &one).expect("before").0)
+        });
+        grow(2, directories);
         let blind = ScanConfig { read_controls: false, ..one.clone() };
         let narrowed =
             ScanConfig { population: crate::query::IgnoredEntries::Exclude, ..one.clone() };
-        let walks: [(&str, ScanConfig, Walk<'_>); 5] = [
-            (
-                "inline streaming walk",
-                one.clone(),
-                Box::new(|config| scan_summary_fold(dir.path(), config, &mut |_| {}).map(drop)),
-            ),
-            (
-                "serial walk",
-                blind,
-                Box::new(|config| scan_summary_fold(dir.path(), config, &mut |_| {}).map(drop)),
-            ),
-            (
-                "serial walk of a narrowed population",
-                narrowed,
-                Box::new(|config| scan_into_index(dir.path(), config).map(drop)),
-            ),
-            (
-                "inline detached walk",
-                one.clone(),
-                Box::new(|config| scan_into_index(dir.path(), config).map(drop)),
-            ),
+        let folded = |config: &ScanConfig| {
+            let mut ops = Vec::new();
+            let report =
+                scan_summary_fold(dir.path(), config, &mut |op| ops.push(format!("{op:?}")))?;
+            ops.sort();
+            Ok(format!(
+                "{} {} {} {ops:?}",
+                report.entries, report.files_walked, report.bytes_walked
+            ))
+        };
+        let indexed = |config: &ScanConfig| {
+            let (index, report) = scan_into_index(dir.path(), config)?;
+            Ok(format!(
+                "{} {} {:?}",
+                report.entries,
+                report.files_walked,
+                index_fingerprint(&index)
+            ))
+        };
+        let reconciled = |index: &std::cell::RefCell<Index>, config: &ScanConfig| {
+            let report = reconcile(&mut index.borrow_mut(), config, &mut |_| {})?;
+            let apply = report.apply;
+            Ok(format!(
+                "{} {} {} {} {} {:?}",
+                report.scan.entries,
+                report.scan.files_walked,
+                apply.inserted,
+                apply.updated,
+                apply.removed,
+                index_fingerprint(&index.borrow())
+            ))
+        };
+        // Each walk, whether it can be promoted, and the index it reconciles in the pool.
+        let walks: [(&str, ScanConfig, bool, Walk<'_>, Walk<'_>); 5] = [
+            ("inline streaming walk", one.clone(), true, Box::new(folded), Box::new(folded)),
+            ("summary without .gitignore", blind, true, Box::new(folded), Box::new(folded)),
+            ("inline detached walk", one.clone(), true, Box::new(indexed), Box::new(indexed)),
+            ("narrowed population", narrowed, false, Box::new(indexed), Box::new(indexed)),
             (
                 "serial reconciliation",
                 one,
-                Box::new(|config| {
-                    reconcile(&mut index.borrow_mut(), config, &mut |_| {}).map(drop)
-                }),
+                true,
+                Box::new(|config| reconciled(&before[0], config)),
+                Box::new(|config| reconciled(&before[1], config)),
             ),
         ];
-        for (label, config, walk) in &walks {
-            let at = EntryCap::enter(entries);
-            walk(config).unwrap_or_else(|error| panic!("{label} at its cap: {error}"));
-            assert!(!at.finish(), "{label}: a walk at its cap is not past it");
-
-            let progress = crate::Progress::new();
-            let config = ScanConfig { progress: Some(progress.clone()), ..config.clone() };
-            let past = EntryCap::enter(15);
-            let error = walk(&config).expect_err(label);
-            assert!(past.finish(), "{label}: {error}");
-            assert!(
-                progress.snapshot().directories < directories,
-                "{label} read on past its cap: {:?}",
-                progress.snapshot()
-            );
-            assert_eq!(entry_cap(), None, "{label}: the guard restores the thread's cap");
+        let stated = Arc::new(Mutex::new(BTreeMap::<PathBuf, u32>::new()));
+        let counts = Arc::clone(&stated);
+        let _hook = install_child_metadata_hook(dir.path(), move |path| {
+            *counts.lock().expect("counts").entry(path.to_path_buf()).or_default() += 1;
+            None
+        });
+        for (label, config, promotable, outside, inside) in &walks {
+            let expected = outside(config).unwrap_or_else(|error| panic!("{label}: {error}"));
+            stated.lock().expect("counts").clear();
+            // The pool's one root, claimed: no root is left to claim, so past the threshold
+            // the walk is promoted.
+            let pool = Pool::new(1, CallerWorkers { scan: Some(3), analysis: 1 }, None);
+            let claimed = pool.claim().expect("a root");
+            let answer = inside(config).unwrap_or_else(|error| panic!("{label}: {error}"));
+            let promoted = crate::roots_pool::scan_threads(Some(1)) == Some(3);
+            drop(claimed);
+            assert_eq!(promoted, *promotable, "{label}: promoted");
+            assert_eq!(answer, expected, "{label}: the answer outside the pool");
+            let stated = stated.lock().expect("counts");
+            assert!(stated.len() as u64 >= directories * 31, "{label}: {} stated", stated.len());
+            let twice: Vec<_> = stated.iter().filter(|(_, count)| **count > 1).collect();
+            assert!(twice.is_empty(), "{label}: stated twice: {twice:?}");
         }
+
+        // Nor is a walk past it while roots are left to claim, which the other workers take
+        // meanwhile, nor one at the threshold once none is.
+        let config = ScanConfig { threads: Some(1), ..ScanConfig::default() };
+        let pool = Pool::new(2, CallerWorkers { scan: Some(3), analysis: 1 }, None);
+        let claimed = pool.claim().expect("a root");
+        scan_into_index(dir.path(), &config).expect("a root left to claim");
+        assert_eq!(crate::roots_pool::scan_threads(Some(1)), Some(1), "not promoted");
+        drop(claimed);
+        let at = tempfile::tempdir().expect("tempdir");
+        for directory in 0..PROMOTE_ENTRIES / 32 {
+            for file in 0..31 {
+                write_file(&at.path().join(format!("d{directory:04}/f{file:02}.txt")), b"file");
+            }
+        }
+        let pool = Pool::new(1, CallerWorkers { scan: Some(3), analysis: 1 }, None);
+        let claimed = pool.claim().expect("a root");
+        let (_, report) = scan_into_index(at.path(), &config).expect("at the threshold");
+        assert_eq!(report.entries, PROMOTE_ENTRIES);
+        assert_eq!(crate::roots_pool::scan_threads(Some(1)), Some(1), "not promoted");
+        drop(claimed);
     }
 
     /// Several invalidated roots are reconciled one at a time and their reports summed,
