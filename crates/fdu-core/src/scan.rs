@@ -3009,7 +3009,9 @@ pub(crate) fn entry_cap() -> Option<u64> {
     ENTRY_CAP.get().0
 }
 
-/// A listing read `entries` of what [`entry_cap`] left it, and stopped short if `stopped`.
+/// A native listing read `entries` of what [`entry_cap`] left it, and stopped short if
+/// `stopped`.
+#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
 fn spend_entry_cap(entries: u64, stopped: bool) {
     if let (Some(left), passed) = ENTRY_CAP.get() {
         ENTRY_CAP.set((Some(left.saturating_sub(entries)), passed || stopped));
