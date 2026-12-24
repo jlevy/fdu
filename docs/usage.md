@@ -108,12 +108,15 @@ $ fdu docs src
   goes unnoticed there.
   The check before the walk is conservative: `fdu / /mnt/usb --one-filesystem` is
   refused although the walk would not have entered the second.
-- Each root is walked separately, one after another, and every walk pays a fixed cost
-  however little it holds, so many small roots are much slower than one walk of their
-  parent. Over 625 small directories as roots, `fdu */` took 1.72 s where one walk of
-  their parent took 0.23 s, about 7 times as long
-  ([exp-216](project/experiments/exp-216-macos-h196-several-roots-pay-about-2-4-ms-a-root-625-small-r.md),
-  measured on macOS on a busy, uncontrolled host).
+- Each root is walked separately, and every walk pays a fixed cost however little it
+  holds, so many small roots can be slower than one walk of their parent.
+  With at least eight roots for each worker, small roots share the workers, one each.
+  A root that proves too large for one worker, past 256 entries or a megabyte of content
+  to analyze, is set aside once that much is read, and walked afterwards with all of
+  them; once more roots have been set aside than finished, or one for each worker in a
+  row, the rest are walked one after another as with fewer roots.
+  With `--ignored` other than `include` and no analysis, the roots are always walked one
+  after another. The answer never depends on any of this.
   To see every entry here one level down in one walk, use
   `fdu --depth 1 --min-share 0% .`, which also counts hidden entries and the files here,
   both of which `*/` leaves out, and does not walk the target of a symlink here, which

@@ -1039,6 +1039,10 @@ fn scan_piece<const LEAN: bool, const PYTHON: bool, S: ClassifierSink>(
     // file through another's lexer.
     debug_assert_eq!(LEAN, syntax.language == Language::Lean);
     debug_assert_eq!(PYTHON, syntax.language == Language::Python);
+    // Asked once per piece rather than at every code byte, where both heredoc helpers
+    // answered "no" for every other language: 5.2M calls, and 9% of the instructions of
+    // a cold code analysis of this repository's own source.
+    let heredocs = matches!(syntax.language, Language::Ruby | Language::Shell | Language::Php);
     let mut index = 0;
     let mut rest_ignored = false;
     let mut fragments = FragmentBatch::new(sink, window);
@@ -1505,7 +1509,8 @@ fn scan_piece<const LEAN: bool, const PYTHON: bool, S: ClassifierSink>(
                         break;
                     }
                 }
-                if syntax.language != Language::Shell || shell.arithmetic_parens == 0 {
+                if heredocs && (syntax.language != Language::Shell || shell.arithmetic_parens == 0)
+                {
                     // Before the opener is read: a tag the window's edge cuts would read
                     // as a shorter tag.
                     if !final_piece && heredoc_could_continue(syntax.language, rest) {

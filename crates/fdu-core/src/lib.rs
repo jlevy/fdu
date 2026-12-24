@@ -700,7 +700,18 @@ pub(crate) fn execute_deferring(
     // policy that cannot scan says why it has no answer rather than only that it has none.
     let mut loaded = None;
     let mut stored: Option<(PathBuf, SnapshotIdentity)> = None;
+    let cache_only = plan.verify() == Verify::None;
     if let (Load::Snapshot, Some(cache_path)) = (plan.load(), &delivery.cache_path) {
+        // A snapshot of this root holding more than this thread's walks may read would
+        // have its reconciliation stopped, so the walk fails before the load rather than
+        // after it (`scan::EntryCap`); a stale answer walks nothing and is never capped.
+        if !cache_only
+            && scan::entry_cap().is_some()
+            && let Some(header) = snapshot::read_header(cache_path).ok().flatten()
+            && header.root == root
+        {
+            scan::within_entry_cap(&root, header.entries.saturating_sub(1))?;
+        }
         if let Some(progress) = progress {
             progress.enter(ProgressPhase::Loading);
         }
@@ -719,7 +730,6 @@ pub(crate) fn execute_deferring(
             snapshot::LoadOutcome::Absent => {}
         }
     }
-    let cache_only = plan.verify() == Verify::None;
     // A policy that cannot scan is admitted on its content tier too, so its sidecar is
     // loaded before the one admission below. A verifying route loads it after reconciling.
     // Deliberately no reconciliation there: that tier never touches the tree, and the
@@ -803,6 +813,7 @@ pub(crate) fn execute_deferring(
         let scan_report = reconciled.scan;
         index.establish_baseline();
         let content_cache = load_content(&mut index, basis, delivery)?;
+        within_analysis_cap(&index, analysis_request)?;
         let (analysis, fresh) = basis
             .content
             .is_enabled()
@@ -853,6 +864,7 @@ pub(crate) fn execute_deferring(
         (index, report, None)
     };
     let content_cache = load_content(&mut index, basis, delivery)?;
+    within_analysis_cap(&index, analysis_request)?;
     let (analysis, fresh) = basis
         .content
         .is_enabled()
@@ -912,6 +924,20 @@ fn run_facts(
         projected,
         paired_entries,
     }
+}
+
+/// Fail as a walk past this thread's entry cap fails ([`scan::EntryCap`]) when the files an
+/// analysis has still to read hold more than one pooled worker should read, before it reads
+/// any: such a root is given back to be analyzed with the caller's own workers.
+fn within_analysis_cap(index: &Index, request: content::AnalysisRequest) -> Result<()> {
+    if scan::entry_cap().is_none() || !request.profile.is_enabled() {
+        return Ok(());
+    }
+    let (_, bytes) = index.pending_analysis_load(request);
+    if bytes > execution::POOLED_ROOT_BYTES {
+        return Err(scan::pass_entry_cap(index.root_path()));
+    }
+    Ok(())
 }
 
 /// The analyzer units whose sidecars a run that answered `set` changed: those its load

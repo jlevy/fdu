@@ -1686,6 +1686,9 @@ impl<'r> Iterator for Listing<'r> {
                     Ok(item) => item,
                     Err(error) => return Some(Listed::Failed(error)),
                 };
+                if !admit_listed_entry() {
+                    return None;
+                }
                 crate::counters::bump(|c| c.dir_entries += 1);
                 let observed = listed_child_kind_and_attrs(&item, *policy, searchability);
                 Some(Listed::Child {
@@ -2091,6 +2094,7 @@ fn scan_internal(
             policy,
             sink_mode,
         );
+        within_entry_cap(root, 0)?;
         return Ok((report, diagnostics.as_ref().map(|value| value.finish())));
     }
 
@@ -2127,6 +2131,10 @@ fn scan_internal(
     };
 
     while let Some((rel_dir, depth, dir_dev)) = take_next(&mut queue, config.order) {
+        // Once this thread's entry cap stops a listing, the walk reads no further.
+        if entry_cap_passed() {
+            break;
+        }
         let abs_dir = root.join(&rel_dir);
         if let Some(controls) = controls.as_mut() {
             let control_path = rel_dir.join(crate::control::CONTROL_FILE_NAME);
@@ -2251,6 +2259,7 @@ fn scan_internal(
     if let Some(diagnostics) = &diagnostics {
         diagnostics.record_queue_finish(0, 0);
     }
+    within_entry_cap(root, 0)?;
     Ok((report, diagnostics.as_ref().map(|value| value.finish())))
 }
 
@@ -2949,6 +2958,102 @@ pub(crate) fn multi_root_worker_budget(threads: Option<usize>) -> usize {
             .map_or(1, std::num::NonZero::get)
             .clamp(1, DEFAULT_SCAN_THREADS_CAP),
     }
+}
+
+std::thread_local! {
+    /// What this thread's entry cap ([`EntryCap`]) leaves its listings to read, and whether
+    /// one was stopped short by it; `None` while no cap is entered.
+    static ENTRY_CAP: std::cell::Cell<(Option<u64>, bool)> =
+        const { std::cell::Cell::new((None, false)) };
+}
+
+/// A bound on the entries the listings on this thread read while the guard lives: what
+/// lets a one-worker attempt at one of many roots hand a root too large for one worker back
+/// to the caller's own workers having read a bounded part of it (`attempt_roots`).
+///
+/// Operational, as [`ScanConfig::threads`] is: it decides whether a walk finishes, never
+/// what a finished walk observed, and a walk it stopped fails rather than returning part of
+/// the tree, so nothing it stopped can be taken for an answer. It is no field of
+/// [`ScanConfig`], so it is no part of the public configuration, of [`ScanScope`], or of
+/// any snapshot. Per thread, because a one-worker walk lists on the thread that asked for
+/// it. Every listing spends it as it reads, whatever one directory holds: the Linux and
+/// macOS readers stop at the entry that would pass it, before stating it, and a portable
+/// listing before reading it. A walk then reads no further directories, and fails once it
+/// returns ([`within_entry_cap`]); one that read every entry it listed is kept.
+pub(crate) struct EntryCap {
+    outer: (Option<u64>, bool),
+}
+
+impl EntryCap {
+    /// Let the listings on this thread read at most `limit` entries, until the guard drops.
+    pub(crate) fn enter(limit: u64) -> Self {
+        Self { outer: ENTRY_CAP.replace((Some(limit), false)) }
+    }
+
+    /// Lift the cap, returning whether it stopped a listing, or a walk failed past it.
+    pub(crate) fn finish(self) -> bool {
+        let passed = ENTRY_CAP.get().1;
+        drop(self);
+        passed
+    }
+}
+
+impl Drop for EntryCap {
+    fn drop(&mut self) {
+        ENTRY_CAP.set(self.outer);
+    }
+}
+
+/// The entries this thread's entry cap leaves a listing to read, or `None` uncapped.
+pub(crate) fn entry_cap() -> Option<u64> {
+    ENTRY_CAP.get().0
+}
+
+/// A native listing read `entries` of what [`entry_cap`] left it, and stopped short if
+/// `stopped`.
+#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+fn spend_entry_cap(entries: u64, stopped: bool) {
+    if let (Some(left), passed) = ENTRY_CAP.get() {
+        ENTRY_CAP.set((Some(left.saturating_sub(entries)), passed || stopped));
+    }
+}
+
+/// Whether a portable listing may read one more entry, which then spends the cap.
+fn admit_listed_entry() -> bool {
+    match ENTRY_CAP.get() {
+        (None, _) => true,
+        (Some(0), _) => {
+            ENTRY_CAP.set((Some(0), true));
+            false
+        }
+        (Some(left), passed) => {
+            ENTRY_CAP.set((Some(left - 1), passed));
+            true
+        }
+    }
+}
+
+/// Whether this thread's entry cap has stopped a listing, after which a walk reads no
+/// further directories.
+fn entry_cap_passed() -> bool {
+    ENTRY_CAP.get().1
+}
+
+/// Fail as a walk its entry cap stopped fails: once it returns, with `entries` zero, or,
+/// before a snapshot's reconciliation, with the entries it holds, which would pass a cap
+/// leaving fewer.
+pub(crate) fn within_entry_cap(root: &Path, entries: u64) -> Result<()> {
+    let (left, passed) = ENTRY_CAP.get();
+    if !passed && left.is_none_or(|left| entries <= left) {
+        return Ok(());
+    }
+    Err(pass_entry_cap(root))
+}
+
+/// Record that the run on this thread passed its entry cap, or would, and fail it.
+pub(crate) fn pass_entry_cap(root: &Path) -> Error {
+    ENTRY_CAP.set((entry_cap(), true));
+    Error::io(root, std::io::Error::other("the walk passed its entry cap"))
 }
 
 fn automatic_worker_pool(available: usize) -> WorkerPool {
@@ -4082,6 +4187,9 @@ fn read_walk_directory<E: WalkEmission>(
                 continue;
             }
         };
+        if !admit_listed_entry() {
+            break;
+        }
         crate::counters::bump(|c| c.dir_entries += 1);
         let name = item.file_name();
         let (kind, attrs) = match listed_child_kind_and_attrs(&item, policy, &mut searchability) {
@@ -4155,6 +4263,11 @@ where
         let chunk_started = std::time::Instant::now();
         let mut chunk_send_ns: u64 = 0;
         for (rel_dir, depth, region, dir_dev) in claimed.drain(..) {
+            // Once this thread's entry cap stops a listing, the walk reads no further, the
+            // rest of its claim included; its caller fails it.
+            if entry_cap_passed() {
+                break;
+            }
             if !read_walk_directory(
                 root,
                 &rel_dir,
@@ -4189,6 +4302,9 @@ where
         report.attribution.send_ns += chunk_send_ns;
         report.attribution.work_ns += elapsed_ns(chunk_started).saturating_sub(chunk_send_ns);
         tally.flush(&report);
+        if entry_cap_passed() {
+            break;
+        }
         for item in discovered.drain(..) {
             state.push(item, config.order);
         }
@@ -5582,6 +5698,7 @@ fn scan_detached_directories(
         policy,
         retention,
     )?;
+    within_entry_cap(root, 0)?;
     // Also reached by a walk no worker left, such as a single-threaded one, so every
     // cold index ends its walk in the same phase.
     if let Some(progress) = &config.progress {
@@ -6590,6 +6707,10 @@ fn reconcile_target_inner(
     let mut readers = Readers::new();
     let policy = ListingPolicy::every_child_stated(config.one_filesystem);
     while let Some((rel_dir, depth, dir_dev)) = take_next(&mut queue, config.order) {
+        // Once this thread's entry cap stops a listing, the walk reads no further.
+        if entry_cap_passed() {
+            break;
+        }
         let errors_before = report.scan.errors.len();
         let abs_dir = root.join(&rel_dir);
         let control_path = rel_dir.join(crate::control::CONTROL_FILE_NAME);
@@ -6858,6 +6979,7 @@ fn reconcile_target_inner(
         // Per directory, as in `revalidate`: an unchanged tree hands the sink nothing.
         tally.flush(&report.scan);
     }
+    within_entry_cap(&root, 0)?;
 
     flush_reconcile_batch(target, &mut batch, sink, &mut report)?;
     report.scan.errors.sort_by_cached_key(ToString::to_string);
@@ -12670,6 +12792,107 @@ mod tests {
         let allocated = index.attrs(Path::new("d0000/file.txt")).expect("indexed").allocated;
         assert!(allocated > 0, "a file with content occupies blocks");
         assert_eq!(snapshot.allocated, report.scan.allocated_walked + rewalked * allocated);
+    }
+
+    /// Every walk a pooled one-worker attempt can take honours its thread's entry cap: past
+    /// it the walk reads no further, not even the rest of a listing, and fails, and the
+    /// guard records why; at it the walk completes as if there were none. The inline
+    /// streaming walk (a summary that reads `.gitignore`), the serial walk (a summary that
+    /// does not, and an index of a narrowed population), the inline detached walk (an
+    /// index), and serial reconciliation. A lookup hook counts the entries stated, and
+    /// forces the portable listing, whose readers stop as the native ones do
+    /// (`linux_dents`, `macos_bulk`).
+    #[test]
+    fn every_one_worker_walk_stops_and_fails_past_its_entry_cap() {
+        type Walk<'a> = Box<dyn Fn(&ScanConfig) -> Result<()> + 'a>;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (directories, flat) = (12_u64, 300_u64);
+        // One level down, where a walk claims several directories at once.
+        for directory in 0..directories {
+            for file in 0..9 {
+                write_file(&dir.path().join(format!("top/d{directory:02}/f{file}.txt")), b"file");
+            }
+        }
+        for file in 0..flat {
+            write_file(&dir.path().join(format!("top/flat/f{file:03}.txt")), b"file");
+        }
+        write_file(&dir.path().join(".gitignore"), b"*.log\n");
+        let one = ScanConfig { threads: Some(1), ..ScanConfig::default() };
+        let (index, report) = scan_into_index(dir.path(), &one).expect("uncapped");
+        let entries = directories * 10 + flat + 3;
+        assert_eq!(report.entries, entries, "every directory, file, and the control file");
+        let index = std::cell::RefCell::new(index);
+        let stated = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counted = std::sync::Arc::clone(&stated);
+        let listed = std::sync::Arc::new(std::sync::Mutex::new(BTreeSet::new()));
+        let parents = std::sync::Arc::clone(&listed);
+        let _hook = install_child_metadata_hook(dir.path(), move |path| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            parents.lock().expect("listed").insert(path.parent().map(Path::to_path_buf));
+            None
+        });
+        let blind = ScanConfig { read_controls: false, ..one.clone() };
+        let narrowed =
+            ScanConfig { population: crate::query::IgnoredEntries::Exclude, ..one.clone() };
+        let walks: [(&str, ScanConfig, Walk<'_>); 5] = [
+            (
+                "inline streaming walk",
+                one.clone(),
+                Box::new(|config| scan_summary_fold(dir.path(), config, &mut |_| {}).map(drop)),
+            ),
+            (
+                "serial walk",
+                blind,
+                Box::new(|config| scan_summary_fold(dir.path(), config, &mut |_| {}).map(drop)),
+            ),
+            (
+                "serial walk of a narrowed population",
+                narrowed,
+                Box::new(|config| scan_into_index(dir.path(), config).map(drop)),
+            ),
+            (
+                "inline detached walk",
+                one.clone(),
+                Box::new(|config| scan_into_index(dir.path(), config).map(drop)),
+            ),
+            (
+                "serial reconciliation",
+                one,
+                Box::new(|config| {
+                    reconcile(&mut index.borrow_mut(), config, &mut |_| {}).map(drop)
+                }),
+            ),
+        ];
+        for (label, config, walk) in &walks {
+            let at = EntryCap::enter(entries);
+            walk(config).unwrap_or_else(|error| panic!("{label} at its cap: {error}"));
+            assert!(!at.finish(), "{label}: a walk at its cap is not past it");
+
+            // Past the cap before the large listing, and inside it, wherever the walk
+            // reaches it: what is left of the cap is less than the listing holds.
+            for cap in [15, entries - flat / 2] {
+                let progress = crate::Progress::new();
+                let config = ScanConfig { progress: Some(progress.clone()), ..config.clone() };
+                stated.store(0, std::sync::atomic::Ordering::Relaxed);
+                listed.lock().expect("listed").clear();
+                let past = EntryCap::enter(cap);
+                let error = walk(&config).expect_err(label);
+                assert!(past.finish(), "{label}, cap {cap}: {error}");
+                let stated = stated.load(std::sync::atomic::Ordering::Relaxed);
+                assert!(stated <= cap, "{label} stated {stated} entries under a cap of {cap}");
+                // Directories come in the file system's order, so how many the cap allows
+                // depends on where the large one falls. Every one opened yielded an entry,
+                // but for the one listing that the cap may stop at its first.
+                let yielded = listed.lock().expect("listed").len() as u64;
+                assert!(
+                    progress.snapshot().directories <= yielded + 1,
+                    "{label}, cap {cap}, read on past its cap: {yielded} directories yielded \
+                     entries, {:?}",
+                    progress.snapshot()
+                );
+                assert_eq!(entry_cap(), None, "{label}: the guard restores the thread's cap");
+            }
+        }
     }
 
     /// Several invalidated roots are reconciled one at a time and their reports summed,

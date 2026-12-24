@@ -5828,18 +5828,29 @@ impl Index {
         &self,
         request: crate::content::AnalysisRequest,
     ) -> u64 {
+        self.pending_analysis_load(request).0
+    }
+
+    /// The files `request` still has to read, and their apparent bytes.
+    pub(crate) fn pending_analysis_load(
+        &self,
+        request: crate::content::AnalysisRequest,
+    ) -> (u64, u64) {
         let wanted = self.content_identity(request.profile);
         let held = self.content().and_then(|content| content.admit(&wanted));
-        let mut count = 0_u64;
+        let (mut count, mut bytes) = (0_u64, 0_u64);
         self.walk_analysis_files(
             request.profile,
             &mut AnalysisWalk::start(),
             |_, _, attrs, path| {
-                count += u64::from(Self::pending_analysis(held, &path, &attrs));
+                if Self::pending_analysis(held, &path, &attrs) {
+                    count += 1;
+                    bytes = bytes.saturating_add(attrs.size);
+                }
                 true
             },
         );
-        count
+        (count, bytes)
     }
 
     /// Conditionally commit a worker result if its entry and metadata expectation still
@@ -6374,41 +6385,66 @@ impl Index {
         }
 
         let mut moved = false;
+        let mut children: Vec<EntryId> = Vec::new();
         for root in collapsed {
             let Some(root_id) = self.lookup(&root) else {
                 continue;
             };
-            let children: Vec<(PathBuf, EntryId)> = self
-                .children_of(root_id)
-                .expect("controlled subtree root is live")
-                .map(|(name, id)| (root.join(name), id))
-                .collect();
-            let mut queue = VecDeque::from(children);
-            while let Some((path, id)) = queue.pop_front() {
-                #[cfg(test)]
-                RECLASSIFY_VISITS.with(|visits| visits.set(visits.get() + 1));
-                let entry = self.entry(id);
-                let parent_ignored = entry.parent.is_some_and(|parent| self.entry(parent).ignored);
-                let current = entry.ignored;
-                let next = parent_ignored
-                    || self.controls.matcher_for(&path).is_ignored(entry.kind.is_dir());
-                let descendants: Vec<(PathBuf, EntryId)> = self
-                    .children_of(id)
-                    .expect("controlled subtree entry is live")
-                    .map(|(name, child)| (path.join(name), child))
-                    .collect();
-                if current != next {
-                    self.move_serving_file_partition(&path, id, current, next);
-                    self.entry_mut(id).ignored = next;
-                    stats.reclassified += 1;
-                    effects.change(|| EffectiveChange::Reclassified {
-                        path: path.clone(),
-                        previous_ignored: current,
-                        current_ignored: next,
-                    });
-                    moved = true;
-                }
-                queue.extend(descendants);
+            // Directory by directory, breadth-first, which visits entries in the order a
+            // queue of entries did: a directory's children are classified together against
+            // the controls that govern them, resolved once for the directory and derived
+            // from its parent's (H163, H175), with the directory's path split once for all
+            // of them (H171), as the detached builder classifies a listing. A child's path
+            // is built only for a directory, whose children it governs, or for an entry
+            // whose classification moves.
+            let chain = Arc::new(self.controls.chain_for(&root));
+            let mut queue = VecDeque::from([(root, root_id, chain)]);
+            while let Some((directory, id, chain)) = queue.pop_front() {
+                let parent_ignored = self.entry(id).ignored;
+                children.clear();
+                children.extend(
+                    self.children_of(id)
+                        .expect("controlled subtree entry is live")
+                        .map(|(_, child)| child),
+                );
+                crate::control::with_directory_components(&directory, |components| {
+                    for &child in &children {
+                        #[cfg(test)]
+                        RECLASSIFY_VISITS.with(|visits| visits.set(visits.get() + 1));
+                        let entry = self.entry(child);
+                        let is_dir = entry.kind.is_dir();
+                        let current = entry.ignored;
+                        let next = parent_ignored
+                            || chain.is_ignored_within(
+                                components,
+                                entry.name().as_encoded_bytes(),
+                                is_dir,
+                            );
+                        let path =
+                            (is_dir || current != next).then(|| directory.join(entry.name()));
+                        if current != next {
+                            let path = path.as_deref().expect("built for a moved entry");
+                            self.move_serving_file_partition(path, child, current, next);
+                            self.entry_mut(child).ignored = next;
+                            stats.reclassified += 1;
+                            effects.change(|| EffectiveChange::Reclassified {
+                                path: path.to_path_buf(),
+                                previous_ignored: current,
+                                current_ignored: next,
+                            });
+                            moved = true;
+                        }
+                        if let Some(path) = path.filter(|_| is_dir) {
+                            let below = self.controls.chain_below(&chain, &path);
+                            debug_assert!(
+                                below.same_as(&self.controls.chain_for(&path)),
+                                "a derived control chain is the one the table resolves for {}",
+                                path.display()
+                            );
+                            queue.push_back((path, child, below));
+                        }
+                    }
+                });
             }
         }
         if moved {

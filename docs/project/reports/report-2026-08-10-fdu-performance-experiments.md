@@ -71,6 +71,7 @@ without it, is in [the platform tuning guide](../guides/platform-tuning.md).
 | Linux 6.12.94+, ext4 | virtualized | warm-steady | 18 |
 | Linux 6.18.44-fc-v49, ext4 | virtualized | warm-steady | 16 |
 | Linux 6.18.44-fc-v37, ext4 | virtualized | warm-steady | 11 |
+| Linux 6.18.44-fc-v5705, ext4 | virtualized | warm-steady | 9 |
 | Darwin 25.5.0, hfs | bare-metal | warm-steady | 7 |
 | Linux 6.18.44-fc-v114, ext4 | virtualized | warm-steady | 7 |
 | Linux 6.18.44-fc-v50, ext4 | virtualized | warm-steady | 7 |
@@ -320,6 +321,15 @@ dead end.
 | 246 | [Block 5 (H216-H219): warm all-units content sidecar and snapshot memory contraction validation (cargo-registry-src-frozen)](#exp-246--block-5-h216-h219-warm-all-units-content-sidecar-and-snapshot-memory-contraction-validation-cargo-registry-src-frozen) | H216, H217, H218, H219 | `all-units-cache-hit` | -7.2% | ✅ accepted |
 | 247 | [Block 6 (H220-H223): EntryId unfiltered row measures, borrowed macos_bulk listing, and zero-clone watch report (rustup-toolchains)](#exp-247--block-6-h220-h223-entryid-unfiltered-row-measures-borrowed-macos_bulk-listing-and-zero-clone-watch-report-rustup-toolchains) | H220, H221, H222, H223 | `row-measures-type-mix` | -18.7% | ✅ accepted |
 | 248 | [Block 6 (H222): shared multi-root worker pool and inline single-worker walk across 520 crate roots (cargo-crates-520-frozen)](#exp-248--block-6-h222-shared-multi-root-worker-pool-and-inline-single-worker-walk-across-520-crate-roots-cargo-crates-520-frozen) | H222, H221 | `roots-default-tree` | -52.1% | ✅ accepted |
+| 249 | [Linux: Tier 1 against v0.8.0 on the kernel tree, metadata and snapshots](#exp-249--linux-tier-1-against-v080-on-the-kernel-tree-metadata-and-snapshots) | H205, H212, H213, H216, H217, H218, H220 | `warm-snapshot-load` | -61.4% | ✅ accepted |
+| 250 | [Linux: Tier 1 rendering against v0.8.0 on the kernel tree](#exp-250--linux-tier-1-rendering-against-v080-on-the-kernel-tree) | H203, H204 | `render-long` | -20.4% | ✅ accepted |
+| 251 | [Linux: Tier 1 content analysis against v0.8.0 on the kernel tree](#exp-251--linux-tier-1-content-analysis-against-v080-on-the-kernel-tree) | H206, H207, H208, H214, H215 | `code-sloc` | -22.1% | ✅ accepted |
+| 252 | [Linux: Tier 1 graph extraction against v0.8.0 on fdu’s own source](#exp-252--linux-tier-1-graph-extraction-against-v080-on-fdus-own-source) | H209, H210, H211 | `graph-extract` | -64.5% | ✅ accepted |
+| 253 | [Linux: 586 crates as separate roots against v0.8.0](#exp-253--linux-586-crates-as-separate-roots-against-v080) | H222 | `roots-default-tree` | -73.6% | ✅ accepted |
+| 254 | [Linux: one large root beside five small ones, a no-regression check](#exp-254--linux-one-large-root-beside-five-small-ones-a-no-regression-check) | H222 | `roots-default-tree` | -1.5% | ❌ rejected |
+| 255 | [Linux: Tier 1 against v0.8.0 on a directory-dense npm tree](#exp-255--linux-tier-1-against-v080-on-a-directory-dense-npm-tree) | H205, H212, H216, H217, H218 | `warm-snapshot-load` | -30.9% | ✅ accepted |
+| 256 | [Linux: Tier 1 against v0.8.0 on one million generated entries, a screening run](#exp-256--linux-tier-1-against-v080-on-one-million-generated-entries-a-screening-run) | H205, H212, H216, H217, H218 | `default-tree` | -1.8% | ❌ rejected |
+| 257 | [Linux: Tier 1 graph extraction against v0.8.0 over 586 crates](#exp-257--linux-tier-1-graph-extraction-against-v080-over-586-crates) | H209, H210, H211 | `graph-extract` | -71.7% | ✅ accepted |
 
 ## The experiments
 
@@ -7932,6 +7942,272 @@ tallies across all 48 timed samples (uncontrolled host cpu_busy_pct 41.51%, load
 Full record:
 [`exp-248-block-6-h222-shared-multi-root-worker-pool-and-inline-single.md`](../experiments/exp-248-block-6-h222-shared-multi-root-worker-pool-and-inline-single.md)
 
+### exp-249 — Linux: Tier 1 against v0.8.0 on the kernel tree, metadata and snapshots
+
+✅ accepted · 2026-12-24 · H205, H212, H213, H216, H217, H218, H220 · commit `3f3bb646`
+
+Control: v0.8.0 engine (Block 0, 0ea0f9518)
+
+Candidate: Tier 1 stack and its Linux fixes (3f3bb646)
+
+**`warm-snapshot-load`** (warm start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 334.2 | 124.2 | -61.43% | [-63.23%, -59.31%] |
+| component (ms) | 238.5 | 45.1 | -80.89% | [-82.33%, -80.18%] |
+| cpu (ms) | 333.6 | 123.5 | -61.52% | [-63.34%, -59.33%] |
+| user (ms) | 327.6 | 121.5 | -61.68% | [-64.97%, -58.77%] |
+| system (ms) | 12.0 | 4.1 | -54.24% | [-74.58%, -1.23%] |
+| blocked (ms) | 0.6 | 0.5 | -0.90% (n.s.) | [-28.37%, +12.71%] |
+
+Other jobs, wall time: `aggregate-summary` +0.9% (n.s.), `cold-scan-index` -4.9% (n.s.),
+`cold-snapshot-save` -9.0%, `default-tree` +0.4% (n.s.), `opened-discovery` -16.4%,
+`row-measures-type-mix` -28.7%, `warm-revalidate` -51.4%.
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Accepted:** A warm load takes 0.39x of v0.8.0’s wall time and a warm revalidate 0.49x;
+the default tree and the summary, which v0.8.0 already folded without an index, are
+level.
+
+Full record:
+[`exp-249-linux-tier-1-against-v0-8-0-on-the-kernel-tree-metadata-and-.md`](../experiments/exp-249-linux-tier-1-against-v0-8-0-on-the-kernel-tree-metadata-and-.md)
+
+### exp-250 — Linux: Tier 1 rendering against v0.8.0 on the kernel tree
+
+✅ accepted · 2026-12-24 · H203, H204 · commit `3f3bb646`
+
+Control: v0.8.0 engine (Block 0, 0ea0f9518)
+
+Candidate: Tier 1 stack and its Linux fixes (3f3bb646)
+
+**`render-long`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 475.7 | 377.1 | -20.44% | [-23.00%, -19.39%] |
+| component (ms) | 59.4 | 10.5 | -82.36% | [-82.77%, -81.89%] |
+| cpu (ms) | 656.1 | 544.4 | -15.98% | [-20.73%, -14.76%] |
+| user (ms) | 463.9 | 363.7 | -21.52% | [-28.54%, -17.21%] |
+| system (ms) | 193.3 | 191.5 | -5.81% (n.s.) | [-10.40%, +5.60%] |
+| peak rss (MiB) | 108.2 | 99.3 | -8.51% | [-9.62%, -7.70%] |
+
+Other jobs, wall time: `render-json` -4.6%, `render-paths` -17.8%, `render-yaml` -7.4%.
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Accepted:** Flat output is formatted in under a fifth of v0.8.0’s time; JSON and YAML
+are 5% to 7% faster end to end.
+
+Full record:
+[`exp-250-linux-tier-1-rendering-against-v0-8-0-on-the-kernel-tree.md`](../experiments/exp-250-linux-tier-1-rendering-against-v0-8-0-on-the-kernel-tree.md)
+
+### exp-251 — Linux: Tier 1 content analysis against v0.8.0 on the kernel tree
+
+✅ accepted · 2026-12-24 · H206, H207, H208, H214, H215 · commit `3f3bb646`
+
+Control: v0.8.0 engine (Block 0, 0ea0f9518)
+
+Candidate: Tier 1 stack and its Linux fixes (3f3bb646)
+
+**`code-sloc`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 5885.7 | 4650.9 | -22.11% | [-24.63%, -19.15%] |
+| component (ms) | 5722.0 | 4495.6 | -22.47% | [-24.97%, -19.54%] |
+| cpu (ms) | 22019.9 | 16967.2 | -23.67% | [-26.71%, -21.05%] |
+| user (ms) | 20391.3 | 15348.4 | -25.44% | [-28.53%, -22.47%] |
+| system (ms) | 1763.8 | 1678.4 | -4.92% (n.s.) | [-7.46%, +1.04%] |
+| peak rss (MiB) | 88.4 | 78.8 | -11.07% | [-12.06%, -10.35%] |
+
+Other jobs, wall time: `all-units-cache-hit` -40.2%, `code-sloc-cache-hit` -42.0%,
+`content-alternating-units` -45.5%, `content-basic` -30.5%, `document-cache-hit` -41.7%,
+`markdown-prose` -35.5%, `text-prose` -36.3%.
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Accepted:** Every cold and warm content job is faster, uses less CPU and peaks lower.
+
+Full record:
+[`exp-251-linux-tier-1-content-analysis-against-v0-8-0-on-the-kernel-t.md`](../experiments/exp-251-linux-tier-1-content-analysis-against-v0-8-0-on-the-kernel-t.md)
+
+### exp-252 — Linux: Tier 1 graph extraction against v0.8.0 on fdu’s own source
+
+✅ accepted · 2026-12-24 · H209, H210, H211 · commit `3f3bb646`
+
+Control: v0.8.0 engine (Block 0, 0ea0f9518)
+
+Candidate: Tier 1 stack and its Linux fixes (3f3bb646)
+
+**`graph-extract`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 961.4 | 349.3 | -64.47% | [-65.60%, -61.28%] |
+| component (ms) | 954.4 | 340.4 | -65.08% | [-66.21%, -61.90%] |
+| cpu (ms) | 963.7 | 965.7 | +0.07% (n.s.) | [-3.97%, +11.37%] |
+| user (ms) | 928.5 | 892.8 | -3.17% (n.s.) | [-6.82%, +10.67%] |
+| system (ms) | 40.1 | 57.0 | +55.82% (regression) | [+31.57%, +71.68%] |
+| peak rss (MiB) | 44.7 | 86.9 | +95.43% (regression) | [+94.25%, +98.01%] |
+
+Other jobs, wall time: `graph-metadata` -2.3% (n.s.).
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Accepted:** 0.36x of v0.8.0’s wall time for the same CPU, with peak memory up from 45
+to 87 MiB, which the maintainer accepted for the speed.
+
+Full record:
+[`exp-252-linux-tier-1-graph-extraction-against-v0-8-0-on-fdu-s-own-so.md`](../experiments/exp-252-linux-tier-1-graph-extraction-against-v0-8-0-on-fdu-s-own-so.md)
+
+### exp-253 — Linux: 586 crates as separate roots against v0.8.0
+
+✅ accepted · 2026-12-24 · H222 · commit `3f3bb646`
+
+Control: v0.8.0 engine (Block 0, 0ea0f9518)
+
+Candidate: Tier 1 stack and its Linux fixes (3f3bb646)
+
+**`roots-default-tree`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 179.9 | 47.2 | -73.60% | [-74.53%, -73.12%] |
+| component (ms) | 177.2 | 44.3 | -74.94% | [-75.63%, -74.52%] |
+| cpu (ms) | 335.8 | 122.9 | -63.63% | [-64.63%, -62.87%] |
+| user (ms) | 88.8 | 36.0 | -56.68% | [-63.34%, -50.81%] |
+| system (ms) | 248.2 | 86.5 | -66.42% | [-69.01%, -64.58%] |
+
+Other jobs, wall time: `roots-summary` -74.8%.
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Accepted:** The shared pool takes 0.26x of v0.8.0’s wall time and 0.36x of its CPU
+time over 586 small roots.
+
+Full record:
+[`exp-253-linux-586-crates-as-separate-roots-against-v0-8-0.md`](../experiments/exp-253-linux-586-crates-as-separate-roots-against-v0-8-0.md)
+
+### exp-254 — Linux: one large root beside five small ones, a no-regression check
+
+❌ rejected · 2026-12-24 · H222 · commit `3f3bb646`
+
+Control: v0.8.0 engine (Block 0, 0ea0f9518)
+
+Candidate: Tier 1 stack and its Linux fixes (3f3bb646)
+
+**`roots-default-tree`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 44.9 | 44.4 | -1.50% (n.s.) | [-3.69%, +0.97%] |
+| component (ms) | 42.7 | 42.2 | -1.17% (n.s.) | [-3.78%, +1.46%] |
+| cpu (ms) | 153.3 | 153.3 | -0.77% (n.s.) | [-2.68%, +1.84%] |
+| user (ms) | 54.0 | 44.9 | -12.61% | [-30.47%, -7.87%] |
+| system (ms) | 101.4 | 105.6 | +7.49% (regression) | [+0.97%, +20.48%] |
+
+Other jobs, wall time: `roots-summary` -1.5% (n.s.).
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Rejected:** No gain to accept, and none was the aim: level with v0.8.0 on the shape an
+unbounded pool slowed about 2.4x: wall -1.50% [-3.69%, +0.97%].
+
+Full record:
+[`exp-254-linux-one-large-root-beside-five-small-ones-a-no-regression-.md`](../experiments/exp-254-linux-one-large-root-beside-five-small-ones-a-no-regression-.md)
+
+### exp-255 — Linux: Tier 1 against v0.8.0 on a directory-dense npm tree
+
+✅ accepted · 2026-12-24 · H205, H212, H216, H217, H218 · commit `3f3bb646`
+
+Control: v0.8.0 engine (Block 0, 0ea0f9518)
+
+Candidate: Tier 1 stack and its Linux fixes (3f3bb646)
+
+**`warm-snapshot-load`** (warm start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 249.4 | 172.0 | -30.94% | [-31.30%, -30.78%] |
+| component (ms) | 91.0 | 32.7 | -64.08% | [-64.26%, -63.90%] |
+| cpu (ms) | 249.0 | 171.5 | -30.98% | [-31.35%, -30.87%] |
+| user (ms) | 233.2 | 163.1 | -28.84% | [-30.83%, -27.70%] |
+| system (ms) | 14.1 | 8.0 | -59.06% | [-70.81%, -22.05%] |
+| blocked (ms) | 0.4 | 0.4 | -9.86% (n.s.) | [-21.24%, +11.06%] |
+
+Other jobs, wall time: `aggregate-summary` -0.3% (n.s.), `cold-scan-index` -3.9%,
+`default-tree` -0.9% (n.s.), `warm-revalidate` -21.1%.
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Accepted:** A warm load takes 0.69x of v0.8.0’s wall time and a warm revalidate 0.79x
+with 44% less peak memory; the default tree and summary are level.
+
+Full record:
+[`exp-255-linux-tier-1-against-v0-8-0-on-a-directory-dense-npm-tree.md`](../experiments/exp-255-linux-tier-1-against-v0-8-0-on-a-directory-dense-npm-tree.md)
+
+### exp-256 — Linux: Tier 1 against v0.8.0 on one million generated entries, a screening run
+
+❌ rejected · 2026-12-24 · H205, H212, H216, H217, H218 · commit `3f3bb646`
+
+Control: v0.8.0 engine (Block 0, 0ea0f9518)
+
+Candidate: Tier 1 stack and its Linux fixes (3f3bb646)
+
+**`default-tree`** (warm start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 702.3 | 688.0 | -1.79% | [-3.54%, -0.81%] |
+| component (ms) | 698.6 | 684.3 | -1.74% | [-3.50%, -0.82%] |
+| cpu (ms) | 2689.6 | 2641.9 | -1.44% | [-2.95%, -0.96%] |
+| user (ms) | 548.2 | 520.8 | -8.46% | [-11.57%, -2.26%] |
+| system (ms) | 2157.7 | 2148.2 | -0.21% (n.s.) | [-2.44%, +2.01%] |
+| peak rss (MiB) | 64.1 | 50.3 | -21.49% | [-23.51%, -20.72%] |
+
+Other jobs, wall time: `cold-scan-index` -2.2%, `warm-revalidate` -8.4%,
+`warm-snapshot-load` -14.1%.
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Rejected:** -1.79% is under the 3% bar, and a generated tree cannot decide an accept;
+it screens for a regression at a million entries and finds none, with a loaded index
+peaking at 0.48x of v0.8.0’s memory.
+
+Full record:
+[`exp-256-linux-tier-1-against-v0-8-0-on-one-million-generated-entries.md`](../experiments/exp-256-linux-tier-1-against-v0-8-0-on-one-million-generated-entries.md)
+
+### exp-257 — Linux: Tier 1 graph extraction against v0.8.0 over 586 crates
+
+✅ accepted · 2026-12-24 · H209, H210, H211 · commit `3f3bb646`
+
+Control: v0.8.0 engine (Block 0, 0ea0f9518)
+
+Candidate: Tier 1 stack and its Linux fixes (3f3bb646)
+
+**`graph-extract`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 33874.8 | 9751.9 | -71.67% | [-72.70%, -71.04%] |
+| component (ms) | 33783.9 | 9665.1 | -71.84% | [-72.89%, -71.22%] |
+| cpu (ms) | 33702.4 | 32081.4 | -6.91% | [-11.87%, -5.01%] |
+| user (ms) | 31490.0 | 30861.3 | -4.59% | [-9.70%, -2.00%] |
+| system (ms) | 2114.4 | 1198.5 | -42.87% | [-46.06%, -40.41%] |
+| peak rss (MiB) | 335.5 | 358.9 | +7.10% (regression) | [+6.83%, +7.21%] |
+
+Other jobs, wall time: `graph-metadata` -6.6%.
+
+Cost to carry: 0 lines; no new dependencies.
+
+**Accepted:** 6.5 million lines of Rust in 0.28x of v0.8.0’s wall time, with peak memory
+up 7%.
+
+Full record:
+[`exp-257-linux-tier-1-graph-extraction-against-v0-8-0-over-586-crates.md`](../experiments/exp-257-linux-tier-1-graph-extraction-against-v0-8-0-over-586-crates.md)
+
 ## Absolute timings
 
 What each experiment’s primary job actually cost, in milliseconds, for the runs above.
@@ -8215,6 +8491,14 @@ state rather than a change.
 | 058 | Reject staged adaptive worker expansion on APFS | `adaptive-scan-index` | 1,871.8 | 2,987.5 | +60.7% | ❌ rejected |
 | 059 | Reject higher fixed worker counts on mixed-phase APFS | `adaptive-scan-index` | 1,878.3 | 2,532.1 | +35.6% | ❌ rejected |
 
+### linux-v6.12 (92,474 entries) — Linux 6.18.44-fc-v5705, ext4, virtualized, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 249 | Linux: Tier 1 against v0.8.0 on the kernel tree, metadata and snapshots | `warm-snapshot-load` | 334.2 | 124.2 | -61.4% | ✅ accepted |
+| 250 | Linux: Tier 1 rendering against v0.8.0 on the kernel tree | `render-long` | 475.7 | 377.1 | -20.4% | ✅ accepted |
+| 251 | Linux: Tier 1 content analysis against v0.8.0 on the kernel tree | `code-sloc` | 5,885.7 | 4,650.9 | -22.1% | ✅ accepted |
+
 ### live-workspace-20260812 (1,007,659 entries) — Darwin 25.5.0, apfs, unrecorded, warm-steady
 
 | # | experiment | job | before | after | change | verdict |
@@ -8270,6 +8554,13 @@ state rather than a change.
 | 148 | Linux H84 --no-controls --threads 8 sign transfers to nominated /usr | `aggregate-summary` | 93.5 | 82.6 | -10.1% | ✅ accepted |
 | 149 | Linux default /usr aggregate --threads 8 regresses; do not lower unlock | `aggregate-summary` | 464.5 | 484.3 | +7.1% | ✅ accepted |
 | 153 | Linux H72 d_type skip clears 3% on symlink-heavy /usr | `aggregate-summary` | 86.3 | 78.6 | -9.0% | ✅ accepted |
+
+### cargo-crates-frozen (30,833 entries) — Linux 6.18.44-fc-v5705, ext4, virtualized, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 253 | Linux: 586 crates as separate roots against v0.8.0 | `roots-default-tree` | 179.9 | 47.2 | -73.6% | ✅ accepted |
+| 257 | Linux: Tier 1 graph extraction against v0.8.0 over 586 crates | `graph-extract` | 33,874.8 | 9,751.9 | -71.7% | ✅ accepted |
 
 ### fdu-6973c3e4 (1,533 entries) — Darwin 25.5.0, apfs, bare-metal, warm-steady
 
@@ -8398,6 +8689,12 @@ state rather than a change.
 | --- | --- | --- | ---: | ---: | ---: | --- |
 | 048 | Reject prose collector gating for SLOC | `code-sloc` | 20.2 | 19.9 | +1.5% | ❌ rejected |
 
+### fdu-source (1,600 entries) — Linux 6.18.44-fc-v5705, ext4, virtualized, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 252 | Linux: Tier 1 graph extraction against v0.8.0 on fdu’s own source | `graph-extract` | 961.4 | 349.3 | -64.5% | ✅ accepted |
+
 ### h62-self-contained-901k (901,963 entries) — Darwin 25.5.0, apfs, unrecorded, warm-steady
 
 | # | experiment | job | before | after | change | verdict |
@@ -8433,6 +8730,12 @@ state rather than a change.
 | # | experiment | job | before | after | change | verdict |
 | --- | --- | --- | ---: | ---: | ---: | --- |
 | 177 | Linux fc-v49 baseline on the generated million-entry tree: default tree 1.36 s | `default-tree` | 1,358.6 | — | — | 📏 baseline |
+
+### linux-balanced-1m (1,000,001 entries) — Linux 6.18.44-fc-v5705, ext4, virtualized, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 256 | Linux: Tier 1 against v0.8.0 on one million generated entries, a screening run | `default-tree` | 702.3 | 688.0 | -1.8% | ❌ rejected |
 
 ### linux-kernel-7043 (102,318 entries) — Linux 6.18.44-fc-v24, ext4, virtualized, warm-steady
 
@@ -8488,6 +8791,12 @@ state rather than a change.
 | --- | --- | --- | ---: | ---: | ---: | --- |
 | 090 | Bound FullIndex scan-diagnostics overhead | `default-tree` | 377.4 | 360.7 | -3.5% | ✅ accepted |
 
+### node-modules-dense (160,677 entries) — Linux 6.18.44-fc-v5705, ext4, virtualized, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 255 | Linux: Tier 1 against v0.8.0 on a directory-dense npm tree | `warm-snapshot-load` | 249.4 | 172.0 | -30.9% | ✅ accepted |
+
 ### node-modules-dense (79,953 entries) — Linux 6.18.44-fc-v37, ext4, virtualized, warm-steady
 
 | # | experiment | job | before | after | change | verdict |
@@ -8529,6 +8838,12 @@ state rather than a change.
 | # | experiment | job | before | after | change | verdict |
 | --- | --- | --- | ---: | ---: | ---: | --- |
 | 019 | Adaptive worker threshold at the first crossing scale | `cold-scan-index` | 634.2 | 637.5 | +1.2% | ❌ rejected |
+
+### uneven-roots (92,670 entries) — Linux 6.18.44-fc-v5705, ext4, virtualized, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 254 | Linux: one large root beside five small ones, a no-regression check | `roots-default-tree` | 44.9 | 44.4 | -1.5% | ❌ rejected |
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

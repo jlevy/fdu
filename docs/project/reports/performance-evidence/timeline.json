@@ -64183,6 +64183,3988 @@
    "subject": "c4c50c270d22:32523:6e2d357b55a3",
    "title": "Block 6 (H222): shared multi-root worker pool and inline single-worker walk across 520 crate roots (cargo-crates-520-frozen)",
    "trials": 12
+  },
+  {
+   "anchored": false,
+   "candidate": "Tier 1 stack and its Linux fixes (3f3bb646)",
+   "change_pct": -61.433,
+   "commit": "3f3bb646",
+   "compares": true,
+   "complexity": {
+    "lines_changed": 0,
+    "new_dependencies": [],
+    "new_failure_modes": [],
+    "new_unsafe_blocks": 0,
+    "notes": ""
+   },
+   "control": "v0.8.0 engine (Block 0, 0ea0f9518)",
+   "date": "2026-12-24",
+   "decision": "accepted",
+   "entries": 92474,
+   "family": "Linux:97f1ea6dfda7",
+   "hypotheses": [
+    "H205",
+    "H212",
+    "H213",
+    "H216",
+    "H217",
+    "H218",
+    "H220"
+   ],
+   "id": "exp-249",
+   "interleaved": true,
+   "jobs": [
+    {
+     "invalid_samples": 0,
+     "job": "aggregate-summary",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 57135016.5,
+        "control": 55070055
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 0.536,
+        "ci95_high_pct": 8.115,
+        "ci95_low_pct": -4.287,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 221572500,
+        "control": 212878000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 0.004,
+        "ci95_high_pct": 5.905,
+        "ci95_low_pct": -4.089,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 163844500,
+        "control": 164108500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 0.934,
+        "ci95_high_pct": 8.047,
+        "ci95_low_pct": -2.849,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 47593000,
+        "control": 53995500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 13.494,
+        "ci95_high_pct": 40.429,
+        "ci95_low_pct": -25.184,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 59906955,
+        "control": 57455338
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": 0.857,
+        "ci95_high_pct": 8.12,
+        "ci95_low_pct": -4.851,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 647.8248480654022,
+      "control": 621.3134286394013
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "cold-scan-index",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 65185251.5,
+        "control": 70586302
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -8.59,
+        "ci95_high_pct": -6.783,
+        "ci95_low_pct": -9.839,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 314887500,
+        "control": 332710000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -5.631,
+        "ci95_high_pct": -3.041,
+        "ci95_low_pct": -7.47,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 177074000,
+        "control": 174097000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 2.664,
+        "ci95_high_pct": 8.096,
+        "ci95_low_pct": -0.634,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 145338500,
+        "control": 159890000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -9.107,
+        "ci95_high_pct": 0.255,
+        "ci95_low_pct": -19.984,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 146706785,
+        "control": 153735922.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -4.929,
+        "ci95_high_pct": 0.064,
+        "ci95_low_pct": -9.692,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 1586.4652226571793,
+      "control": 1662.4772638795769
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "cold-snapshot-save",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 13829674,
+        "control": 19487790
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -28.104,
+        "ci95_high_pct": -26.094,
+        "ci95_low_pct": -31.58,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 333375000,
+        "control": 353123500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -6.94,
+        "ci95_high_pct": -3.85,
+        "ci95_low_pct": -8.774,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 30451712,
+        "control": 40806400
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -24.265,
+        "ci95_high_pct": -22.972,
+        "ci95_low_pct": -26.709,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 179823000,
+        "control": 175810000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 1.414,
+        "ci95_high_pct": 6.797,
+        "ci95_low_pct": -6.579,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 157307500,
+        "control": 180158500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -14.7,
+        "ci95_high_pct": -4.912,
+        "ci95_low_pct": -21.436,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 163972141,
+        "control": 178269017
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -9.049,
+        "ci95_high_pct": -3.596,
+        "ci95_low_pct": -12.487,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 1773.170199191124,
+      "control": 1927.7744771503342
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "default-tree",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 58393685.5,
+        "control": 57168597.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 0.196,
+        "ci95_high_pct": 5.581,
+        "ci95_low_pct": -3.919,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 219903000,
+        "control": 215174500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 0.318,
+        "ci95_high_pct": 3.766,
+        "ci95_low_pct": -4.703,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 160411500,
+        "control": 162440000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -0.766,
+        "ci95_high_pct": 4.556,
+        "ci95_low_pct": -5.726,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 57818000,
+        "control": 49658500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 21.884,
+        "ci95_high_pct": 32.863,
+        "ci95_low_pct": -6.153,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 60983977.5,
+        "control": 59492178.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": 0.385,
+        "ci95_high_pct": 5.971,
+        "ci95_low_pct": -3.593,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 659.4716082358284,
+      "control": 643.339517053442
+     },
+     "start_state": "warm"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "opened-discovery",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 912915965,
+        "control": 1124954605.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -18.786,
+        "ci95_high_pct": -17.409,
+        "ci95_low_pct": -19.799,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 1320540000,
+        "control": 1556663500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -15.797,
+        "ci95_high_pct": -13.984,
+        "ci95_low_pct": -17.74,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 85860352,
+        "control": 112482304
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -23.687,
+        "ci95_high_pct": -23.606,
+        "ci95_low_pct": -23.726,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 285162500,
+        "control": 302252000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -4.072,
+        "ci95_high_pct": 1.04,
+        "ci95_low_pct": -11.185,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 1032312500,
+        "control": 1269234000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -19.478,
+        "ci95_high_pct": -16.992,
+        "ci95_low_pct": -20.318,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 1242138468,
+        "control": 1482371564.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -16.448,
+        "ci95_high_pct": -14.673,
+        "ci95_low_pct": -18.531,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 13432.299543655514,
+      "control": 16030.144305426391
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "row-measures-type-mix",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 16608531.5,
+        "control": 71571448.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -76.649,
+        "ci95_high_pct": -76.034,
+        "ci95_low_pct": -77.332,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 321180000,
+        "control": 395546500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -17.887,
+        "ci95_high_pct": -15.342,
+        "ci95_low_pct": -22.178,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 164562500,
+        "control": 175311500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -4.301,
+        "ci95_high_pct": 0.304,
+        "ci95_low_pct": -11.071,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 154816000,
+        "control": 220527000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -29.492,
+        "ci95_high_pct": -25.45,
+        "ci95_low_pct": -33.288,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 157347770,
+        "control": 221995484
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -28.706,
+        "ci95_high_pct": -26.479,
+        "ci95_low_pct": -30.239,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 1701.535242338387,
+      "control": 2400.625948915371
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "warm-revalidate",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 70293495,
+        "control": 74482043.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -1.671,
+        "ci95_high_pct": 0.891,
+        "ci95_low_pct": -7.645,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 392203500,
+        "control": 582643500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -34.171,
+        "ci95_high_pct": -30.262,
+        "ci95_low_pct": -35.927,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 188652500,
+        "control": 189511000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -2.704,
+        "ci95_high_pct": 7.149,
+        "ci95_low_pct": -9.01,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 208984500,
+        "control": 395091500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -49.835,
+        "ci95_high_pct": -44.106,
+        "ci95_low_pct": -51.92,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 203760172.5,
+        "control": 396834685.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -51.405,
+        "ci95_high_pct": -48.227,
+        "ci95_low_pct": -53.199,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 2203.432018729589,
+      "control": 4291.3109144191885
+     },
+     "start_state": "warm"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "warm-snapshot-load",
+     "metrics": {
+      "blocked_ns": {
+       "absolute": {
+        "candidate": 532640.5,
+        "control": 586675
+       },
+       "metric": "blocked_ns",
+       "paired": {
+        "change_pct": -0.899,
+        "ci95_high_pct": 12.712,
+        "ci95_low_pct": -28.367,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "component_ns": {
+       "absolute": {
+        "candidate": 45146340.5,
+        "control": 238511257.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -80.893,
+        "ci95_high_pct": -80.178,
+        "ci95_low_pct": -82.327,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 123495000,
+        "control": 333605000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -61.521,
+        "ci95_high_pct": -59.332,
+        "ci95_low_pct": -63.345,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 4058500,
+        "control": 11960000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -54.237,
+        "ci95_high_pct": -1.234,
+        "ci95_low_pct": -74.579,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 121517000,
+        "control": 327585500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -61.681,
+        "ci95_high_pct": -58.765,
+        "ci95_low_pct": -64.974,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 124205528.5,
+        "control": 334172135.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -61.433,
+        "ci95_high_pct": -59.312,
+        "ci95_low_pct": -63.232,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 1343.140001513939,
+      "control": 3613.687474317105
+     },
+     "start_state": "warm"
+    }
+   ],
+   "kept": "candidate",
+   "number": 249,
+   "path": "exp-249-linux-tier-1-against-v0-8-0-on-the-kernel-tree-metadata-and-.md",
+   "platform": "Linux",
+   "primary_job": "warm-snapshot-load",
+   "primary_metric": "wall_ns",
+   "reason": "A warm load takes 0.39x of v0.8.0's wall time and a warm revalidate 0.49x; the default tree and the summary, which v0.8.0 already folded without an index, are level",
+   "reference_tools": [],
+   "run_artifact": "docs/project/experiments/evidence/exp-249/run.json.gz",
+   "subject": "97f1ea6dfda7:92474:fad4fe062023",
+   "title": "Linux: Tier 1 against v0.8.0 on the kernel tree, metadata and snapshots",
+   "trials": 20
+  },
+  {
+   "anchored": false,
+   "candidate": "Tier 1 stack and its Linux fixes (3f3bb646)",
+   "change_pct": -20.439,
+   "commit": "3f3bb646",
+   "compares": true,
+   "complexity": {
+    "lines_changed": 0,
+    "new_dependencies": [],
+    "new_failure_modes": [],
+    "new_unsafe_blocks": 0,
+    "notes": ""
+   },
+   "control": "v0.8.0 engine (Block 0, 0ea0f9518)",
+   "date": "2026-12-24",
+   "decision": "accepted",
+   "entries": 92474,
+   "family": "Linux:97f1ea6dfda7",
+   "hypotheses": [
+    "H203",
+    "H204"
+   ],
+   "id": "exp-250",
+   "interleaved": true,
+   "jobs": [
+    {
+     "invalid_samples": 0,
+     "job": "render-json",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 164645224,
+        "control": 146552123.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 11.081,
+        "ci95_high_pct": 15.523,
+        "ci95_low_pct": 8.138,
+        "evidence": "regressed",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 704423000,
+        "control": 758601000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -4.756,
+        "ci95_high_pct": -1.642,
+        "ci95_low_pct": -8.586,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 103747584,
+        "control": 114360320
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -8.743,
+        "ci95_high_pct": -7.809,
+        "ci95_low_pct": -10.337,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 191088500,
+        "control": 192291500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -0.207,
+        "ci95_high_pct": 9.06,
+        "ci95_low_pct": -7.67,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 518695500,
+        "control": 558078500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -7.308,
+        "ci95_high_pct": -2.491,
+        "ci95_low_pct": -9.715,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 535000137.5,
+        "control": 582229953.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -4.595,
+        "ci95_high_pct": -2.183,
+        "ci95_low_pct": -8.171,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 5785.411439972317,
+      "control": 6296.147603650756
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "render-long",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 10544479,
+        "control": 59390271.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -82.365,
+        "ci95_high_pct": -81.886,
+        "ci95_low_pct": -82.769,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 544363500,
+        "control": 656104000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -15.984,
+        "ci95_high_pct": -14.759,
+        "ci95_low_pct": -20.733,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 104108032,
+        "control": 113446912
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -8.511,
+        "ci95_high_pct": -7.7,
+        "ci95_low_pct": -9.625,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 191484000,
+        "control": 193313000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -5.812,
+        "ci95_high_pct": 5.602,
+        "ci95_low_pct": -10.403,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 363660000,
+        "control": 463946000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -21.523,
+        "ci95_high_pct": -17.212,
+        "ci95_low_pct": -28.541,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 377090114,
+        "control": 475723619.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -20.439,
+        "ci95_high_pct": -19.392,
+        "ci95_low_pct": -22.996,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 4077.796072409542,
+      "control": 5144.404043298657
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "render-paths",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 5943183.5,
+        "control": 39945911.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -85.071,
+        "ci95_high_pct": -84.656,
+        "ci95_low_pct": -85.342,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 525378500,
+        "control": 612988500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -14.418,
+        "ci95_high_pct": -12.758,
+        "ci95_low_pct": -16.218,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 103583744,
+        "control": 113270784
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -8.917,
+        "ci95_high_pct": -8.314,
+        "ci95_low_pct": -9.552,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 171520000,
+        "control": 187711500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -7.567,
+        "ci95_high_pct": 0.442,
+        "ci95_low_pct": -13.684,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 347455000,
+        "control": 429630500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -17.505,
+        "ci95_high_pct": -15.192,
+        "ci95_low_pct": -19.541,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 364618160.5,
+        "control": 443519068
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -17.764,
+        "ci95_high_pct": -16.565,
+        "ci95_low_pct": -18.369,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 3942.9262333196357,
+      "control": 4796.148841836624
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "render-yaml",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 136842507.5,
+        "control": 139624535.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -0.714,
+        "ci95_high_pct": 1.64,
+        "ci95_low_pct": -15.215,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 675553500,
+        "control": 728984000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -7.374,
+        "ci95_high_pct": -6.199,
+        "ci95_low_pct": -15.753,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 104062976,
+        "control": 113713152
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -8.337,
+        "ci95_high_pct": -7.633,
+        "ci95_low_pct": -9.138,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 186434500,
+        "control": 188494000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -2.476,
+        "ci95_high_pct": 4.715,
+        "ci95_low_pct": -7.691,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 494440500,
+        "control": 543414500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -10.74,
+        "ci95_high_pct": -6.549,
+        "ci95_low_pct": -21.969,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 505758060.5,
+        "control": 553974741
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -7.39,
+        "ci95_high_pct": -6.644,
+        "ci95_low_pct": -19.458,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 5469.191994506564,
+      "control": 5990.5999632329085
+     },
+     "start_state": "cold"
+    }
+   ],
+   "kept": "candidate",
+   "number": 250,
+   "path": "exp-250-linux-tier-1-rendering-against-v0-8-0-on-the-kernel-tree.md",
+   "platform": "Linux",
+   "primary_job": "render-long",
+   "primary_metric": "wall_ns",
+   "reason": "Flat output is formatted in under a fifth of v0.8.0's time; JSON and YAML are 5% to 7% faster end to end",
+   "reference_tools": [],
+   "run_artifact": "docs/project/experiments/evidence/exp-250/run.json.gz",
+   "subject": "97f1ea6dfda7:92474:fad4fe062023",
+   "title": "Linux: Tier 1 rendering against v0.8.0 on the kernel tree",
+   "trials": 20
+  },
+  {
+   "anchored": false,
+   "candidate": "Tier 1 stack and its Linux fixes (3f3bb646)",
+   "change_pct": -22.11,
+   "commit": "3f3bb646",
+   "compares": true,
+   "complexity": {
+    "lines_changed": 0,
+    "new_dependencies": [],
+    "new_failure_modes": [],
+    "new_unsafe_blocks": 0,
+    "notes": ""
+   },
+   "control": "v0.8.0 engine (Block 0, 0ea0f9518)",
+   "date": "2026-12-24",
+   "decision": "accepted",
+   "entries": 92474,
+   "family": "Linux:97f1ea6dfda7",
+   "hypotheses": [
+    "H206",
+    "H207",
+    "H208",
+    "H214",
+    "H215"
+   ],
+   "id": "exp-251",
+   "interleaved": true,
+   "jobs": [
+    {
+     "invalid_samples": 0,
+     "job": "all-units-cache-hit",
+     "metrics": {
+      "blocked_ns": {
+       "absolute": {
+        "candidate": 628826.5,
+        "control": 764582.5
+       },
+       "metric": "blocked_ns",
+       "paired": {
+        "change_pct": -16.508,
+        "ci95_high_pct": 26.254,
+        "ci95_low_pct": -37.27,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "component_ns": {
+       "absolute": {
+        "candidate": 206478545.5,
+        "control": 381428352.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -46.061,
+        "ci95_high_pct": -45.295,
+        "ci95_low_pct": -48.174,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 285770500,
+        "control": 483727500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -40.221,
+        "ci95_high_pct": -40.139,
+        "ci95_low_pct": -41.529,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 87621632,
+        "control": 123602944
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -29.078,
+        "ci95_high_pct": -29.015,
+        "ci95_low_pct": -29.151,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 32117000,
+        "control": 36055500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -12.197,
+        "ci95_high_pct": -2.2,
+        "ci95_low_pct": -22.191,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 257049500,
+        "control": 448428500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -42.387,
+        "ci95_high_pct": -40.816,
+        "ci95_low_pct": -44.525,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 286849163.5,
+        "control": 484396310
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -40.162,
+        "ci95_high_pct": -40.056,
+        "ci95_low_pct": -41.492,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 3101.943935592707,
+      "control": 5238.189220753941
+     },
+     "start_state": "warm"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "code-sloc",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 4495646604.5,
+        "control": 5721971182.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -22.473,
+        "ci95_high_pct": -19.536,
+        "ci95_low_pct": -24.973,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 16967206500,
+        "control": 22019854500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -23.673,
+        "ci95_high_pct": -21.054,
+        "ci95_low_pct": -26.711,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 82583552,
+        "control": 92712960
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -11.072,
+        "ci95_high_pct": -10.35,
+        "ci95_low_pct": -12.063,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 1678356000,
+        "control": 1763839000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -4.925,
+        "ci95_high_pct": 1.041,
+        "ci95_low_pct": -7.458,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 15348400500,
+        "control": 20391349500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -25.438,
+        "ci95_high_pct": -22.47,
+        "ci95_low_pct": -28.531,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 4650860656,
+        "control": 5885728505.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -22.11,
+        "ci95_high_pct": -19.146,
+        "ci95_low_pct": -24.634,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 50293.711270194864,
+      "control": 63647.387433224474
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "code-sloc-cache-hit",
+     "metrics": {
+      "blocked_ns": {
+       "absolute": {
+        "candidate": 465040.5,
+        "control": 460755
+       },
+       "metric": "blocked_ns",
+       "paired": {
+        "change_pct": 1.077,
+        "ci95_high_pct": 7.519,
+        "ci95_low_pct": -22.365,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "component_ns": {
+       "absolute": {
+        "candidate": 177190592,
+        "control": 343584711.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -48.526,
+        "ci95_high_pct": -47.813,
+        "ci95_low_pct": -48.893,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 256204000,
+        "control": 440147500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -41.994,
+        "ci95_high_pct": -41.382,
+        "ci95_low_pct": -42.131,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 87681024,
+        "control": 123539456
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -29.019,
+        "ci95_high_pct": -28.971,
+        "ci95_low_pct": -29.055,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 27834000,
+        "control": 31964500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -11.329,
+        "ci95_high_pct": 6.396,
+        "ci95_low_pct": -22.795,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 231816500,
+        "control": 410862000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -43.782,
+        "ci95_high_pct": -42.955,
+        "ci95_low_pct": -45.532,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 256608858.5,
+        "control": 440739958.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -41.953,
+        "ci95_high_pct": -41.335,
+        "ci95_low_pct": -42.07,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 2774.929801890261,
+      "control": 4766.0959675151935
+     },
+     "start_state": "warm"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "content-alternating-units",
+     "metrics": {
+      "blocked_ns": {
+       "absolute": {
+        "candidate": 643197.5,
+        "control": 724036
+       },
+       "metric": "blocked_ns",
+       "paired": {
+        "change_pct": -16.846,
+        "ci95_high_pct": 6.084,
+        "ci95_low_pct": -46.182,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "component_ns": {
+       "absolute": {
+        "candidate": 372135278.5,
+        "control": 725740884.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -49.115,
+        "ci95_high_pct": -48.038,
+        "ci95_low_pct": -51.345,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 452318000,
+        "control": 819213500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -45.624,
+        "ci95_high_pct": -44.551,
+        "ci95_low_pct": -47.145,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 96403456,
+        "control": 129179648
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -25.381,
+        "ci95_high_pct": -25.345,
+        "ci95_low_pct": -25.417,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 43951000,
+        "control": 43995500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -0.083,
+        "ci95_high_pct": 8.997,
+        "ci95_low_pct": -17.941,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 414387000,
+        "control": 780624500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -47.349,
+        "ci95_high_pct": -46.359,
+        "ci95_low_pct": -49.736,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 452875087,
+        "control": 823048000.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -45.517,
+        "ci95_high_pct": -44.526,
+        "ci95_low_pct": -47.46,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 4897.323431451003,
+      "control": 8900.317932608084
+     },
+     "start_state": "warm"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "content-basic",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 1529503558.5,
+        "control": 2247631555.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -31.931,
+        "ci95_high_pct": -29.016,
+        "ci95_low_pct": -34.867,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 4818833000,
+        "control": 8039091500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -39.873,
+        "ci95_high_pct": -38.097,
+        "ci95_low_pct": -41.957,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 82524160,
+        "control": 91496448
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -10.868,
+        "ci95_high_pct": -9.595,
+        "ci95_low_pct": -11.626,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 1307231000,
+        "control": 1382157000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -3.941,
+        "ci95_high_pct": -0.37,
+        "ci95_low_pct": -9.624,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 3544989000,
+        "control": 6640926500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -47.329,
+        "ci95_high_pct": -46.416,
+        "ci95_low_pct": -49.381,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 1678516116.5,
+        "control": 2402365630
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -30.484,
+        "ci95_high_pct": -27.427,
+        "ci95_low_pct": -32.956,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 18151.222143521423,
+      "control": 25978.822479832168
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "document-cache-hit",
+     "metrics": {
+      "blocked_ns": {
+       "absolute": {
+        "candidate": 515710,
+        "control": 537169.5
+       },
+       "metric": "blocked_ns",
+       "paired": {
+        "change_pct": 5.042,
+        "ci95_high_pct": 31.564,
+        "ci95_low_pct": -18.23,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "component_ns": {
+       "absolute": {
+        "candidate": 182069043.5,
+        "control": 349495573
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -48.225,
+        "ci95_high_pct": -47.072,
+        "ci95_low_pct": -49.077,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 261559000,
+        "control": 447040500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -41.703,
+        "ci95_high_pct": -40.686,
+        "ci95_low_pct": -42.568,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 79304704,
+        "control": 123621376
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -35.857,
+        "ci95_high_pct": -35.808,
+        "ci95_low_pct": -35.912,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 36269000,
+        "control": 36133000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -11.39,
+        "ci95_high_pct": 10.434,
+        "ci95_low_pct": -19.196,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 227860500,
+        "control": 407386000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -44.675,
+        "ci95_high_pct": -42.329,
+        "ci95_low_pct": -46.37,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 262215738,
+        "control": 447554968
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -41.656,
+        "ci95_high_pct": -40.582,
+        "ci95_low_pct": -42.528,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 2835.5617578995175,
+      "control": 4839.792460583515
+     },
+     "start_state": "warm"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "markdown-prose",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 1497023733,
+        "control": 2380569497.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -37.319,
+        "ci95_high_pct": -36.612,
+        "ci95_low_pct": -39.037,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 4607246500,
+        "control": 8591541000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -46.306,
+        "ci95_high_pct": -45.759,
+        "ci95_low_pct": -47.429,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 83318784,
+        "control": 92567552
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -10.275,
+        "ci95_high_pct": -9.723,
+        "ci95_low_pct": -11.952,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 1264076000,
+        "control": 1386549000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -7.639,
+        "ci95_high_pct": -3.232,
+        "ci95_low_pct": -10.845,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 3353110500,
+        "control": 7274106500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -54.177,
+        "ci95_high_pct": -53.001,
+        "ci95_low_pct": -55.199,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 1635046978,
+        "control": 2531205801
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -35.524,
+        "ci95_high_pct": -34.733,
+        "ci95_low_pct": -37.272,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 17681.153383653786,
+      "control": 27372.080811903885
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "text-prose",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 1484025589,
+        "control": 2380483688.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -38.134,
+        "ci95_high_pct": -37.11,
+        "ci95_low_pct": -39.066,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 4628103000,
+        "control": 8660692000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -46.584,
+        "ci95_high_pct": -45.782,
+        "ci95_low_pct": -47.519,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 82663424,
+        "control": 92719104
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -10.867,
+        "ci95_high_pct": -9.816,
+        "ci95_low_pct": -11.72,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 1248144000,
+        "control": 1398105500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -10.392,
+        "ci95_high_pct": -5.277,
+        "ci95_low_pct": -13.055,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 3390784000,
+        "control": 7327166000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -53.88,
+        "ci95_high_pct": -52.751,
+        "ci95_low_pct": -54.356,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 1624270962,
+        "control": 2533447966
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -36.252,
+        "ci95_high_pct": -35.406,
+        "ci95_low_pct": -37.257,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 17564.623158941973,
+      "control": 27396.32724874019
+     },
+     "start_state": "cold"
+    }
+   ],
+   "kept": "candidate",
+   "number": 251,
+   "path": "exp-251-linux-tier-1-content-analysis-against-v0-8-0-on-the-kernel-t.md",
+   "platform": "Linux",
+   "primary_job": "code-sloc",
+   "primary_metric": "wall_ns",
+   "reason": "Every cold and warm content job is faster, uses less CPU and peaks lower",
+   "reference_tools": [],
+   "run_artifact": "docs/project/experiments/evidence/exp-251/run.json.gz",
+   "subject": "97f1ea6dfda7:92474:fad4fe062023",
+   "title": "Linux: Tier 1 content analysis against v0.8.0 on the kernel tree",
+   "trials": 20
+  },
+  {
+   "anchored": false,
+   "candidate": "Tier 1 stack and its Linux fixes (3f3bb646)",
+   "change_pct": -64.469,
+   "commit": "3f3bb646",
+   "compares": true,
+   "complexity": {
+    "lines_changed": 0,
+    "new_dependencies": [],
+    "new_failure_modes": [],
+    "new_unsafe_blocks": 0,
+    "notes": ""
+   },
+   "control": "v0.8.0 engine (Block 0, 0ea0f9518)",
+   "date": "2026-12-24",
+   "decision": "accepted",
+   "entries": 1600,
+   "family": "Linux:2b7333619122",
+   "hypotheses": [
+    "H209",
+    "H210",
+    "H211"
+   ],
+   "id": "exp-252",
+   "interleaved": true,
+   "jobs": [
+    {
+     "invalid_samples": 0,
+     "job": "graph-extract",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 340444801.5,
+        "control": 954380803
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -65.077,
+        "ci95_high_pct": -61.899,
+        "ci95_low_pct": -66.214,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 965734500,
+        "control": 963681500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 0.075,
+        "ci95_high_pct": 11.369,
+        "ci95_low_pct": -3.966,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 91123712,
+        "control": 46872576
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 95.43,
+        "ci95_high_pct": 98.011,
+        "ci95_low_pct": 94.252,
+        "evidence": "regressed",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 56990000,
+        "control": 40134000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 55.817,
+        "ci95_high_pct": 71.679,
+        "ci95_low_pct": 31.573,
+        "evidence": "regressed",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 892790000,
+        "control": 928525500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -3.17,
+        "ci95_high_pct": 10.671,
+        "ci95_low_pct": -6.817,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 349275915,
+        "control": 961356394.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -64.469,
+        "ci95_high_pct": -61.278,
+        "ci95_low_pct": -65.6,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 218297.446875,
+      "control": 600847.7465625
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "graph-metadata",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 1432073,
+        "control": 1797077.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -20.796,
+        "ci95_high_pct": -19.747,
+        "ci95_low_pct": -21.215,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 10959000,
+        "control": 11789000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -4.892,
+        "ci95_high_pct": 3.324,
+        "ci95_low_pct": -9.476,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 5390500,
+        "control": 4750500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -15.448,
+        "ci95_high_pct": 26.754,
+        "ci95_low_pct": -100,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 5751500,
+        "control": 7492500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -16.373,
+        "ci95_high_pct": 20.487,
+        "ci95_low_pct": -53.006,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 7206329.5,
+        "control": 7702130
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -2.343,
+        "ci95_high_pct": 3.366,
+        "ci95_low_pct": -11.914,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 4503.9559375,
+      "control": 4813.83125
+     },
+     "start_state": "cold"
+    }
+   ],
+   "kept": "candidate",
+   "number": 252,
+   "path": "exp-252-linux-tier-1-graph-extraction-against-v0-8-0-on-fdu-s-own-so.md",
+   "platform": "Linux",
+   "primary_job": "graph-extract",
+   "primary_metric": "wall_ns",
+   "reason": "0.36x of v0.8.0's wall time for the same CPU, with peak memory up from 45 to 87 MiB, which the maintainer accepted for the speed",
+   "reference_tools": [],
+   "run_artifact": "docs/project/experiments/evidence/exp-252/run.json.gz",
+   "subject": "2b7333619122:1600:bfd1e64e4d3b",
+   "title": "Linux: Tier 1 graph extraction against v0.8.0 on fdu's own source",
+   "trials": 20
+  },
+  {
+   "anchored": false,
+   "candidate": "Tier 1 stack and its Linux fixes (3f3bb646)",
+   "change_pct": -73.6,
+   "commit": "3f3bb646",
+   "compares": true,
+   "complexity": {
+    "lines_changed": 0,
+    "new_dependencies": [],
+    "new_failure_modes": [],
+    "new_unsafe_blocks": 0,
+    "notes": ""
+   },
+   "control": "v0.8.0 engine (Block 0, 0ea0f9518)",
+   "date": "2026-12-24",
+   "decision": "accepted",
+   "entries": 30833,
+   "family": "Linux:1a3f15bdd5cb",
+   "hypotheses": [
+    "H222"
+   ],
+   "id": "exp-253",
+   "interleaved": true,
+   "jobs": [
+    {
+     "invalid_samples": 0,
+     "job": "roots-default-tree",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 44347409,
+        "control": 177183113.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -74.942,
+        "ci95_high_pct": -74.517,
+        "ci95_low_pct": -75.633,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 122896500,
+        "control": 335811500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -63.633,
+        "ci95_high_pct": -62.872,
+        "ci95_low_pct": -64.628,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 86491000,
+        "control": 248223500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -66.425,
+        "ci95_high_pct": -64.578,
+        "ci95_low_pct": -69.01,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 36000000,
+        "control": 88817500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -56.68,
+        "ci95_high_pct": -50.812,
+        "ci95_low_pct": -63.335,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 47195492.5,
+        "control": 179905899.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -73.6,
+        "ci95_high_pct": -73.121,
+        "ci95_low_pct": -74.53,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 1530.681169526157,
+      "control": 5834.849009178478
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "roots-summary",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 34630202,
+        "control": 146957552.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -76.218,
+        "ci95_high_pct": -76.016,
+        "ci95_low_pct": -76.737,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 107673500,
+        "control": 285145000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -62.233,
+        "ci95_high_pct": -61.782,
+        "ci95_low_pct": -62.74,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 80902000,
+        "control": 212615000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -61.533,
+        "ci95_high_pct": -59.486,
+        "ci95_low_pct": -63.333,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 26064000,
+        "control": 73977500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -66.804,
+        "ci95_high_pct": -58.164,
+        "ci95_low_pct": -69.351,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 37324500,
+        "control": 149575746.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -74.795,
+        "ci95_high_pct": -74.623,
+        "ci95_low_pct": -75.479,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 1210.5374112152563,
+      "control": 4851.157736840399
+     },
+     "start_state": "cold"
+    }
+   ],
+   "kept": "candidate",
+   "number": 253,
+   "path": "exp-253-linux-586-crates-as-separate-roots-against-v0-8-0.md",
+   "platform": "Linux",
+   "primary_job": "roots-default-tree",
+   "primary_metric": "wall_ns",
+   "reason": "The shared pool takes 0.26x of v0.8.0's wall time and 0.36x of its CPU time over 586 small roots",
+   "reference_tools": [],
+   "run_artifact": "docs/project/experiments/evidence/exp-253/run.json.gz",
+   "subject": "1a3f15bdd5cb:30833:6347a90b6b55",
+   "title": "Linux: 586 crates as separate roots against v0.8.0",
+   "trials": 20
+  },
+  {
+   "anchored": false,
+   "candidate": "Tier 1 stack and its Linux fixes (3f3bb646)",
+   "change_pct": -1.499,
+   "commit": "3f3bb646",
+   "compares": true,
+   "complexity": {
+    "lines_changed": 0,
+    "new_dependencies": [],
+    "new_failure_modes": [],
+    "new_unsafe_blocks": 0,
+    "notes": ""
+   },
+   "control": "v0.8.0 engine (Block 0, 0ea0f9518)",
+   "date": "2026-12-24",
+   "decision": "rejected",
+   "entries": 92670,
+   "family": "Linux:66649f8e3d13",
+   "hypotheses": [
+    "H222"
+   ],
+   "id": "exp-254",
+   "interleaved": true,
+   "jobs": [
+    {
+     "invalid_samples": 0,
+     "job": "roots-default-tree",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 42162597.5,
+        "control": 42676420
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -1.167,
+        "ci95_high_pct": 1.457,
+        "ci95_low_pct": -3.784,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 153326000,
+        "control": 153339000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -0.765,
+        "ci95_high_pct": 1.837,
+        "ci95_low_pct": -2.684,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 105566000,
+        "control": 101449500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 7.493,
+        "ci95_high_pct": 20.477,
+        "ci95_low_pct": 0.969,
+        "evidence": "regressed",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 44924500,
+        "control": 54030500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -12.612,
+        "ci95_high_pct": -7.874,
+        "ci95_low_pct": -30.47,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 44351221.5,
+        "control": 44880846.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -1.499,
+        "ci95_high_pct": 0.968,
+        "ci95_low_pct": -3.689,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 478.5930883781159,
+      "control": 484.30826049422683
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "roots-summary",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 41887170.5,
+        "control": 42550442.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -1.385,
+        "ci95_high_pct": 3.049,
+        "ci95_low_pct": -3.922,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 152171500,
+        "control": 154600000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -0.756,
+        "ci95_high_pct": 1.793,
+        "ci95_low_pct": -3.589,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 114682500,
+        "control": 118613500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -4.457,
+        "ci95_high_pct": 10.994,
+        "ci95_low_pct": -10.042,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 43171500,
+        "control": 40411500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 1.117,
+        "ci95_high_pct": 29.647,
+        "ci95_low_pct": -20.825,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 44073566.5,
+        "control": 44581141
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -1.538,
+        "ci95_high_pct": 4.311,
+        "ci95_low_pct": -4.538,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 475.5969191755692,
+      "control": 481.0741448149347
+     },
+     "start_state": "cold"
+    }
+   ],
+   "kept": "candidate",
+   "number": 254,
+   "path": "exp-254-linux-one-large-root-beside-five-small-ones-a-no-regression-.md",
+   "platform": "Linux",
+   "primary_job": "roots-default-tree",
+   "primary_metric": "wall_ns",
+   "reason": "No gain to accept, and none was the aim: level with v0.8.0 on the shape an unbounded pool slowed about 2.4x: wall -1.50% [-3.69%, +0.97%]",
+   "reference_tools": [],
+   "run_artifact": "docs/project/experiments/evidence/exp-254/run.json.gz",
+   "subject": "66649f8e3d13:92670:d100abbc0dd0",
+   "title": "Linux: one large root beside five small ones, a no-regression check",
+   "trials": 20
+  },
+  {
+   "anchored": false,
+   "candidate": "Tier 1 stack and its Linux fixes (3f3bb646)",
+   "change_pct": -30.94,
+   "commit": "3f3bb646",
+   "compares": true,
+   "complexity": {
+    "lines_changed": 0,
+    "new_dependencies": [],
+    "new_failure_modes": [],
+    "new_unsafe_blocks": 0,
+    "notes": ""
+   },
+   "control": "v0.8.0 engine (Block 0, 0ea0f9518)",
+   "date": "2026-12-24",
+   "decision": "accepted",
+   "entries": 160677,
+   "family": "Linux:ab73940762a9",
+   "hypotheses": [
+    "H205",
+    "H212",
+    "H216",
+    "H217",
+    "H218"
+   ],
+   "id": "exp-255",
+   "interleaved": true,
+   "jobs": [
+    {
+     "invalid_samples": 0,
+     "job": "aggregate-summary",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 89800336,
+        "control": 91258412
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -0.459,
+        "ci95_high_pct": 3.335,
+        "ci95_low_pct": -3.076,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 289806500,
+        "control": 289369000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -0.04,
+        "ci95_high_pct": 1.757,
+        "ci95_low_pct": -2.442,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 243675000,
+        "control": 240397000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 1.994,
+        "ci95_high_pct": 6.752,
+        "ci95_low_pct": -4.407,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 48537500,
+        "control": 50399500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -4.746,
+        "ci95_high_pct": 23.125,
+        "ci95_low_pct": -22.912,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 91960442.5,
+        "control": 93236281
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -0.314,
+        "ci95_high_pct": 3.382,
+        "ci95_low_pct": -3.019,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 572.3310897016997,
+      "control": 580.2714825395047
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "cold-scan-index",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 100005456,
+        "control": 104913059
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -4.232,
+        "ci95_high_pct": -1.95,
+        "ci95_low_pct": -5.869,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 463346500,
+        "control": 478536000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -3.179,
+        "ci95_high_pct": 0.132,
+        "ci95_low_pct": -4.597,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 38637568,
+        "control": 54824960
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -29.682,
+        "ci95_high_pct": -28.81,
+        "ci95_low_pct": -30.608,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 252680500,
+        "control": 244023500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 3.27,
+        "ci95_high_pct": 7.484,
+        "ci95_low_pct": -4.912,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 218847500,
+        "control": 231966000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -6.293,
+        "ci95_high_pct": 0.046,
+        "ci95_low_pct": -9.997,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 243794765.5,
+        "control": 253071073.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -3.938,
+        "ci95_high_pct": -2.189,
+        "ci95_low_pct": -4.694,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 1517.297220510714,
+      "control": 1575.029864261842
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "default-tree",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 92900106,
+        "control": 93850629
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -0.608,
+        "ci95_high_pct": 3.313,
+        "ci95_low_pct": -2.761,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 296908000,
+        "control": 302544500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -1.218,
+        "ci95_high_pct": 0.008,
+        "ci95_low_pct": -2.365,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 230179000,
+        "control": 236227500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -3.024,
+        "ci95_high_pct": -0.121,
+        "ci95_low_pct": -5.919,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 71719000,
+        "control": 63764000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 8.628,
+        "ci95_high_pct": 23.547,
+        "ci95_low_pct": -3.964,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 95039340.5,
+        "control": 96155101.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -0.911,
+        "ci95_high_pct": 3.026,
+        "ci95_low_pct": -2.493,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 591.4931228489454,
+      "control": 598.437246774585
+     },
+     "start_state": "warm"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "warm-revalidate",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 131437594.5,
+        "control": 133218529.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -1.29,
+        "ci95_high_pct": 2.582,
+        "ci95_low_pct": -4.706,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 525671500,
+        "control": 596506500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -11.858,
+        "ci95_high_pct": -11.18,
+        "ci95_low_pct": -12.186,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 42795008,
+        "control": 76038144
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -43.899,
+        "ci95_high_pct": -43.134,
+        "ci95_low_pct": -44.265,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 241819500,
+        "control": 247370500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -2.789,
+        "ci95_high_pct": 6.597,
+        "ci95_low_pct": -13.15,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 285009000,
+        "control": 348311500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -18.762,
+        "ci95_high_pct": -11.432,
+        "ci95_low_pct": -21.028,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 306742111,
+        "control": 386604254
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -21.094,
+        "ci95_high_pct": -19.4,
+        "ci95_low_pct": -21.947,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 1909.060481587284,
+      "control": 2406.0957946688077
+     },
+     "start_state": "warm"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "warm-snapshot-load",
+     "metrics": {
+      "blocked_ns": {
+       "absolute": {
+        "candidate": 406326.5,
+        "control": 406355
+       },
+       "metric": "blocked_ns",
+       "paired": {
+        "change_pct": -9.859,
+        "ci95_high_pct": 11.062,
+        "ci95_low_pct": -21.24,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "component_ns": {
+       "absolute": {
+        "candidate": 32706462.5,
+        "control": 90995018.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -64.082,
+        "ci95_high_pct": -63.902,
+        "ci95_low_pct": -64.256,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 171514500,
+        "control": 249029500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -30.984,
+        "ci95_high_pct": -30.873,
+        "ci95_low_pct": -31.352,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 7977000,
+        "control": 14099000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -59.058,
+        "ci95_high_pct": -22.054,
+        "ci95_low_pct": -70.806,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 163069000,
+        "control": 233213500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -28.845,
+        "ci95_high_pct": -27.699,
+        "ci95_low_pct": -30.832,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 171984415.5,
+        "control": 249401322
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -30.94,
+        "ci95_high_pct": -30.784,
+        "ci95_low_pct": -31.296,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 1070.3735786702514,
+      "control": 1552.1905562090406
+     },
+     "start_state": "warm"
+    }
+   ],
+   "kept": "candidate",
+   "number": 255,
+   "path": "exp-255-linux-tier-1-against-v0-8-0-on-a-directory-dense-npm-tree.md",
+   "platform": "Linux",
+   "primary_job": "warm-snapshot-load",
+   "primary_metric": "wall_ns",
+   "reason": "A warm load takes 0.69x of v0.8.0's wall time and a warm revalidate 0.79x with 44% less peak memory; the default tree and summary are level",
+   "reference_tools": [],
+   "run_artifact": "docs/project/experiments/evidence/exp-255/run.json.gz",
+   "subject": "ab73940762a9:160677:6256cfc00e74",
+   "title": "Linux: Tier 1 against v0.8.0 on a directory-dense npm tree",
+   "trials": 20
+  },
+  {
+   "anchored": false,
+   "candidate": "Tier 1 stack and its Linux fixes (3f3bb646)",
+   "change_pct": -1.793,
+   "commit": "3f3bb646",
+   "compares": true,
+   "complexity": {
+    "lines_changed": 0,
+    "new_dependencies": [],
+    "new_failure_modes": [],
+    "new_unsafe_blocks": 0,
+    "notes": ""
+   },
+   "control": "v0.8.0 engine (Block 0, 0ea0f9518)",
+   "date": "2026-12-24",
+   "decision": "rejected",
+   "entries": 1000001,
+   "family": "Linux:39277ed1adc0",
+   "hypotheses": [
+    "H205",
+    "H212",
+    "H216",
+    "H217",
+    "H218"
+   ],
+   "id": "exp-256",
+   "interleaved": true,
+   "jobs": [
+    {
+     "invalid_samples": 0,
+     "job": "cold-scan-index",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 683351987.5,
+        "control": 694936866.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -1.41,
+        "ci95_high_pct": 0.869,
+        "ci95_low_pct": -2.536,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 3741301000,
+        "control": 3800436000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -1.298,
+        "ci95_high_pct": 0.984,
+        "ci95_low_pct": -2.277,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 194525184,
+        "control": 312561664
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -37.785,
+        "ci95_high_pct": -37.752,
+        "ci95_low_pct": -37.809,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 2055523500,
+        "control": 1988619000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 5.275,
+        "ci95_high_pct": 6.819,
+        "ci95_low_pct": 3.121,
+        "evidence": "regressed",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 1698116500,
+        "control": 1819040000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -7.268,
+        "ci95_high_pct": -5.789,
+        "ci95_low_pct": -9.383,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 1851534721,
+        "control": 1893903979.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -2.194,
+        "ci95_high_pct": -0.494,
+        "ci95_low_pct": -2.537,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 1851.5328694671305,
+      "control": 1893.9020855979145
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "default-tree",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 684343980.5,
+        "control": 698624027.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -1.744,
+        "ci95_high_pct": -0.818,
+        "ci95_low_pct": -3.505,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 2641859000,
+        "control": 2689618500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -1.44,
+        "ci95_high_pct": -0.961,
+        "ci95_low_pct": -2.952,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 52758528,
+        "control": 67203072
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -21.494,
+        "ci95_high_pct": -20.716,
+        "ci95_low_pct": -23.509,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 2148155000,
+        "control": 2157713500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -0.21,
+        "ci95_high_pct": 2.008,
+        "ci95_low_pct": -2.441,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 520789000,
+        "control": 548231000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -8.455,
+        "ci95_high_pct": -2.261,
+        "ci95_low_pct": -11.568,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 687976653,
+        "control": 702298508
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -1.793,
+        "ci95_high_pct": -0.807,
+        "ci95_low_pct": -3.537,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 687.975965024035,
+      "control": 702.2978057021943
+     },
+     "start_state": "warm"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "warm-revalidate",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 754988510.5,
+        "control": 745019296
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 1.414,
+        "ci95_high_pct": 4.166,
+        "ci95_low_pct": 0.178,
+        "evidence": "regressed",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 4505392500,
+        "control": 4677766500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -4.006,
+        "ci95_high_pct": -2.839,
+        "ci95_low_pct": -5.342,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 200828928,
+        "control": 418187264
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -51.988,
+        "ci95_high_pct": -51.966,
+        "ci95_low_pct": -52.008,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 2130420000,
+        "control": 2202861000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -3.878,
+        "ci95_high_pct": -0.351,
+        "ci95_low_pct": -6.646,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 2380479000,
+        "control": 2491976000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -3.535,
+        "ci95_high_pct": -2.451,
+        "ci95_low_pct": -5.782,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 2368528561.5,
+        "control": 2567120306
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -8.377,
+        "ci95_high_pct": -7.393,
+        "ci95_low_pct": -9.506,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 2368.526192973807,
+      "control": 2567.117738882261
+     },
+     "start_state": "warm"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "warm-snapshot-load",
+     "metrics": {
+      "blocked_ns": {
+       "absolute": {
+        "candidate": 672241.5,
+        "control": 706900
+       },
+       "metric": "blocked_ns",
+       "paired": {
+        "change_pct": -2.412,
+        "ci95_high_pct": 29.989,
+        "ci95_low_pct": -12.743,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "component_ns": {
+       "absolute": {
+        "candidate": 214762640.5,
+        "control": 511262836
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -57.83,
+        "ci95_high_pct": -57.676,
+        "ci95_low_pct": -58.092,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 1517044000,
+        "control": 1765682000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -14.089,
+        "ci95_high_pct": -13.665,
+        "ci95_low_pct": -14.476,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 200826880,
+        "control": 418191360
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -51.976,
+        "ci95_high_pct": -51.953,
+        "ci95_low_pct": -52.003,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 39943500,
+        "control": 84075500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -57.147,
+        "ci95_high_pct": -39.69,
+        "ci95_low_pct": -59.957,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 1480138500,
+        "control": 1676799500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -11.717,
+        "ci95_high_pct": -10.931,
+        "ci95_low_pct": -12.992,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 1517928052,
+        "control": 1766150594.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -14.09,
+        "ci95_high_pct": -13.662,
+        "ci95_low_pct": -14.462,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 1517.926534073466,
+      "control": 1766.1488283511717
+     },
+     "start_state": "warm"
+    }
+   ],
+   "kept": "candidate",
+   "number": 256,
+   "path": "exp-256-linux-tier-1-against-v0-8-0-on-one-million-generated-entries.md",
+   "platform": "Linux",
+   "primary_job": "default-tree",
+   "primary_metric": "wall_ns",
+   "reason": "-1.79% is under the 3% bar, and a generated tree cannot decide an accept; it screens for a regression at a million entries and finds none, with a loaded index peaking at 0.48x of v0.8.0's memory",
+   "reference_tools": [],
+   "run_artifact": "docs/project/experiments/evidence/exp-256/run.json.gz",
+   "subject": "39277ed1adc0:1000001:1666e9b4f78e",
+   "title": "Linux: Tier 1 against v0.8.0 on one million generated entries, a screening run",
+   "trials": 20
+  },
+  {
+   "anchored": false,
+   "candidate": "Tier 1 stack and its Linux fixes (3f3bb646)",
+   "change_pct": -71.671,
+   "commit": "3f3bb646",
+   "compares": true,
+   "complexity": {
+    "lines_changed": 0,
+    "new_dependencies": [],
+    "new_failure_modes": [],
+    "new_unsafe_blocks": 0,
+    "notes": ""
+   },
+   "control": "v0.8.0 engine (Block 0, 0ea0f9518)",
+   "date": "2026-12-24",
+   "decision": "accepted",
+   "entries": 30833,
+   "family": "Linux:1a3f15bdd5cb",
+   "hypotheses": [
+    "H209",
+    "H210",
+    "H211"
+   ],
+   "id": "exp-257",
+   "interleaved": true,
+   "jobs": [
+    {
+     "invalid_samples": 0,
+     "job": "graph-extract",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 9665130647.5,
+        "control": 33783944806
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -71.836,
+        "ci95_high_pct": -71.216,
+        "ci95_low_pct": -72.888,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 32081430000,
+        "control": 33702358000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -6.91,
+        "ci95_high_pct": -5.006,
+        "ci95_low_pct": -11.867,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 376379392,
+        "control": 351784960
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 7.096,
+        "ci95_high_pct": 7.209,
+        "ci95_low_pct": 6.827,
+        "evidence": "regressed",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 1198508000,
+        "control": 2114423500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -42.868,
+        "ci95_high_pct": -40.407,
+        "ci95_low_pct": -46.056,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 30861295000,
+        "control": 31490046500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -4.591,
+        "ci95_high_pct": -1.996,
+        "ci95_low_pct": -9.696,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 9751919665,
+        "control": 33874781653
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -71.671,
+        "ci95_high_pct": -71.043,
+        "ci95_low_pct": -72.704,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 316281.89488535014,
+      "control": 1098653.444458859
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "graph-metadata",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 25507034,
+        "control": 31216029
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -18.137,
+        "ci95_high_pct": -16.439,
+        "ci95_low_pct": -18.753,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 204282500,
+        "control": 219162000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -4.02,
+        "ci95_high_pct": -0.984,
+        "ci95_low_pct": -6.44,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 130307000,
+        "control": 134858000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -2.189,
+        "ci95_high_pct": 2.118,
+        "ci95_low_pct": -5.132,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 78392500,
+        "control": 87126000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -9.895,
+        "ci95_high_pct": 5.118,
+        "ci95_low_pct": -18.242,
+        "evidence": "unclear",
+        "pairs": 20,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 96691501.5,
+        "control": 103901431
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -6.56,
+        "ci95_high_pct": -4.715,
+        "ci95_low_pct": -7.888,
+        "evidence": "improved",
+        "pairs": 20,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 3135.9744916161258,
+      "control": 3369.812570946713
+     },
+     "start_state": "cold"
+    }
+   ],
+   "kept": "candidate",
+   "number": 257,
+   "path": "exp-257-linux-tier-1-graph-extraction-against-v0-8-0-over-586-crates.md",
+   "platform": "Linux",
+   "primary_job": "graph-extract",
+   "primary_metric": "wall_ns",
+   "reason": "6.5 million lines of Rust in 0.28x of v0.8.0's wall time, with peak memory up 7%",
+   "reference_tools": [],
+   "run_artifact": "docs/project/experiments/evidence/exp-257/run.json.gz",
+   "subject": "1a3f15bdd5cb:30833:6347a90b6b55",
+   "title": "Linux: Tier 1 graph extraction against v0.8.0 over 586 crates",
+   "trials": 20
   }
  ],
  "history": [
@@ -68243,7 +72225,7 @@
   "warm-revalidate": "warm-metadata",
   "warm-snapshot-load": "warm-metadata"
  },
- "prepared": "2026-12-23",
+ "prepared": "2026-12-24",
  "shipped_version": "0.8.0",
  "standing_evidence": {
   "floor_scoreboards": [
@@ -69285,6 +73267,26 @@
    "synthetic": false
   },
   {
+   "apparent_bytes": 1759329559,
+   "directories": 5769,
+   "entries": 92474,
+   "experiments": [
+    "exp-249",
+    "exp-250",
+    "exp-251"
+   ],
+   "files": 86643,
+   "filesystem": "ext4",
+   "host_cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+   "key": "97f1ea6dfda7:92474:fad4fe062023",
+   "labels": [
+    "linux-v6.12"
+   ],
+   "os_cache": "warm-steady",
+   "platform": "Linux",
+   "synthetic": false
+  },
+  {
    "apparent_bytes": 16537501222,
    "directories": 110369,
    "entries": 901963,
@@ -69492,6 +73494,25 @@
    ],
    "os_cache": "warm-steady",
    "platform": "macOS",
+   "synthetic": false
+  },
+  {
+   "apparent_bytes": 329418705,
+   "directories": 4669,
+   "entries": 30833,
+   "experiments": [
+    "exp-253",
+    "exp-257"
+   ],
+   "files": 26164,
+   "filesystem": "ext4",
+   "host_cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+   "key": "1a3f15bdd5cb:30833:6347a90b6b55",
+   "labels": [
+    "cargo-crates-frozen"
+   ],
+   "os_cache": "warm-steady",
+   "platform": "Linux",
    "synthetic": false
   },
   {
@@ -69871,24 +73892,96 @@
    "os_cache": "warm-steady",
    "platform": "macOS",
    "synthetic": false
+  },
+  {
+   "apparent_bytes": 46290707,
+   "directories": 244,
+   "entries": 1600,
+   "experiments": [
+    "exp-252"
+   ],
+   "files": 1356,
+   "filesystem": "ext4",
+   "host_cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+   "key": "2b7333619122:1600:bfd1e64e4d3b",
+   "labels": [
+    "fdu-source"
+   ],
+   "os_cache": "warm-steady",
+   "platform": "Linux",
+   "synthetic": false
+  },
+  {
+   "apparent_bytes": 1761522958,
+   "directories": 5801,
+   "entries": 92670,
+   "experiments": [
+    "exp-254"
+   ],
+   "files": 86807,
+   "filesystem": "ext4",
+   "host_cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+   "key": "66649f8e3d13:92670:d100abbc0dd0",
+   "labels": [
+    "uneven-roots"
+   ],
+   "os_cache": "warm-steady",
+   "platform": "Linux",
+   "synthetic": false
+  },
+  {
+   "apparent_bytes": 998297461,
+   "directories": 13586,
+   "entries": 160677,
+   "experiments": [
+    "exp-255"
+   ],
+   "files": 146963,
+   "filesystem": "ext4",
+   "host_cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+   "key": "ab73940762a9:160677:6256cfc00e74",
+   "labels": [
+    "node-modules-dense"
+   ],
+   "os_cache": "warm-steady",
+   "platform": "Linux",
+   "synthetic": false
+  },
+  {
+   "apparent_bytes": 793658448,
+   "directories": 125001,
+   "entries": 1000001,
+   "experiments": [
+    "exp-256"
+   ],
+   "files": 875000,
+   "filesystem": "ext4",
+   "host_cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+   "key": "39277ed1adc0:1000001:1666e9b4f78e",
+   "labels": [
+    "linux-balanced-1m"
+   ],
+   "os_cache": "warm-steady",
+   "platform": "Linux",
+   "synthetic": false
   }
  ],
  "totals": {
   "accepted_lines_changed": 41951,
   "decisions": {
-   "accepted": 123,
+   "accepted": 130,
    "baseline": 19,
    "blocked": 5,
    "in-progress": 4,
-   "rejected": 76,
+   "rejected": 78,
    "superseded": 7
   },
-  "experiments": 234,
+  "experiments": 243,
   "first_date": "2026-08-10",
   "hypotheses": 168,
-  "last_date": "2026-12-23",
+  "last_date": "2026-12-24",
   "platforms": {
-   "Linux": 70,
+   "Linux": 79,
    "macOS": 164
   }
  },

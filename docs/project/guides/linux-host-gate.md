@@ -150,6 +150,17 @@ The tests mount real autofs triggers (direct, an expired one, an indirect map wi
 default keys, a report rooted at an indirect map), a kernel automount (tracefs under
 debugfs), and tmpfs, and count the mount requests each report makes.
 
+A cloud VM’s kernel may have no autofs (`grep autofs /proc/filesystems` prints nothing,
+and there is no module to load), and then five of the seven skip.
+Boot a distribution kernel in an emulated VM and run the same binary there, which takes
+about 10 seconds without hardware virtualization: unpack Ubuntu’s `linux-image-*` and
+`linux-modules-*` packages, build an initramfs of a static busybox, the test binary with
+the libraries `ldd` names, and `autofs4.ko`, and start it with
+`qemu-system-x86_64 -accel tcg`. Its init mounts proc, sysfs, devtmpfs, debugfs, and a
+tmpfs on `/tmp`, loads the module, and runs the binary under `setsid`: autofs refuses a
+mount from process group 0, where everything init starts would be, and the tests then
+skip with `Invalid argument`. Record the kernel and that it was emulated.
+
 ### 4. The pull request’s own manual checks
 
 A pull request lists the checks only a real machine answers in its test plan’s **Manual

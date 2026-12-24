@@ -1,0 +1,107 @@
+Shapes where the pool of roots (H222) gives roots back, and deep nesting.
+
+v0.8.0 against 3f3bb646 (engine unchanged since 05443a2c), release `fdu`, 2026-12-24, on an
+idle 4-CPU x86_64 Linux VM (ext4, warm page cache). 30 interleaved pairs a shape after one
+discarded round, each shape's order shuffled by round. Two whole runs, one after the other,
+then the deep trees alone. "idle host before" is CPU busy and steal over the 3 seconds
+before a shape. Wall and CPU in ms, peak memory (rss) in MiB read through /usr/bin/time;
+ratios are the paired median and its 95% bootstrap interval.
+
+Shapes, as `fdu --cache off <roots>`, with `--view summary` where it says summary, and
+`--no-gitignore` too where it says nogit:
+  4x50k            4 directories of 50,000 empty files
+  tiny             1 directory of 2 files of 40 bytes
+  400 early large  399 roots of 3 directories of 72 empty files; second, one of 100 x 1,000
+  286              5 directories of 56 files of 40 bytes, just past the 256-entry cap
+  50               2 directories of 24 files; 32 of them alternate with 32 of 286
+  dN               N directories nested in each other, with files at each level
+                   (16, 4, 1 and 1 for d25, d100, d400 and d800); medians of 20 to 40 runs
+
+### run 1 12:02:00
+4x50k alone / summary  (idle host before: busy 0.0% steal 0.0%)
+  v080  wall     66.8 cpu    233.4 rss   33.7 
+  this  wall     68.4 cpu    236.4 rss   33.3   wall 1.02 [0.97,1.07]  cpu 1.00 [0.97,1.03]  rss 1.01 [0.97,1.07]
+4x50k + 3 tiny / summary  (idle host before: busy 0.0% steal 0.0%)
+  v080  wall     78.4 cpu    268.2 rss   35.1 
+  this  wall     78.0 cpu    260.1 rss   32.3   wall 0.98 [0.96,1.01]  cpu 0.98 [0.95,1.00]  rss 0.93 [0.86,0.99]
+4x50k + 3 tiny / tree  (idle host before: busy 0.1% steal 0.0%)
+  v080  wall     97.8 cpu    292.1 rss   47.6 
+  this  wall     98.1 cpu    301.2 rss   47.3   wall 1.01 [0.96,1.04]  cpu 1.01 [0.99,1.05]  rss 0.99 [0.99,1.00]
+400 early large / summary  (idle host before: busy 0.0% steal 0.0%)
+  v080  wall    170.3 cpu    418.9 rss   10.7 
+  this  wall     80.1 cpu    286.3 rss   13.2   wall 0.47 [0.46,0.49]  cpu 0.69 [0.68,0.71]  rss 1.22 [1.19,1.25]
+400 early large / tree  (idle host before: busy 0.1% steal 0.0%)
+  v080  wall    185.9 cpu    457.3 rss   20.0 
+  this  wall     84.5 cpu    289.1 rss   17.1   wall 0.46 [0.44,0.47]  cpu 0.63 [0.62,0.65]  rss 0.86 [0.85,0.86]
+4x50k + 39 tiny / summary  (idle host before: busy 0.1% steal 0.0%)
+  v080  wall     70.5 cpu    235.7 rss   32.0 
+  this  wall     71.4 cpu    234.2 rss   34.1   wall 1.00 [0.99,1.02]  cpu 1.00 [0.98,1.01]  rss 1.08 [0.96,1.18]
+4x50k + 39 tiny / tree  (idle host before: busy 0.1% steal 0.0%)
+  v080  wall     91.2 cpu    262.2 rss   47.5 
+  this  wall     89.5 cpu    259.5 rss   47.6   wall 0.98 [0.96,1.00]  cpu 0.99 [0.98,1.00]  rss 1.00 [1.00,1.00]
+20 tiny, 4x50k, 19 tiny / summary  (idle host before: busy 0.1% steal 0.0%)
+  v080  wall     69.1 cpu    229.6 rss   34.3 
+  this  wall     63.9 cpu    222.2 rss   35.5   wall 0.93 [0.91,0.94]  cpu 0.96 [0.95,0.97]  rss 1.01 [0.93,1.11]
+20 tiny, 4x50k, 19 tiny / tree  (idle host before: busy 0.0% steal 0.0%)
+  v080  wall     93.7 cpu    261.3 rss   48.0 
+  this  wall     82.2 cpu    244.1 rss   48.1   wall 0.88 [0.86,0.89]  cpu 0.94 [0.93,0.94]  rss 1.00 [1.00,1.00]
+4 tiny + 28x286 / tree  (idle host before: busy 0.0% steal 0.0%)
+  v080  wall     14.4 cpu     26.9 rss    9.0 
+  this  wall     14.3 cpu     27.9 rss    8.8   wall 1.00 [0.99,1.01]  cpu 1.04 [1.03,1.06]  rss 0.97 [0.96,0.98]
+alternating 50, 286 / tree  (idle host before: busy 0.2% steal 0.0%)
+  v080  wall     21.9 cpu     42.0 rss    9.8 
+  this  wall     18.6 cpu     41.1 rss    9.2   wall 0.84 [0.83,0.85]  cpu 0.97 [0.96,0.99]  rss 0.95 [0.94,0.95]
+alternating 50, 286 / summary  (idle host before: busy 0.0% steal 0.0%)
+  v080  wall     21.2 cpu     40.2 rss    8.1 
+  this  wall     18.3 cpu     42.2 rss    8.0   wall 0.87 [0.86,0.88]  cpu 1.05 [1.04,1.06]  rss 0.99 [0.96,1.01]
+1 tiny + 31x286 / summary-nogit  (idle host before: busy 0.2% steal 0.0%)
+  v080  wall     14.1 cpu     26.6 rss    7.8 
+  this  wall     14.6 cpu     29.1 rss    8.1   wall 1.05 [1.03,1.06]  cpu 1.10 [1.08,1.12]  rss 1.04 [1.03,1.06]
+### run 2 12:03:41
+4x50k alone / summary  (idle host before: busy 0.0% steal 0.0%)
+  v080  wall     62.5 cpu    216.0 rss   31.5 
+  this  wall     63.0 cpu    216.3 rss   32.2   wall 1.00 [0.98,1.02]  cpu 1.00 [0.99,1.01]  rss 1.05 [1.01,1.09]
+4x50k + 3 tiny / summary  (idle host before: busy 0.1% steal 0.0%)
+  v080  wall     62.6 cpu    218.9 rss   32.0 
+  this  wall     61.8 cpu    216.9 rss   33.0   wall 1.00 [0.99,1.02]  cpu 0.99 [0.99,1.01]  rss 0.97 [0.93,1.04]
+4x50k + 3 tiny / tree  (idle host before: busy 0.0% steal 0.0%)
+  v080  wall     84.3 cpu    246.4 rss   47.5 
+  this  wall     81.7 cpu    243.2 rss   47.3   wall 0.96 [0.95,0.99]  cpu 0.99 [0.98,1.00]  rss 0.99 [0.99,1.00]
+400 early large / summary  (idle host before: busy 0.6% steal 0.0%)
+  v080  wall    151.8 cpu    370.5 rss   10.9 
+  this  wall     68.9 cpu    250.0 rss   13.6   wall 0.45 [0.45,0.45]  cpu 0.67 [0.66,0.67]  rss 1.23 [1.21,1.28]
+400 early large / tree  (idle host before: busy 0.0% steal 0.0%)
+  v080  wall    169.6 cpu    417.5 rss   20.0 
+  this  wall     76.4 cpu    264.0 rss   17.2   wall 0.45 [0.44,0.46]  cpu 0.63 [0.63,0.64]  rss 0.86 [0.85,0.86]
+4x50k + 39 tiny / summary  (idle host before: busy 0.1% steal 0.0%)
+  v080  wall     71.8 cpu    240.9 rss   32.9 
+  this  wall     70.8 cpu    235.9 rss   34.4   wall 0.99 [0.97,1.03]  cpu 0.99 [0.97,1.01]  rss 1.04 [0.96,1.16]
+4x50k + 39 tiny / tree  (idle host before: busy 0.0% steal 0.0%)
+  v080  wall     91.4 cpu    259.8 rss   47.6 
+  this  wall     88.5 cpu    257.0 rss   47.6   wall 0.98 [0.97,0.99]  cpu 0.99 [0.98,1.00]  rss 1.00 [1.00,1.00]
+20 tiny, 4x50k, 19 tiny / summary  (idle host before: busy 0.0% steal 0.0%)
+  v080  wall     73.0 cpu    234.7 rss   37.7 
+  this  wall     65.8 cpu    223.5 rss   36.7   wall 0.92 [0.88,0.95]  cpu 0.95 [0.93,0.97]  rss 1.00 [0.86,1.09]
+20 tiny, 4x50k, 19 tiny / tree  (idle host before: busy 0.0% steal 0.0%)
+  v080  wall     93.2 cpu    267.3 rss   48.0 
+  this  wall     81.6 cpu    250.2 rss   48.1   wall 0.88 [0.87,0.91]  cpu 0.94 [0.93,0.95]  rss 1.00 [1.00,1.00]
+4 tiny + 28x286 / tree  (idle host before: busy 0.0% steal 0.0%)
+  v080  wall     13.9 cpu     25.4 rss    9.1 
+  this  wall     13.5 cpu     26.2 rss    8.8   wall 0.99 [0.97,1.00]  cpu 1.04 [1.03,1.05]  rss 0.97 [0.96,0.98]
+alternating 50, 286 / tree  (idle host before: busy 0.2% steal 0.0%)
+  v080  wall     22.6 cpu     43.3 rss    9.7 
+  this  wall     19.4 cpu     43.0 rss    9.2   wall 0.86 [0.85,0.87]  cpu 0.99 [0.98,1.01]  rss 0.94 [0.93,0.95]
+alternating 50, 286 / summary  (idle host before: busy 0.0% steal 0.0%)
+  v080  wall     19.3 cpu     36.3 rss    8.1 
+  this  wall     16.6 cpu     37.3 rss    8.0   wall 0.85 [0.84,0.86]  cpu 1.03 [1.01,1.04]  rss 0.98 [0.97,1.01]
+1 tiny + 31x286 / summary-nogit  (idle host before: busy 0.1% steal 0.0%)
+  v080  wall     13.8 cpu     26.0 rss    7.8 
+  this  wall     14.4 cpu     28.6 rss    8.0   wall 1.04 [1.01,1.06]  cpu 1.08 [1.06,1.10]  rss 1.03 [1.01,1.06]
+### deep 12:05:12
+d25  --analyze code                   wall    10.8>   10.8 (0.999)  user    6.9>   4.4  sys    9.7>  10.6
+d100 --analyze code                   wall    17.5>   16.6 (0.948)  user   11.6>  11.2  sys   12.7>  11.9
+d400 --analyze code                   wall    75.2>   78.4 (1.042)  user   63.0>  64.1  sys   30.0>  31.0
+d400 --analyze lines                  wall    73.5>   77.8 (1.059)  user   62.4>  64.9  sys   31.6>  30.1
+d400 --analyze code --view summary    wall    71.8>   78.0 (1.086)  user   58.6>  65.3  sys   33.5>  30.2
+d800 --analyze code                   wall   411.3>  465.1 (1.131)  user  390.8> 440.7  sys   80.6>  82.8
+d800                                  wall    34.6>   34.1 (0.986)  user    8.1>   8.2  sys   48.1>  45.5

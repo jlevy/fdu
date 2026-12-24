@@ -75,6 +75,20 @@ commands, and prioritized Linux queue so a fresh agent session can execute Tier 
 3. **Multi-root worker pool (`H222`, `fdu-ich9`) with `linux_dents`:** Confirm
    `roots-default-tree` and `roots-summary` (`--child-roots`) speedup on Linux against
    `exp-221`’s `0.48 ms/root` baseline (`162.3 ms` over 272 crates).
+   The pool runs only with `POOLED_ROOTS_PER_WORKER` roots or more for each worker,
+   attempts a root on one worker only up to `POOLED_ROOT_ENTRIES` listed entries, inside
+   a listing too, and `POOLED_ROOT_BYTES` of content to analyze (`execution.rs`), and
+   gives a larger one back to the caller’s workers; it attempts one root at a time until
+   one is kept, and stops once more are given back than kept, or one for each worker in
+   a row. So also confirm that 32 to 64 roots just past the entry cap, alone or after a
+   few tiny ones (the worst cases, one attempt or about two for each worker wasted), a
+   large root first, last, or among 39 tiny ones, small roots alternating with ones just
+   past the cap, and 31 tiny roots with one of just under 1 MiB last are no slower than
+   v0.8.0, with and without `--analyze code`. A large root second among 400 small ones
+   holds about 3 MB more than v0.8.0 in the summary view, which is accepted for the
+   speed; confirm it stays about that.
+   Read peak memory through a small launcher such as `/usr/bin/time`: a child started
+   from Python reports the interpreter’s own memory when it is the larger.
 4. **Arena & `Slot` peak RSS under glibc (`H216`–`H219`):** Verify `warm-snapshot-load`,
    `warm-revalidate`, `cold-scan-index`, and `opened-discovery` peak RSS on Linux glibc
    malloc (size-class rounding and `M_MMAP_THRESHOLD` differ from macOS `libmalloc`).

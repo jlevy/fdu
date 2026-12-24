@@ -294,6 +294,13 @@ pub struct ControlTable {
     /// where the bytes answer the same question. One extra copy of each retained key,
     /// bounded by the count `retained_cost` already charges a key for.
     by_directory_bytes: HashMap<std::ffi::OsString, Arc<SharedContent>>,
+    /// Whether every directory keyed in [`Self::by_directory_bytes`] is spelled as a
+    /// normalized relative path, as every walked and indexed directory is. Only then do
+    /// the byte prefixes of a normalized path name exactly the keys `Path::ancestors`
+    /// would find in [`Self::by_directory`], so [`ControlMatcher::is_ignored`] may probe
+    /// the byte-keyed index instead. Cleared for good by any other spelling, which only a
+    /// public caller can supply.
+    byte_keys_normal: bool,
     /// Distinct contents by identity. A list, because an equal length and FNV-1a digest do
     /// not prove equal bytes, and a collision must never share another source's matcher.
     shared: HashMap<ControlIdentity, Vec<Holding>>,
@@ -317,6 +324,7 @@ impl ControlTable {
         Self {
             by_directory: BTreeMap::new(),
             by_directory_bytes: HashMap::new(),
+            byte_keys_normal: true,
             shared: HashMap::new(),
             refused: BTreeMap::new(),
             limits,
@@ -498,7 +506,7 @@ impl ControlTable {
         let Some(content) = self.by_directory.remove(directory) else {
             return false;
         };
-        self.by_directory_bytes.remove(directory.as_os_str());
+        self.by_directory_bytes.remove(canonical_spelling(directory).as_os_str());
         let holdings = self.shared.get_mut(&content.identity).expect("a retained content is held");
         let position = holdings
             .iter()
@@ -539,8 +547,10 @@ impl ControlTable {
         };
         self.retained_cost += directory_cost(directory);
         self.source_bytes += content.bytes.len();
+        let directory = canonical_spelling(directory).into_owned();
+        self.byte_keys_normal &= is_normal_relative(directory.as_os_str());
         self.by_directory_bytes.insert(directory.as_os_str().to_os_string(), Arc::clone(&content));
-        self.by_directory.insert(directory.to_path_buf(), content);
+        self.by_directory.insert(directory, content);
     }
 
     /// Matcher view for one retained path.
@@ -608,6 +618,31 @@ impl ControlTable {
     /// classification. This standalone form evaluates each directory prefix so callers
     /// and tests receive the same answer even without an index entry in hand.
     pub fn is_ignored(&self, path: &Path, is_dir: bool) -> bool {
+        // A normalized path's prefixes are its bytes up to each separator, so each one is
+        // classified without collecting its components or building it again.
+        #[cfg(unix)]
+        if self.byte_keys_normal
+            && !path.as_os_str().is_empty()
+            && is_normal_relative(path.as_os_str())
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            let bytes = path.as_os_str().as_bytes();
+            let ends = bytes
+                .iter()
+                .enumerate()
+                .filter_map(|(at, byte)| (*byte == b'/').then_some(at))
+                .chain([bytes.len()]);
+            let mut parent_ignored = false;
+            for end in ends {
+                if parent_ignored {
+                    return true;
+                }
+                let current = Path::new(std::ffi::OsStr::from_bytes(&bytes[..end]));
+                let current_is_dir = end < bytes.len() || is_dir;
+                parent_ignored = self.matcher_for(current).is_ignored(current_is_dir);
+            }
+            return parent_ignored;
+        }
         let components: Vec<_> = path.components().collect();
         let mut current = PathBuf::new();
         let mut parent_ignored = false;
@@ -704,7 +739,8 @@ impl ControlTable {
 
     /// [`Self::classification_known`] for every entry directly in `directory`.
     pub(crate) fn children_classification_known(&self, directory: &Path) -> bool {
-        !directory.ancestors().any(|ancestor| self.refused.contains_key(ancestor))
+        self.refused.is_empty()
+            || !directory.ancestors().any(|ancestor| self.refused.contains_key(ancestor))
     }
 
     /// Number of refused control files.
@@ -795,6 +831,45 @@ impl ControlMatcher<'_> {
         if self.table.by_directory.is_empty() {
             return false;
         }
+        #[cfg(unix)]
+        if let Some(ignored) = self.is_ignored_by_bytes(is_dir) {
+            return ignored;
+        }
+        self.is_ignored_by_components(is_dir)
+    }
+
+    /// [`Self::is_ignored`] for a normalized path over a table whose keys are normalized:
+    /// each ancestor is a byte prefix of the path, probed in the byte-keyed index, and the
+    /// path below it is the rest of the bytes. `Path` keys compare component by component
+    /// at every probe of the ordered map, which was most of a warm snapshot load's
+    /// instructions on a tree with many `.gitignore` files. `None` when either spelling
+    /// is not normalized, which only a public caller can supply.
+    #[cfg(unix)]
+    fn is_ignored_by_bytes(&self, is_dir: bool) -> Option<bool> {
+        use std::os::unix::ffi::OsStrExt as _;
+        let bytes = self.path.as_os_str().as_bytes();
+        if !self.table.byte_keys_normal
+            || bytes.is_empty()
+            || !is_normal_relative(self.path.as_os_str())
+        {
+            return None;
+        }
+        let parent = &bytes[..bytes.iter().rposition(|byte| *byte == b'/').unwrap_or(0)];
+        for directory in ancestors(std::ffi::OsStr::from_bytes(parent)) {
+            let Some(source) = self.table.by_directory_bytes.get(directory) else {
+                continue;
+            };
+            let below = if directory.is_empty() { 0 } else { directory.len() + 1 };
+            let relative = Path::new(std::ffi::OsStr::from_bytes(&bytes[below..]));
+            if let Some(ignored) = source.matcher.matches(relative, is_dir) {
+                return Some(ignored);
+            }
+        }
+        Some(false)
+    }
+
+    /// [`Self::is_ignored`] by `Path` ancestors, for any spelling of the path.
+    fn is_ignored_by_components(&self, is_dir: bool) -> bool {
         // A deeper control source overrides every matching ancestor. Walk from the
         // immediate directory toward the root and return the first opinion instead of
         // allocating and reversing an ancestor vector for every classified entry.
@@ -966,6 +1041,24 @@ pub(crate) fn ancestors(directory: &std::ffi::OsStr) -> impl Iterator<Item = &st
     std::path::Path::new(directory).ancestors().map(std::path::Path::as_os_str)
 }
 
+/// Whether `path` is spelled as a normalized relative path: empty, or components that are
+/// each non-empty and neither `.` nor `..`, joined by single separators. Such a path's
+/// `Path::ancestors` and `Path::strip_prefix` are its byte prefixes at its separators.
+#[cfg(unix)]
+fn is_normal_relative(path: &std::ffi::OsStr) -> bool {
+    use std::os::unix::ffi::OsStrExt as _;
+    let bytes = path.as_bytes();
+    bytes.is_empty()
+        || bytes
+            .split(|byte| *byte == b'/')
+            .all(|component| !component.is_empty() && component != b"." && component != b"..")
+}
+
+#[cfg(not(unix))]
+const fn is_normal_relative(_path: &std::ffi::OsStr) -> bool {
+    false
+}
+
 /// Whether any key of `directories` is `subtree` or lies below it.
 ///
 /// One lookup rather than a scan: [`Path`] orders component by component, so every
@@ -1072,9 +1165,31 @@ fn identity(bytes: &[u8]) -> ControlIdentity {
     ControlIdentity { bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX), fingerprint }
 }
 
-/// Charge for one directory's key and identity, whatever content it holds.
+/// Charge for one directory's key and identity, whatever content it holds and however the
+/// caller spells it.
 fn directory_cost(directory: &Path) -> usize {
-    CONTROL_SOURCE_OVERHEAD.saturating_add(directory.as_os_str().as_encoded_bytes().len())
+    let key = canonical_spelling(directory);
+    CONTROL_SOURCE_OVERHEAD.saturating_add(key.as_os_str().as_encoded_bytes().len())
+}
+
+/// The one spelling the table keys `directory` by. `Path` compares `a//b`, `a/./b`, and
+/// `a/b` as equal, so the ordered table holds them as one directory, and the byte-keyed
+/// index and the charge must too. Only a public caller or a damaged snapshot supplies
+/// another spelling than this one.
+#[cfg(unix)]
+fn canonical_spelling(directory: &Path) -> std::borrow::Cow<'_, Path> {
+    if is_normal_relative(directory.as_os_str()) {
+        std::borrow::Cow::Borrowed(directory)
+    } else {
+        std::borrow::Cow::Owned(directory.components().collect())
+    }
+}
+
+/// Every spelling is kept: collecting a path's components here would also turn `/` into
+/// `\`, and the byte-keyed index is probed by the caller's own spelling.
+#[cfg(not(unix))]
+const fn canonical_spelling(directory: &Path) -> std::borrow::Cow<'_, Path> {
+    std::borrow::Cow::Borrowed(directory)
 }
 
 /// Charge for one distinct content: its exact bytes and parsed glob bytes, plus the
@@ -1298,6 +1413,123 @@ mod tests {
             assert!(table.shared.is_empty(), "seed {seed}");
             assert!(table.is_vacant(), "seed {seed}");
         }
+    }
+
+    /// The standalone classification as it was written before the byte-keyed walk: every
+    /// prefix rebuilt and classified by `Path` ancestors.
+    #[cfg(unix)]
+    fn classified_by_components(table: &ControlTable, path: &Path, is_dir: bool) -> bool {
+        let components: Vec<_> = path.components().collect();
+        let mut current = PathBuf::new();
+        let mut parent_ignored = false;
+        for (position, component) in components.iter().enumerate() {
+            current.push(component.as_os_str());
+            if parent_ignored {
+                return true;
+            }
+            let current_is_dir = position + 1 < components.len() || is_dir;
+            parent_ignored = table.matcher_for(&current).is_ignored_by_components(current_is_dir);
+        }
+        parent_ignored
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn byte_keyed_classification_answers_as_the_component_walk_does() {
+        let mut table = ControlTable::default();
+        for (path, source) in [
+            (".gitignore", &b"*.log\n/build/\n!keep.log\nsub/*.tmp\n"[..]),
+            ("a/.gitignore", b"!*.log\n*.o\n/deep/**\n"),
+            ("a/b/.gitignore", b"*.log\n!x.o\n"),
+            ("a/bb/.gitignore", b"x.o\n"),
+            ("c/.gitignore", b"# comment only\n"),
+        ] {
+            table.upsert(Path::new(path), source.to_vec()).expect("fixture control");
+        }
+        assert!(table.byte_keys_normal, "fixture keys are normalized");
+        let directories = [
+            "",
+            "a",
+            "a/b",
+            "a/bb",
+            "a/b/c",
+            "a/deep",
+            "a/deep/er",
+            "ab",
+            "build",
+            "build/x",
+            "c",
+            "c/sub",
+            "sub",
+            "x/y",
+        ];
+        let names = ["x.log", "keep.log", "x.o", "y.o", "build", "deep", "t.tmp", "plain", "b"];
+        for directory in directories {
+            for name in names {
+                for is_dir in [false, true] {
+                    let path = Path::new(directory).join(name);
+                    let matcher = table.matcher_for(&path);
+                    assert_eq!(
+                        matcher.is_ignored_by_bytes(is_dir),
+                        Some(matcher.is_ignored_by_components(is_dir)),
+                        "{} (dir {is_dir})",
+                        path.display()
+                    );
+                    assert_eq!(
+                        table.is_ignored(&path, is_dir),
+                        classified_by_components(&table, &path, is_dir),
+                        "standalone {} (dir {is_dir})",
+                        path.display()
+                    );
+                }
+            }
+        }
+        // Another spelling of a path takes the component walk.
+        for spelled in ["a//x.log", "./a/x.log", "a/./b/x.log", "a/b/", "/a/x.log", "a/../b/x.log"]
+        {
+            let path = Path::new(spelled);
+            assert_eq!(table.matcher_for(path).is_ignored_by_bytes(false), None, "{spelled}");
+            for is_dir in [false, true] {
+                assert_eq!(
+                    table.matcher_for(path).is_ignored(is_dir),
+                    table.matcher_for(path).is_ignored_by_components(is_dir),
+                    "{spelled}"
+                );
+                assert_eq!(
+                    table.is_ignored(path, is_dir),
+                    classified_by_components(&table, path, is_dir),
+                    "{spelled}"
+                );
+            }
+        }
+        // A key in another spelling keeps the whole table on the component walk.
+        let mut odd = table.clone();
+        odd.upsert(Path::new("./d/.gitignore"), b"*.log\n".to_vec()).expect("public spelling");
+        assert!(!odd.byte_keys_normal);
+        assert_eq!(odd.matcher_for(Path::new("a/x.log")).is_ignored_by_bytes(false), None);
+    }
+
+    /// One directory spelled two ways is one directory to the ordered table, so it is one
+    /// key and one charge to the byte-keyed index too, and every form of the question gets
+    /// the same answer.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_spelled_another_way_is_one_directory_in_both_indexes() {
+        let mut table = ControlTable::default();
+        let (doubled, plain) = (Path::new("a//b/.gitignore"), Path::new("a/b/.gitignore"));
+        table.upsert(doubled, b"*.log\n".to_vec()).expect("public spelling");
+        table.assert_consistent();
+        assert!(table.is_ignored(Path::new("a/b/x.log"), false));
+        let chain = table.chain_for(Path::new("a/b"));
+        assert!(with_directory_components(Path::new("a/b"), |components| {
+            chain.is_ignored_within(components, b"x.log", false)
+        }));
+        table.upsert(plain, b"*.tmp\n".to_vec()).expect("native spelling");
+        table.assert_consistent();
+        assert!(!table.is_ignored(Path::new("a/b/x.log"), false));
+        assert!(table.remove(doubled).expect("control path"));
+        table.assert_consistent();
+        assert_eq!((table.retained_cost(), table.by_directory_bytes.len()), (0, 0));
     }
 
     #[test]
