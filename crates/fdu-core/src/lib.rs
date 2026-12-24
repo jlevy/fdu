@@ -813,6 +813,7 @@ pub(crate) fn execute_deferring(
         let scan_report = reconciled.scan;
         index.establish_baseline();
         let content_cache = load_content(&mut index, basis, delivery)?;
+        within_analysis_cap(&index, analysis_request)?;
         let (analysis, fresh) = basis
             .content
             .is_enabled()
@@ -863,6 +864,7 @@ pub(crate) fn execute_deferring(
         (index, report, None)
     };
     let content_cache = load_content(&mut index, basis, delivery)?;
+    within_analysis_cap(&index, analysis_request)?;
     let (analysis, fresh) = basis
         .content
         .is_enabled()
@@ -922,6 +924,20 @@ fn run_facts(
         projected,
         paired_entries,
     }
+}
+
+/// Fail as a walk past this thread's entry cap fails ([`scan::EntryCap`]) when the files an
+/// analysis has still to read are more, or larger, than one pooled worker should read, before
+/// it reads any: such a root is given back to be analyzed with the caller's own workers.
+fn within_analysis_cap(index: &Index, request: content::AnalysisRequest) -> Result<()> {
+    if scan::entry_cap().is_none() || !request.profile.is_enabled() {
+        return Ok(());
+    }
+    let (files, bytes) = index.pending_analysis_load(request);
+    if files > execution::POOLED_ROOT_CANDIDATES || bytes > execution::POOLED_ROOT_BYTES {
+        return Err(scan::pass_entry_cap(index.root_path()));
+    }
+    Ok(())
 }
 
 /// The analyzer units whose sidecars a run that answered `set` changed: those its load

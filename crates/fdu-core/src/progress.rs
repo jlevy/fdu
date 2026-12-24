@@ -41,10 +41,10 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 ///
 /// A report over several roots runs each root's route on one handle, so the phase starts
 /// over at each root (`Loading` or `Scanning` again) while the counters keep adding, and
-/// the snapshot's `root` says how far through the roots the run is; the run ends at
-/// `Summarizing` once, after the last root. Roots that share the workers, one each, count
-/// on handles of their own, added to this one as each root finishes, so the counters then
-/// advance a root at a time and never count a walk twice.
+/// the snapshot's `root` says which root is being worked on; the run ends at
+/// `Summarizing` once, after the last root. Many small roots that share the workers, one
+/// each, count on handles of their own, added to this one as each root is kept, so the
+/// counters then advance a root at a time and never count a walk twice.
 ///
 /// A watch start builds no answer through these phases and ends at its save, if it
 /// writes one. It then
@@ -154,7 +154,9 @@ pub struct ProgressSnapshot {
     ///
     /// A report over several roots counts them all on one handle, so the counters above
     /// are cumulative across roots and this is what says how far through them the run
-    /// is: the furthest root begun, which never moves back.
+    /// is. Many small roots that share the workers begin out of order, and a root one of
+    /// them gave back runs after later ones, so this can name an earlier root than it
+    /// named before; the counters never move back.
     pub root: Option<(u64, u64)>,
 }
 
@@ -263,27 +265,25 @@ impl Progress {
         self.cells.phase.0.store(phase.code(), Ordering::Relaxed);
     }
 
-    /// Record that a report over `count` roots has begun the root at zero-based
-    /// `position`, unless it has begun a later one.
+    /// Record that a report over `count` roots is working on the root at zero-based
+    /// `position`.
     ///
-    /// A pool of roots begins them out of order, and runs a root it gave back after later
-    /// ones, so the position only advances: a poller never sees it move back.
+    /// Roots that share the workers begin out of order, and one given back runs after
+    /// later ones, so this can name an earlier root than it named before; only the
+    /// position moves back, never a counter.
     pub(crate) fn enter_root(&self, position: usize, count: usize) {
+        self.cells.root.0.store(Self::packed_root(position, count), Ordering::Relaxed);
+    }
+
+    /// Whether the position names the root at zero-based `position` of `count`.
+    pub(crate) fn names_root(&self, position: usize, count: usize) -> bool {
+        self.cells.root.0.load(Ordering::Relaxed) == Self::packed_root(position, count)
+    }
+
+    /// A root's position and count as the root cell holds them.
+    fn packed_root(position: usize, count: usize) -> u64 {
         let half = |value: usize| u64::try_from(value).unwrap_or(u64::MAX).min(u64::from(u32::MAX));
-        let count_low = half(count);
-        let packed = (half(position.saturating_add(1)) << 32) | count_low;
-        let mut current = self.cells.root.0.load(Ordering::Relaxed);
-        while current == 0 || (current & u64::from(u32::MAX)) != count_low || packed > current {
-            match self.cells.root.0.compare_exchange_weak(
-                current,
-                packed,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(observed) => current = observed,
-            }
-        }
+        (half(position.saturating_add(1)) << 32) | half(count)
     }
 
     /// Add everything `attempt` counted to this handle, and enter the phase it reached.
@@ -433,14 +433,13 @@ mod tests {
         assert_eq!((snapshot.root, snapshot.analysis), (Some((2, 3)), Some((2, 7))));
         assert!(format!("{progress:?}").ends_with("analysis: Some((2, 7)), root: (2, 3) }"));
 
-        // A lower position entered after a higher one of the same run leaves it in place.
-        let parallel = Progress::new();
-        parallel.enter_root(5, 12);
-        assert_eq!(parallel.snapshot().root, Some((5, 12)));
-        parallel.enter_root(2, 12);
-        assert_eq!(parallel.snapshot().root, Some((5, 12)));
-        parallel.enter_root(9, 12);
-        assert_eq!(parallel.snapshot().root, Some((9, 12)));
+        // The position names the root worked on, an earlier one included.
+        let several = Progress::new();
+        several.enter_root(5, 12);
+        assert!(several.names_root(5, 12) && !several.names_root(5, 13));
+        several.enter_root(2, 12);
+        assert_eq!(several.snapshot().root, Some((2, 12)));
+        assert!(!several.names_root(5, 12));
     }
 
     #[test]

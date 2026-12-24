@@ -235,6 +235,10 @@ struct Counts {
     entries: u64,
     stats: u64,
     enumeration_calls: u64,
+    /// The entries the listing may read, or `None` for all of them ([`super::EntryCap`]).
+    allowed: Option<u64>,
+    /// The listing stopped at an entry past `allowed`, which it neither stated nor yields.
+    stopped: bool,
 }
 
 /// A walker's reusable native directory reader.
@@ -291,12 +295,16 @@ impl Reader {
         if self.entries.capacity() > RETAINED_ENTRIES {
             self.entries.shrink_to(RETAINED_ENTRIES);
         }
-        let Some(counts) = self.read_native(path, policy) else {
+        let allowed = super::entry_cap();
+        let Some(counts) = self.read_native(path, policy, allowed) else {
             // Leave nothing half-parsed behind for the next listing.
             self.filled = 0;
             self.entries.clear();
             return None;
         };
+        if allowed.is_some() {
+            super::spend_entry_cap(counts.entries, counts.stopped);
+        }
         crate::counters::bump(|c| {
             c.dir_opens += 1;
             c.dir_entries += counts.entries;
@@ -306,7 +314,12 @@ impl Reader {
         Some(Listing { names: &self.names[..self.filled], entries: self.entries.drain(..) })
     }
 
-    fn read_native(&mut self, path: &Path, policy: StatPolicy) -> Option<Counts> {
+    fn read_native(
+        &mut self,
+        path: &Path,
+        policy: StatPolicy,
+        allowed: Option<u64>,
+    ) -> Option<Counts> {
         // Any open failure declines, `ELOOP` from `O_NOFOLLOW` included: the portable
         // path reopens the directory and answers exactly as it always has.
         let directory = fs::OpenOptions::new()
@@ -315,7 +328,7 @@ impl Reader {
             .open(path)
             .ok()?;
         let fd = directory.as_raw_fd();
-        let mut counts = Counts::default();
+        let mut counts = Counts { allowed, ..Counts::default() };
         let mut searchability = Searchability::Unproven;
         loop {
             let start = self.filled;
@@ -366,6 +379,9 @@ impl Reader {
             }
             self.filled = start + filled;
             self.parse_chunk(start, fd, policy, &mut searchability, &mut counts)?;
+            if counts.stopped {
+                return Some(counts);
+            }
         }
     }
 
@@ -397,6 +413,10 @@ impl Reader {
             let name = &name_with_nul[..record.name_len];
             if name == b"." || name == b".." {
                 continue;
+            }
+            if counts.allowed == Some(counts.entries) {
+                counts.stopped = true;
+                return Some(());
             }
             counts.entries += 1;
             #[cfg(test)]
@@ -1484,6 +1504,45 @@ mod tests {
             assert_eq!((counts.dir_entries, counts.stats), (3, 3), "{policy:?}");
         }
         crate::counters::enable(false);
+    }
+
+    /// Under an entry cap a listing stops at the entry that would pass it, before stating
+    /// it, wherever the cap falls among the `getdents64` chunks of a large directory, and
+    /// spends the cap by what it read; within the cap it reads every entry.
+    #[test]
+    fn a_listing_stops_at_the_entry_past_its_cap_before_stating_it() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let directory = tempfile::tempdir().expect("temporary directory");
+        // About three chunks of short names.
+        let files = 6_000_u64;
+        for file in 0..files {
+            fs::write(directory.path().join(format!("f{file:05}")), b"").expect("file");
+        }
+        for (limit, stopped) in [
+            (0, true),
+            (10, true),
+            (3_000, true),
+            (files - 1, true),
+            (files, false),
+            (files + 5, false),
+        ] {
+            let mut reader = Reader::new();
+            let stated = std::sync::Arc::new(AtomicU64::new(0));
+            let counted = std::sync::Arc::clone(&stated);
+            reader.before_stat = Some(Box::new(move |_: &OsStr| {
+                counted.fetch_add(1, Ordering::Relaxed);
+            }));
+            let cap = super::super::EntryCap::enter(limit);
+            let listed = reader.read(directory.path(), INDEX).expect("readable").count() as u64;
+            let left = super::super::entry_cap();
+            let passed = cap.finish();
+            let read = limit.min(files);
+            assert_eq!(
+                (listed, stated.load(Ordering::Relaxed), passed, left),
+                (read, read, stopped, Some(limit - read)),
+                "a cap of {limit}"
+            );
+        }
     }
 
     #[test]

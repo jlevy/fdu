@@ -5828,18 +5828,29 @@ impl Index {
         &self,
         request: crate::content::AnalysisRequest,
     ) -> u64 {
+        self.pending_analysis_load(request).0
+    }
+
+    /// The files `request` still has to read, and their apparent bytes.
+    pub(crate) fn pending_analysis_load(
+        &self,
+        request: crate::content::AnalysisRequest,
+    ) -> (u64, u64) {
         let wanted = self.content_identity(request.profile);
         let held = self.content().and_then(|content| content.admit(&wanted));
-        let mut count = 0_u64;
+        let (mut count, mut bytes) = (0_u64, 0_u64);
         self.walk_analysis_files(
             request.profile,
             &mut AnalysisWalk::start(),
             |_, _, attrs, path| {
-                count += u64::from(Self::pending_analysis(held, &path, &attrs));
+                if Self::pending_analysis(held, &path, &attrs) {
+                    count += 1;
+                    bytes = bytes.saturating_add(attrs.size);
+                }
                 true
             },
         );
-        count
+        (count, bytes)
     }
 
     /// Conditionally commit a worker result if its entry and metadata expectation still

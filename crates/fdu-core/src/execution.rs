@@ -959,11 +959,13 @@ pub struct RootsPrepared {
 /// folded tier; every root's full index otherwise.
 ///
 /// Each root has its own walk, and the roots are assembled in their order. With at least
-/// as many roots as the delivery has workers, the walks share those workers, one each, so
-/// that many small roots do not each start workers of their own; a root too large to
-/// finish on one worker is set aside and walked afterwards with all of them, in its place
-/// in the order. Either way the report, its performance summaries, the snapshots written,
-/// and the error returned are those of walking the roots one after another.
+/// four roots for each worker the delivery has, the walks share those workers, one each, so
+/// that many small roots do not each start workers of their own; a root too large for one
+/// worker, to walk or to analyze, is set aside once a bounded part of it has been read, and
+/// run afterwards with all of them, in its place in the order. Otherwise, and for a
+/// narrowed population without analysis, the roots run one after another with all of them.
+/// Either way the report, its performance summaries, the snapshots written, and the error
+/// returned are those of running the roots one after another.
 ///
 /// The cache location is the delivery's: [`Delivery::cache_dir`] names each root's
 /// snapshot, as one root's is named, and with neither it nor [`Delivery::cache_path`]
@@ -1248,21 +1250,29 @@ pub fn prepare_capture(request: &RootsRequest, delivery: &Delivery) -> Result<Pr
     Ok(PreparedCapture { snapshot, request: request.clone(), indexes, pending, performance })
 }
 
-/// Entries a pooled attempt at one of several roots may walk on its one worker, the root
-/// not counted, before it gives the root back to the caller's own workers
-/// ([`attempt_roots`]).
+/// Entries a pooled attempt at one of many roots may list on its one worker, the root not
+/// counted, before it gives the root back to the caller's own workers ([`attempt_roots`]).
 ///
 /// One worker per root is what lets many small roots share the machine without a thread
-/// pool each (`H222`), and it is a loss for a large root: a kernel tree pinned to one
-/// worker beside five small roots took 2.4 times as long as v0.8.0, which walked it with
-/// the caller's adaptive pool. A root given back has cost its partial walk, so the cap is
-/// as low as keeps small roots pooled. Measured on a 4-CPU Linux host shared with other
-/// work, interleaved with v0.8.0 and so indicative only: at 1,024 the kernel beside five
-/// small roots took 0.93 and 0.97 of v0.8.0's time and the kernel's own top-level
-/// directories as roots 0.97 and 0.99, where 2,048 and 4,096 took 1.03 to 1.14; 586
-/// crates as roots, one of them past 1,024, took 0.21 of v0.8.0's time at 1,024 and 0.19
-/// with no cap.
+/// pool each (`H222`), and it is a loss for a large root, which v0.8.0 walked with the
+/// caller's adaptive pool. A root given back has cost what its attempt listed, at most
+/// this many entries however large its directories ([`crate::scan::EntryCap`]), so the cap
+/// is as low as keeps small roots pooled.
 const POOLED_ROOT_ENTRIES: u64 = 1024;
+
+/// Roots per worker below which a report runs its roots in turn, as v0.8.0 did.
+///
+/// The pool pays off only where many small roots would each start a walk of their own;
+/// with a few roots, each is as likely to be large, and then its attempt is pure cost.
+const POOLED_ROOTS_PER_WORKER: usize = 4;
+
+/// Files a pooled attempt may analyze on its one worker before it gives its root back to be
+/// analyzed with the caller's own workers, and their apparent bytes
+/// ([`crate::within_analysis_cap`]): a root of few entries can hold more content than one
+/// worker should read while the others wait.
+pub(crate) const POOLED_ROOT_CANDIDATES: u64 = 256;
+/// See [`POOLED_ROOT_CANDIDATES`].
+pub(crate) const POOLED_ROOT_BYTES: u64 = 4 << 20;
 
 struct RootsRun {
     states: Vec<RootState>,
@@ -1302,7 +1312,8 @@ fn run_roots(
     let aliases = roots.aliases();
     let aliases = (!aliases.is_empty()).then_some(&aliases);
     let mut pool_workers = crate::scan::multi_root_worker_budget(delivery.workers.scan);
-    if request.request().basis.content.is_enabled() {
+    let analyzed = request.request().basis.content.is_enabled();
+    if analyzed {
         let analysis_budget = if delivery.workers.analysis == 0 {
             std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
         } else {
@@ -1310,7 +1321,17 @@ fn run_roots(
         };
         pool_workers = pool_workers.min(analysis_budget);
     }
-    let mut attempts = if !collect_scan_diagnostics && pool_workers > 1 && count >= pool_workers {
+    // A narrowed population is walked on one worker wherever it runs, on the caller's
+    // thread when the roots run in turn. On the pool, each thread's allocator keeps its own
+    // free memory beside the indexes it built, which raised peak memory by a tenth over 40
+    // roots of 1,200 entries; with analysis, the readers' threads are there either way.
+    let narrowed =
+        request.request().basis.scope.population != crate::query::IgnoredEntries::Include;
+    let poolable = !collect_scan_diagnostics && (analyzed || !narrowed);
+    let mut attempts = if poolable
+        && pool_workers > 1
+        && count >= POOLED_ROOTS_PER_WORKER.saturating_mul(pool_workers)
+    {
         attempt_roots(request, delivery, inventory, progress, aliases, pool_workers)
     } else {
         Vec::new()
@@ -1377,20 +1398,30 @@ fn run_root_of_several(
     Ok(run)
 }
 
-/// Attempt every root on one bounded pool of `pool_workers` threads, each running the roots
+/// Attempt the roots on one bounded pool of `pool_workers` threads, each running the roots
 /// it claims inline with one scan worker and one analysis worker, instead of a thread pool
-/// per root (`fdu-ich9`, `H222`), and return, by position, what each attempt kept or failed
-/// with.
+/// per root (`fdu-ich9`, `H222`), and return, by position, what each attempt kept.
 ///
-/// The pool finishes small roots only. An attempt whose walk passes
-/// [`POOLED_ROOT_ENTRIES`], or whose root's snapshot already holds more, fails there, before
-/// anything is analyzed or owed ([`crate::scan::EntryCap`]), and its root is given back: its
-/// partial state is dropped, its slot left empty, and `run_roots` runs it with the caller's
-/// own workers once the pool is done, in its place in the roots' order, so the roots are
-/// assembled exactly as the sequential route assembles them. Each attempt counts on a
-/// progress handle of its own, added to the caller's only when its root is kept, so a root
-/// given back is counted once and no counter moves back. No root after one an attempt
-/// failed on is claimed, as the sequential route would not reach it.
+/// The pool finishes small roots only. An attempt whose listings pass
+/// [`POOLED_ROOT_ENTRIES`], whose root's snapshot already holds more, or whose analysis
+/// would read more than [`POOLED_ROOT_CANDIDATES`] files or [`POOLED_ROOT_BYTES`], fails
+/// there, before anything is analyzed or owed ([`crate::scan::EntryCap`]), and its root is
+/// given back: its partial state is dropped, its slot left empty, and `run_roots` runs it
+/// with the caller's own workers once the pool is done, in its place in the roots' order,
+/// as it runs every root the pool did not claim. So the roots are assembled exactly as the
+/// sequential route assembles them, and a large root costs at most its bounded attempt.
+///
+/// Each attempt counts on a progress handle of its own, added to the caller's only when
+/// its root is kept, so a root given back is counted once and no counter moves back; the
+/// position names a root being attempted, and once that one ends, the latest still being
+/// attempted. No root after one whose kept attempt failed or found another root is claimed,
+/// as the sequential route would not reach it, and none once more attempts have been given
+/// back than kept, so roots that are mostly large cost only the first few attempts.
+///
+/// The calling thread is one of the `pool_workers`: a root it claims is run where the
+/// sequential route would run it, with the caller's own allocator, and the pool adds one
+/// thread fewer. Each thread's allocator keeps memory of its own, so a thread spawned only
+/// to wait would cost peak memory.
 fn attempt_roots(
     request: &RootsRequest,
     delivery: &Delivery,
@@ -1399,66 +1430,109 @@ fn attempt_roots(
     aliases: Option<&RootAliases>,
     pool_workers: usize,
 ) -> Vec<Option<Result<RootRun>>> {
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, PoisonError};
+
+    /// What the pool's threads share, under one lock.
+    struct Pool {
+        /// The next position to claim.
+        next: usize,
+        /// The lowest position whose kept attempt failed or found another root.
+        first_failure: usize,
+        kept: usize,
+        given_back: usize,
+        /// The positions claimed and not yet finished, one of which the progress names.
+        running: std::collections::BTreeSet<usize>,
+        attempts: Vec<Option<Result<RootRun>>>,
+    }
 
     let items: Vec<(&NamedRoot, Request)> = request.per_root().collect();
     let count = items.len();
     let mut worker_delivery = delivery.clone();
     worker_delivery.workers.scan = Some(1);
     worker_delivery.workers.analysis = 1;
-
-    let next = AtomicUsize::new(0);
-    let first_failure = AtomicUsize::new(usize::MAX);
-    let attempts: Mutex<Vec<Option<Result<RootRun>>>> =
-        Mutex::new((0..count).map(|_| None).collect());
-
-    std::thread::scope(|scope| {
-        for _ in 0..pool_workers {
-            let items = &items;
-            let worker_delivery = &worker_delivery;
-            let next = &next;
-            let first_failure = &first_failure;
-            let attempts = &attempts;
-            scope.spawn(move || {
-                let _counter_guard = crate::counters::thread_flush_guard();
-                loop {
-                    let position = next.fetch_add(1, Ordering::Relaxed);
-                    if position >= count || position > first_failure.load(Ordering::Acquire) {
-                        break;
-                    }
-                    let (root, root_request) = &items[position];
-                    if let Some(progress) = progress {
-                        progress.enter_root(position, count);
-                    }
-                    let own = progress.map(|_| Progress::new());
-                    let cap = crate::scan::EntryCap::enter(POOLED_ROOT_ENTRIES);
-                    let ran = run_root_of_several(
-                        root,
-                        root_request,
-                        worker_delivery,
-                        inventory,
-                        false,
-                        own.as_ref(),
-                        aliases.map(|aliases| (aliases, position)),
-                    );
-                    if cap.finish() {
-                        continue;
-                    }
-                    if !matches!(&ran, Ok(run) if run.reached.is_none()) {
-                        first_failure.fetch_min(position, Ordering::Release);
-                    }
-                    if let (Some(progress), Some(own)) = (progress, &own) {
-                        progress.absorb(own);
-                    }
-                    attempts.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[position] =
-                        Some(ran);
-                }
-            });
-        }
+    let pool = Mutex::new(Pool {
+        next: 0,
+        first_failure: usize::MAX,
+        kept: 0,
+        given_back: 0,
+        running: std::collections::BTreeSet::new(),
+        attempts: (0..count).map(|_| None).collect(),
     });
-    attempts.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)
+
+    let (items, worker_delivery, pool_ref) = (&items, &worker_delivery, &pool);
+    let work = move || {
+        let _counter_guard = crate::counters::thread_flush_guard();
+        loop {
+            let position = {
+                let mut pool = pool_ref.lock().unwrap_or_else(PoisonError::into_inner);
+                let position = pool.next;
+                if position >= count || position > pool.first_failure || pool.given_back > pool.kept
+                {
+                    break;
+                }
+                pool.next += 1;
+                pool.running.insert(position);
+                if let Some(progress) = progress {
+                    progress.enter_root(position, count);
+                }
+                position
+            };
+            let (root, root_request) = &items[position];
+            let own = progress.map(|_| Progress::new());
+            let cap = crate::scan::EntryCap::enter(POOLED_ROOT_ENTRIES);
+            let ran = run_root_of_several(
+                root,
+                root_request,
+                worker_delivery,
+                inventory,
+                false,
+                own.as_ref(),
+                aliases.map(|aliases| (aliases, position)),
+            );
+            let given_back = cap.finish();
+            #[cfg(test)]
+            POOL_ATTEMPTS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((root.path.clone(), given_back));
+            let mut pool = pool_ref.lock().unwrap_or_else(PoisonError::into_inner);
+            pool.running.remove(&position);
+            if let Some(progress) = progress
+                && progress.names_root(position, count)
+                && let Some(&latest) = pool.running.last()
+            {
+                progress.enter_root(latest, count);
+            }
+            if given_back {
+                pool.given_back += 1;
+                continue;
+            }
+            pool.kept += 1;
+            if !matches!(&ran, Ok(run) if run.reached.is_none()) {
+                pool.first_failure = pool.first_failure.min(position);
+            }
+            if let (Some(progress), Some(own)) = (progress, &own) {
+                progress.absorb(own);
+            }
+            pool.attempts[position] = Some(ran);
+        }
+    };
+    // A panic on the calling thread still waits for the others before it unwinds: the
+    // scope joins every thread it spawned first.
+    std::thread::scope(|scope| {
+        for _ in 1..pool_workers {
+            scope.spawn(work);
+        }
+        work();
+    });
+    pool.into_inner().unwrap_or_else(PoisonError::into_inner).attempts
 }
+
+/// Every root the pool attempted, as its attempt ended, and whether it was given back:
+/// what the tests of the pool's rules observe.
+#[cfg(test)]
+static POOL_ATTEMPTS: std::sync::Mutex<Vec<(std::path::PathBuf, bool)>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// A run that failed after earlier roots were walked: their snapshots are still written
 /// before the error returns, so one failing root never costs another its warm start.
@@ -6100,11 +6174,39 @@ mod tests {
         (base, Roots::resolve(&paths).expect("disjoint roots"))
     }
 
-    /// `delivery` through the pool: four roots at once, each on one worker unless given
-    /// back to the caller's four.
+    /// Workers [`pooled`] gives a delivery, and so the fewest roots the pool runs.
+    const POOL_WORKERS: usize = 2;
+    const POOL_ROOTS: usize = POOLED_ROOTS_PER_WORKER * POOL_WORKERS;
+
+    /// `delivery` through the pool, given [`POOL_ROOTS`] roots or more: two roots at once,
+    /// each on one worker unless given back to the caller's two.
     fn pooled(delivery: &Delivery) -> Delivery {
-        let workers = crate::query::Workers { scan: Some(4), analysis: 4 };
+        let workers = crate::query::Workers { scan: Some(POOL_WORKERS), analysis: POOL_WORKERS };
         Delivery { workers, ..delivery.clone() }
+    }
+
+    /// `small` small roots with `large` at the positions given, [`POOL_ROOTS`] in all.
+    fn layout(large: &[(usize, u64)]) -> Vec<u64> {
+        let mut entries = vec![12; POOL_ROOTS];
+        for &(position, size) in large {
+            entries[position] = size;
+        }
+        entries
+    }
+
+    /// The pool's attempts at roots under `base`, as (position, given back), in the order
+    /// they ended.
+    fn attempts_under(base: &Path) -> Vec<(usize, bool)> {
+        let base = base.canonicalize().expect("canonical base");
+        POOL_ATTEMPTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter_map(|(path, given_back)| {
+                let name = path.strip_prefix(&base).ok()?.to_str()?;
+                Some((name.strip_prefix("root-")?.parse().ok()?, *given_back))
+            })
+            .collect()
     }
 
     /// `delivery` through the sequential route, which a budget of one worker never pools.
@@ -6170,14 +6272,17 @@ mod tests {
     #[test]
     fn pooled_roots_answer_as_the_sequential_route_wherever_large_ones_fall() {
         let cap = POOLED_ROOT_ENTRIES;
-        let (small, large) = (12, 2 * cap + 7);
+        let large = 2 * cap + 7;
+        let last = POOL_ROOTS - 1;
         let layouts = [
-            ("large first", vec![large, small, small, small, small]),
-            ("large in the middle", vec![small, small, large, small, small]),
-            ("large last", vec![small, small, small, small, large]),
-            ("all large", vec![large; 4]),
-            ("all small", vec![small; 5]),
-            ("at the cap and past it", vec![cap, cap + 1, small, small]),
+            ("large first", layout(&[(0, large)])),
+            ("large in the middle", layout(&[(3, large)])),
+            ("large last", layout(&[(last, large)])),
+            ("all large", vec![large; POOL_ROOTS]),
+            ("all small", layout(&[])),
+            ("at the cap and past it", layout(&[(0, cap), (1, cap + 1)])),
+            // Under the entry cap, and past the analysis cap in its files.
+            ("many files", layout(&[(1, POOLED_ROOT_CANDIDATES + 40)])),
         ];
         let tree = Query { views: vec![ViewSpec::Tree], ..Query::default() };
         for (layout, entries) in layouts {
@@ -6223,7 +6328,7 @@ mod tests {
         let large = 2 * POOLED_ROOT_ENTRIES + 7;
         let tree = Query { views: vec![ViewSpec::Tree], ..Query::default() };
         for vanished in [0, 3] {
-            let (_base, roots) = sized_roots(&[12, large, 12, 12, 12]);
+            let (_base, roots) = sized_roots(&layout(&[(1, large)]));
             fs::remove_dir_all(&roots.as_slice()[vanished].path).expect("vanish after validation");
             let (request, delivery) = roots_split(&roots, &config(CachePolicy::On, None), &tree);
             let caches = [(); 2].map(|()| tempfile::tempdir().expect("cache dir"));
@@ -6237,7 +6342,7 @@ mod tests {
             assert_eq!(errors[0].to_string(), errors[1].to_string(), "root {vanished}");
             let written: Vec<bool> =
                 snapshots_in(caches[0].path(), &roots).iter().map(Option::is_some).collect();
-            let expected: Vec<bool> = (0..5).map(|position| position < vanished).collect();
+            let expected: Vec<bool> = (0..POOL_ROOTS).map(|position| position < vanished).collect();
             assert_eq!(written, expected, "root {vanished}: the roots before it, and only those");
             assert_eq!(
                 snapshots_in(caches[0].path(), &roots),
@@ -6259,7 +6364,7 @@ mod tests {
         let base = tempfile::tempdir().expect("tempdir");
         let base_path = base.path().canonicalize().expect("canonical base");
         let paths: Vec<PathBuf> =
-            (0..5).map(|position| base_path.join(format!("root-{position}"))).collect();
+            (0..POOL_ROOTS).map(|position| base_path.join(format!("root-{position}"))).collect();
         for (position, path) in paths.iter().enumerate() {
             if position == 1 {
                 // Past the cap in its own listing, so its pooled attempt enters nothing.
@@ -6306,22 +6411,38 @@ mod tests {
         assert_eq!(errors[0].to_string(), errors[1].to_string());
         let written: Vec<bool> =
             snapshots_in(caches[0].path(), &roots).iter().map(Option::is_some).collect();
-        assert_eq!(written, [true, true, false, false, false]);
+        let expected: Vec<bool> = (0..POOL_ROOTS).map(|position| position < 2).collect();
+        assert_eq!(written, expected);
         assert_eq!(snapshots_in(caches[0].path(), &roots), snapshots_in(caches[1].path(), &roots));
     }
 
     /// While the pool runs and a root it gave back is walked again, every counter a poller
-    /// reads only grows and the position never moves back; the run ends at the totals the
-    /// roots' own walks report, so the given-back attempt's partial walk is not among them.
+    /// reads only grows; the run ends at the totals the roots' own walks report, so the
+    /// given-back attempt's partial walk is not among them. While the given-back root is
+    /// walked with the caller's workers, the position names it, though later roots began
+    /// before it.
     #[test]
-    fn progress_over_a_given_back_root_only_grows_and_ends_at_the_walked_totals() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let (_base, roots) = sized_roots(&[2 * POOLED_ROOT_ENTRIES + 7, 12, 12, 12, 12]);
+    fn progress_over_a_given_back_root_only_grows_and_names_the_root_being_walked() {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        let large = 2 * POOLED_ROOT_ENTRIES + 7;
+        let (_base, roots) = sized_roots(&layout(&[(0, large)]));
         let tree = Query { views: vec![ViewSpec::Tree], ..Query::default() };
         let (request, delivery) =
             roots_split(&roots, &analyzing(config(CachePolicy::Off, None)), &tree);
         let delivery = pooled(&delivery);
         let progress = Progress::new();
+        let count = POOL_ROOTS as u64;
+        // The large root's lookups made while the position named it.
+        let named = std::sync::Arc::new(AtomicU64::new(0));
+        let _hook = crate::scan::install_child_metadata_hook(&roots.first().path, {
+            let (progress, named) = (progress.clone(), std::sync::Arc::clone(&named));
+            move |_| {
+                if progress.snapshot().root == Some((0, count)) {
+                    named.fetch_add(1, Ordering::Relaxed);
+                }
+                None
+            }
+        });
         let done = AtomicBool::new(false);
         let (prepared, polls) = std::thread::scope(|scope| {
             let poller = scope.spawn(|| {
@@ -6330,6 +6451,7 @@ mod tests {
                         after.is_some_and(|(now, then)| now >= done && then >= total)
                     })
                 };
+                let of_the_run = |root: Option<(u64, u64)>| root.is_none_or(|(_, of)| of == count);
                 let mut previous = progress.snapshot();
                 let mut polls = 0_u64;
                 loop {
@@ -6341,7 +6463,7 @@ mod tests {
                             && now.bytes >= previous.bytes
                             && now.allocated >= previous.allocated
                             && grows(previous.analysis, now.analysis)
-                            && grows(previous.root, now.root),
+                            && of_the_run(now.root),
                         "{previous:?} then {now:?}"
                     );
                     previous = now;
@@ -6365,8 +6487,68 @@ mod tests {
             (sum.walked_files, sum.walked_bytes, sum.walked_allocated)
         );
         assert_eq!(snapshot.analysis, Some((sum.fresh_files, sum.fresh_files)));
-        assert_eq!(snapshot.root, Some((4, 5)));
+        assert_eq!(snapshot.root, Some((count - 1, count)));
         assert_eq!(snapshot.phase, crate::ProgressPhase::Summarizing);
+        // Its walk with the caller's workers states every entry, all while it is named.
+        let named = named.load(Ordering::Relaxed);
+        assert!(named >= large, "{named} of the given-back root's {large} lookups named it");
+    }
+
+    /// A root of `entries` entries, the root not counted: `files` small source files, and
+    /// empty directories for the rest, so that analysis has as few files as asked.
+    fn spread_root(path: &Path, entries: u64, files: u64) {
+        fs::create_dir_all(path).expect("root");
+        for file in 0..files {
+            fs::write(path.join(format!("f{file:04}.rs")), b"fn f() {}\n").expect("file");
+        }
+        for directory in files..entries {
+            fs::create_dir(path.join(format!("d{directory:04}"))).expect("directory");
+        }
+    }
+
+    /// `root`'s request and delivery as a pooled attempt runs it, on one worker of each
+    /// kind, analyzing, under `cache`.
+    fn attempted(root: &Path, cache: &Path) -> (Request, Delivery) {
+        let tree = Query { views: vec![ViewSpec::Tree], ..Query::default() };
+        let (request, delivery) = split(root, &analyzing(config(CachePolicy::Auto, None)), &tree);
+        let delivery = Delivery {
+            workers: crate::query::Workers { scan: Some(1), analysis: 1 },
+            ..under(cache, &delivery).for_root(root).expect("snapshot path")
+        };
+        (request, delivery)
+    }
+
+    /// One attempt as the pool makes it: the run, whether it passed its cap, and what its
+    /// own progress handle saw.
+    fn attempt(
+        request: &Request,
+        delivery: &Delivery,
+    ) -> (Result<RootRun>, bool, crate::ProgressSnapshot) {
+        let progress = Progress::new();
+        let capped = crate::scan::EntryCap::enter(POOLED_ROOT_ENTRIES);
+        let ran =
+            run_root(request, delivery, InventoryRequirement::Report, false, Some(&progress), None);
+        (ran, capped.finish(), progress.snapshot())
+    }
+
+    /// The attempt was kept and analyzed, and its snapshot written.
+    fn kept(label: &str, (ran, passed, seen): (Result<RootRun>, bool, crate::ProgressSnapshot)) {
+        assert!(!passed, "{label}");
+        let run = ran.unwrap_or_else(|error| panic!("{label}: {error}"));
+        assert!(seen.analysis.is_some(), "{label}: analyzed");
+        if let Some(save) = run.save {
+            save.spawn(None).join().expect("save");
+        }
+    }
+
+    /// The attempt failed past its cap at `phase`, having analyzed nothing.
+    fn given_back(
+        label: &str,
+        (ran, passed, seen): (Result<RootRun>, bool, crate::ProgressSnapshot),
+        phase: crate::ProgressPhase,
+    ) {
+        assert!(passed && ran.is_err(), "{label}");
+        assert_eq!((seen.phase, seen.analysis), (phase, None), "{label}");
     }
 
     /// A walk under a pooled attempt's entry cap fails before anything is analyzed or owed:
@@ -6376,50 +6558,15 @@ mod tests {
     #[test]
     fn a_capped_attempt_fails_before_it_analyzes_or_owes_anything() {
         use crate::ProgressPhase::{Revalidating, Scanning, Starting};
-        let cap = POOLED_ROOT_ENTRIES;
         let base = tempfile::tempdir().expect("tempdir");
         let cache = tempfile::tempdir().expect("cache dir");
         let root = base.path().join("root");
-        sized_root(&root, cap);
-        let tree = Query { views: vec![ViewSpec::Tree], ..Query::default() };
-        let (request, delivery) = split(&root, &analyzing(config(CachePolicy::Auto, None)), &tree);
-        // One worker of each kind, as a pooled attempt runs its root.
-        let delivery = Delivery {
-            workers: crate::query::Workers { scan: Some(1), analysis: 1 },
-            ..under(cache.path(), &delivery).for_root(&root).expect("snapshot path")
-        };
-        let attempt = |delivery: &Delivery| {
-            let progress = Progress::new();
-            let capped = crate::scan::EntryCap::enter(cap);
-            let ran = run_root(
-                &request,
-                delivery,
-                InventoryRequirement::Report,
-                false,
-                Some(&progress),
-                None,
-            );
-            (ran, capped.finish(), progress.snapshot())
-        };
-        let kept =
-            |label: &str, (ran, passed, seen): (Result<RootRun>, bool, crate::ProgressSnapshot)| {
-                assert!(!passed, "{label}");
-                let run = ran.unwrap_or_else(|error| panic!("{label}: {error}"));
-                assert!(seen.analysis.is_some(), "{label}: analyzed");
-                if let Some(save) = run.save {
-                    save.spawn(None).join().expect("save");
-                }
-            };
-        let given_back = |label: &str,
-                          (ran, passed, seen): (Result<RootRun>, bool, crate::ProgressSnapshot),
-                          phase| {
-            assert!(passed && ran.is_err(), "{label}");
-            assert_eq!((seen.phase, seen.analysis), (phase, None), "{label}");
-        };
-        kept("cold at the cap", attempt(&delivery));
-        kept("warm at the cap", attempt(&delivery));
+        spread_root(&root, POOLED_ROOT_ENTRIES, 40);
+        let (request, delivery) = attempted(&root, cache.path());
+        kept("cold at the cap", attempt(&request, &delivery));
+        kept("warm at the cap", attempt(&request, &delivery));
         fs::write(root.join("grown.rs"), b"fn grown() {}\n").expect("grow");
-        given_back("grown past the cap", attempt(&delivery), Revalidating);
+        given_back("grown past the cap", attempt(&request, &delivery), Revalidating);
         let uncapped =
             run_root(&request, &delivery, InventoryRequirement::Report, false, None, None);
         uncapped
@@ -6429,9 +6576,50 @@ mod tests {
             .spawn(None)
             .join()
             .expect("save");
-        given_back("a snapshot past the cap", attempt(&delivery), Starting);
-        let off = Delivery { cache: CachePolicy::Off, cache_path: None, ..delivery.clone() };
-        given_back("cold past the cap", attempt(&off), Scanning);
+        given_back("a snapshot past the cap", attempt(&request, &delivery), Starting);
+        let off = Delivery { cache: CachePolicy::Off, cache_path: None, ..delivery };
+        given_back("cold past the cap", attempt(&request, &off), Scanning);
+    }
+
+    /// An attempt whose analysis has more files to read than [`POOLED_ROOT_CANDIDATES`], or
+    /// more bytes than [`POOLED_ROOT_BYTES`], fails once it has walked, before it reads
+    /// any; at both caps it is kept. Only what is still to read counts: once the sidecar
+    /// holds every file's record, the root of many files is kept.
+    #[test]
+    fn an_attempt_with_more_to_analyze_than_one_worker_should_read_is_given_back() {
+        use crate::ProgressPhase::{Indexing, Revalidating};
+        let base = tempfile::tempdir().expect("tempdir");
+        let cache = tempfile::tempdir().expect("cache dir");
+        let root = |name: &str| base.path().join(name);
+        let half = usize::try_from(POOLED_ROOT_BYTES / 2).expect("a byte count");
+        for (name, files) in [("at", POOLED_ROOT_CANDIDATES), ("past", POOLED_ROOT_CANDIDATES + 1)]
+        {
+            spread_root(&root(name), files + 3, files);
+        }
+        for (name, extra) in [("full", 0), ("over", 1)] {
+            fs::create_dir(root(name)).expect("root");
+            fs::write(root(name).join("a.rs"), "x\n".repeat(half / 2)).expect("half");
+            fs::write(root(name).join("b.rs"), "x\n".repeat(half / 2) + &"y".repeat(extra))
+                .expect("the other half");
+        }
+        for name in ["at", "full"] {
+            let (request, delivery) = attempted(&root(name), cache.path());
+            kept(name, attempt(&request, &delivery));
+        }
+        for name in ["past", "over"] {
+            let (request, delivery) = attempted(&root(name), cache.path());
+            given_back(name, attempt(&request, &delivery), Indexing);
+            let uncapped =
+                run_root(&request, &delivery, InventoryRequirement::Report, false, None, None);
+            uncapped.expect("uncapped").save.expect("owed").spawn(None).join().expect("save");
+        }
+        let (request, delivery) = attempted(&root("past"), cache.path());
+        kept("past, its records cached", attempt(&request, &delivery));
+        let (request, delivery) = attempted(&root("over"), cache.path());
+        fs::write(root("over").join("b.rs"), b"changed\n").expect("change");
+        kept("over, a small file changed", attempt(&request, &delivery));
+        fs::write(root("over").join("a.rs"), "x".repeat(2 * half + 1)).expect("grow");
+        given_back("over, a file grown past the cap", attempt(&request, &delivery), Revalidating);
     }
 
     /// A root past the pool's entry cap is given back and walked with the caller's scan
@@ -6451,7 +6639,7 @@ mod tests {
             fs::write(large.join(side).join("file"), b"side").expect("side file");
         }
         let mut paths = vec![large];
-        for small in 0..3 {
+        for small in 1..POOL_ROOTS {
             let path = base.path().join(format!("small-{small}"));
             flat_root(&path, 2);
             paths.push(path);
@@ -6484,14 +6672,114 @@ mod tests {
             ("blind summary fold", blind(CachePolicy::Off, None), summary_query()),
         ] {
             rendezvous.0.lock().expect("rendezvous").1 = false;
-            let (request, mut delivery) = roots_split(&roots, &fixture, &query);
-            delivery.workers.scan = Some(2);
-            let prepared = prepare_roots_report(&request, &delivery).expect(label);
+            let (request, delivery) = roots_split(&roots, &fixture, &query);
+            let prepared = prepare_roots_report(&request, &pooled(&delivery)).expect(label);
             assert!(prepared.pending.join_all().is_empty(), "{label}");
             assert!(
                 rendezvous.0.lock().expect("rendezvous").1,
                 "{label}: x and y were never read at once, so the large root had one worker"
             );
         }
+    }
+
+    /// The pool attempts roots only given [`POOLED_ROOTS_PER_WORKER`] for each worker, and
+    /// a narrowed population only with analysis; otherwise the roots run in turn.
+    #[test]
+    fn the_pool_attempts_roots_only_given_enough_of_them_for_its_workers() {
+        let tree = Query { views: vec![ViewSpec::Tree], ..Query::default() };
+        let mut narrowed_tree = tree.clone();
+        narrowed_tree.selection.ignored = crate::query::IgnoredEntries::Exclude;
+        let narrowed = OpenFixture {
+            scan: ScanConfig {
+                population: crate::query::IgnoredEntries::Exclude,
+                ..ScanConfig::default()
+            },
+            ..config(CachePolicy::Off, None)
+        };
+        for (label, count, fixture, query, pooled_roots) in [
+            ("one root too few", POOL_ROOTS - 1, config(CachePolicy::Off, None), &tree, false),
+            ("enough roots", POOL_ROOTS, config(CachePolicy::Off, None), &tree, true),
+            ("a narrowed population", POOL_ROOTS, narrowed.clone(), &narrowed_tree, false),
+            ("analyzed and narrowed", POOL_ROOTS, analyzing(narrowed), &narrowed_tree, true),
+        ] {
+            let (base, roots) = sized_roots(&vec![12; count]);
+            let (request, delivery) = roots_split(&roots, &fixture, query);
+            assert_same_runs(&request, &pooled(&delivery), &sequential(&delivery), label);
+            let attempts = attempts_under(base.path());
+            let expected = if pooled_roots { count } else { 0 };
+            assert_eq!(attempts.len(), expected, "{label}: {attempts:?}");
+            assert!(attempts.iter().all(|&(_, given_back)| !given_back), "{label}");
+        }
+    }
+
+    /// Once more attempts have been given back than kept, the pool claims no more roots, so
+    /// roots that are mostly large cost only the attempts begun before the first came back,
+    /// and the rest run in turn as they would without the pool. Answers are unchanged, and
+    /// roots that are mostly small are all attempted.
+    #[test]
+    fn the_pool_claims_no_more_once_more_attempts_are_given_back_than_kept() {
+        let past = POOLED_ROOT_ENTRIES + 1;
+        let many = 2 * POOL_ROOTS;
+        let mut large_first = vec![12; many];
+        large_first[..POOL_WORKERS].fill(past);
+        let tree = Query { views: vec![ViewSpec::Tree], ..Query::default() };
+        for (label, entries, most) in [
+            ("all large", vec![past; many], POOL_WORKERS),
+            ("large first", large_first, POOL_WORKERS),
+            ("large last", layout(&[(POOL_ROOTS - 1, past)]), POOL_ROOTS),
+        ] {
+            let (base, roots) = sized_roots(&entries);
+            let (request, delivery) = roots_split(&roots, &config(CachePolicy::Off, None), &tree);
+            assert_same_runs(&request, &pooled(&delivery), &sequential(&delivery), label);
+            let attempts = attempts_under(base.path());
+            assert!(!attempts.is_empty() && attempts.len() <= most, "{label}: {attempts:?}");
+            if most == POOL_ROOTS {
+                assert_eq!(attempts.len(), most, "{label}: every root attempted");
+            }
+        }
+    }
+
+    /// A root whose one listing holds far more than the pool's entry cap is given back
+    /// having stated no more of it than the cap allows, so its entries are stated about
+    /// once, not twice. A lookup hook counts the root's lookups, and makes its listings
+    /// portable; the native readers stop alike (`linux_dents`, `macos_bulk`).
+    #[test]
+    fn a_root_with_one_listing_past_the_cap_is_stated_about_once() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let files = 4 * POOLED_ROOT_ENTRIES;
+        let base = tempfile::tempdir().expect("tempdir");
+        let paths: Vec<PathBuf> =
+            (0..POOL_ROOTS).map(|position| base.path().join(format!("root-{position}"))).collect();
+        flat_root(&paths[0], files);
+        for path in &paths[1..] {
+            sized_root(path, 12);
+        }
+        let roots = Roots::resolve(&paths).expect("disjoint roots");
+        let stated = std::sync::Arc::new(AtomicU64::new(0));
+        let counted = std::sync::Arc::clone(&stated);
+        let _hook = crate::scan::install_child_metadata_hook(&roots.first().path, move |_| {
+            counted.fetch_add(1, Ordering::Relaxed);
+            None
+        });
+        let tree = Query { views: vec![ViewSpec::Tree], ..Query::default() };
+        for (label, fixture, query) in [
+            ("folded tree", config(CachePolicy::Off, None), tree.clone()),
+            ("summary fold", config(CachePolicy::Off, None), summary_query()),
+            ("blind summary fold", blind(CachePolicy::Off, None), summary_query()),
+            ("cold analysis", analyzing(config(CachePolicy::Off, None)), tree),
+        ] {
+            stated.store(0, Ordering::Relaxed);
+            let (request, delivery) = roots_split(&roots, &fixture, &query);
+            let prepared = prepare_roots_report(&request, &pooled(&delivery)).expect(label);
+            assert!(prepared.pending.join_all().is_empty(), "{label}");
+            let stated = stated.load(Ordering::Relaxed);
+            assert!(
+                (files..=files + POOLED_ROOT_ENTRIES).contains(&stated),
+                "{label}: {stated} lookups of {files} entries"
+            );
+        }
+        let given_back =
+            attempts_under(base.path()).iter().filter(|&&(at, back)| at == 0 && back).count();
+        assert_eq!(given_back, 4, "root 0 was attempted and given back on every route");
     }
 }

@@ -127,11 +127,17 @@ impl Reader {
             return None;
         }
         self.trim_scratch();
-        let Some(enumeration_calls) = self.read_bulk(path) else {
+        let allowed = super::entry_cap();
+        let Some(enumeration_calls) = self.read_bulk(path, allowed) else {
             self.trim_scratch();
             return None;
         };
         let entry_count = self.entries.len() as u64;
+        if let Some(allowed) = allowed {
+            // A listing past what the cap allows yields only what it allows, and says so.
+            super::spend_entry_cap(entry_count, entry_count > allowed);
+            self.entries.truncate(usize::try_from(allowed).unwrap_or(usize::MAX));
+        }
         crate::counters::bump(|c| {
             c.dir_opens += 1;
             c.dir_entries += entry_count;
@@ -144,7 +150,9 @@ impl Reader {
         Some(Listing { names: &self.names, entries: self.entries.drain(..) })
     }
 
-    fn read_bulk(&mut self, path: &Path) -> Option<u64> {
+    /// Read the directory's entries into `entries`, stopping after the batch that passes
+    /// `allowed`, if any.
+    fn read_bulk(&mut self, path: &Path, allowed: Option<u64>) -> Option<u64> {
         let directory = File::open(path).ok()?;
         let mut request = libc::attrlist {
             bitmapcount: libc::ATTR_BIT_MAP_COUNT,
@@ -196,6 +204,9 @@ impl Reader {
                     self.entries.push(BulkEntry { name_start: start, name_end, kind, attrs });
                 }
                 offset = end;
+            }
+            if allowed.is_some_and(|allowed| self.entries.len() as u64 > allowed) {
+                return Some(enumeration_calls);
             }
         }
     }
@@ -443,6 +454,30 @@ mod tests {
             .collect();
 
         assert_eq!(actual, expected);
+    }
+
+    /// Under an entry cap a listing yields what the cap allows and no more, however many
+    /// batches the directory takes, and says when it stopped short.
+    #[test]
+    fn a_listing_yields_no_more_than_its_entry_cap_allows() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let files = 3_000_u64;
+        for file in 0..files {
+            fs::write(directory.path().join(format!("f{file:05}")), b"").expect("file");
+        }
+        for (limit, stopped) in [
+            (0, true),
+            (10, true),
+            (1_500, true),
+            (files - 1, true),
+            (files, false),
+            (files + 5, false),
+        ] {
+            let mut reader = Reader::new();
+            let cap = crate::scan::EntryCap::enter(limit);
+            let listed = reader.read(directory.path()).expect("APFS").count() as u64;
+            assert_eq!((listed, cap.finish()), (limit.min(files), stopped), "a cap of {limit}");
+        }
     }
 
     #[test]
