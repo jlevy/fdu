@@ -64,7 +64,8 @@ const MAX_WINDOW_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 /// have unbounded on this repository's source, where a few files hold a quarter of the bytes:
 /// with less, every file over it waits for the one worker that may parse it. It, the file
 /// count, and the byte window were measured on a virtualized four-processor Linux host with
-/// glibc; macOS and Windows inherit them unmeasured.
+/// glibc (`exp-252`, `exp-257`) and verified on M1 Pro macOS (`exp-260`, `exp-261`);
+/// Windows inherits them unmeasured.
 const PARSE_ALLOWANCE_PER_EXTRA_WORKER: usize = 256 * 1024;
 
 /// Stack of one extraction worker.

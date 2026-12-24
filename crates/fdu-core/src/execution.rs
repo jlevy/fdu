@@ -1262,8 +1262,9 @@ pub fn prepare_capture(request: &RootsRequest, delivery: &Delivery) -> Result<Pr
 /// lists this many costs less than a small root saves by being pooled, which is what lets
 /// the pool weigh attempts given back against those kept. With 4 tiny roots and then 28
 /// just past the cap, a cap of 1,024 took 1.22 of v0.8.0's CPU time, and this one 1.04 for
-/// the same wall time (`H222`). Measured on a 4-CPU Linux VM; macOS and Windows
-/// inherit it.
+/// the same wall time (`H222`). Measured on a 4-CPU Linux VM (`exp-253`); verified on
+/// M1 Pro macOS (`exp-262`, `docs/project/experiments/evidence/exp-262/macos-cli-shapes.txt`);
+/// Windows inherits it.
 const POOLED_ROOT_ENTRIES: u64 = 256;
 
 /// Roots per worker below which a report runs its roots in turn, as v0.8.0 did.
@@ -1272,7 +1273,8 @@ const POOLED_ROOT_ENTRIES: u64 = 256;
 /// and the attempts it gives back are a smaller part of the run the more roots it has. On
 /// a 4-CPU Linux host, 32 crates as roots took 0.33 of v0.8.0's time, and 32 roots just
 /// past the entry cap the same time within noise; at 4 per worker and a cap of 1,024
-/// entries, 16 roots just past it took 1.10 (`H222`). Inherited on other platforms.
+/// entries, 16 roots just past it took 1.10 (`H222`). Verified on M1 Pro macOS (`exp-262`,
+/// 520 roots -46.2% wall and 1+47 worst case +2.3%); Windows inherits it.
 const POOLED_ROOTS_PER_WORKER: usize = 8;
 
 /// Apparent bytes a pooled attempt may analyze on its one worker before it gives its root
@@ -1282,8 +1284,10 @@ const POOLED_ROOTS_PER_WORKER: usize = 8;
 /// others wait: claimed last beside 15 tiny roots, when so few were pooled, a root of
 /// 3.8 MB took 1.33 of v0.8.0's time under a cap of 4 MiB. Beside 31 tiny ones, a root of
 /// 1 MB, which this cap keeps, took 0.78 of it in 100 files and 0.55 in one, on a 4-CPU
-/// Linux host; other platforms inherit it. The file count needs no cap of its own, as a
-/// kept root has at most [`POOLED_ROOT_ENTRIES`] entries.
+/// Linux host; verified on M1 Pro macOS (`exp-262`,
+/// `docs/project/experiments/evidence/exp-262/macos-cli-shapes.txt`); Windows inherits it.
+/// The file count needs no cap of its own, as a kept root has at most [`POOLED_ROOT_ENTRIES`]
+/// entries.
 pub(crate) const POOLED_ROOT_BYTES: u64 = 1 << 20;
 
 struct RootsRun {
@@ -6359,6 +6363,103 @@ mod tests {
                 snapshots_in(caches[1].path(), &roots),
                 "{label}: snapshots"
             );
+        }
+    }
+
+    /// Warm pooled roots whose cached snapshots grow past [`POOLED_ROOT_ENTRIES`] hit
+    /// `reconcile_target_inner` under an entry cap before being handed back to the
+    /// sequential route (`fdu-6d97`). Keeping the leading roots small unlocks the full
+    /// worker pool so multiple grown roots are concurrently attempted and given back; both
+    /// the first warm pass after growth and the following warm pass must match the
+    /// sequential route and a cold run, with identical updated snapshots on disk.
+    #[test]
+    fn pooled_warm_roots_grown_past_cap_match_sequential_and_cold() {
+        let small = vec![10_u64; POOL_ROOTS];
+        let (base, roots) = sized_roots(&small);
+        let tree = Query { views: vec![ViewSpec::Tree], ..Query::default() };
+        let (request, delivery) = roots_split(&roots, &config(CachePolicy::On, None), &tree);
+        let caches = [(); 2].map(|()| tempfile::tempdir().expect("cache dir"));
+        for cache in &caches {
+            let seeded = prepare_roots_report(&request, &under(cache.path(), &delivery));
+            assert!(seeded.expect("seed").pending.join_all().is_empty(), "seeded");
+        }
+
+        // Keep roots 0..4 small so `attempt_roots` keeps root 0, spawns all `POOL_WORKERS`
+        // threads, and accumulates >= 4 kept roots before encountering grown roots
+        // `[4, 7, 10, 13]`, guaranteeing >= 2 grown roots are attempted and given back
+        // under every thread interleaving before the consecutive-give-back stop rule can fire.
+        let grown = [4_usize, 7, 10, 13];
+        for &i in &grown {
+            let root = &roots.as_slice()[i];
+            for extra in 0..=POOLED_ROOT_ENTRIES + 12 {
+                fs::write(root.path.join(format!("grown_{extra:04}.txt")), b"x")
+                    .expect("grown file");
+            }
+            fs::write(root.path.join("ignored.log"), b"ignored").expect("ignored");
+        }
+        // Settle delayed allocations after writing new files before multi-walk comparisons
+        // (fdu-tq70).
+        crate::test_support::settle_allocations(base.path());
+
+        let [in_pool, in_sequence] = [0, 1].map(|cache| under(caches[cache].path(), &delivery));
+        let (cold_request, cold_delivery) =
+            roots_split(&roots, &config(CachePolicy::Off, None), &tree);
+        let mut cold_report = prepare_roots_report(&cold_request, &sequential(&cold_delivery))
+            .expect("cold oracle")
+            .report;
+        cold_report.age_reference_ns = Some(0);
+        let cold_text =
+            crate::report_format::render(&cold_report, crate::report_format::Format::Text, false)
+                .expect("cold text");
+
+        for (pass_idx, pass) in
+            ["first warm pass after growth", "second warm pass"].into_iter().enumerate()
+        {
+            let attempts_before = attempts_under(base.path()).len();
+            let [(mut pooled_report, pooled_perf), (seq_report, seq_perf)] =
+                [pooled(&in_pool), sequential(&in_sequence)].map(|delivery| {
+                    let prepared = prepare_roots_report(&request, &delivery).expect(pass);
+                    assert!(prepared.pending.join_all().is_empty(), "{pass}: pending saves");
+                    let performance: Vec<PerformanceSummary> = prepared
+                        .performance
+                        .into_iter()
+                        .map(|part| PerformanceSummary { analysis_ns: 0, ..part })
+                        .collect();
+                    (prepared.report, performance)
+                });
+            assert_eq!(pooled_perf, seq_perf, "{pass}: performance");
+            assert_eq!(
+                pinned_json(pooled_report.clone()),
+                pinned_json(seq_report),
+                "{pass}: pooled vs sequential answer"
+            );
+            pooled_report.age_reference_ns = Some(0);
+            let warm_text = crate::report_format::render(
+                &pooled_report,
+                crate::report_format::Format::Text,
+                false,
+            )
+            .expect("warm text");
+            assert_eq!(warm_text, cold_text, "{pass}: warm pooled text matches cold oracle");
+            assert_eq!(
+                snapshots_in(caches[0].path(), &roots),
+                snapshots_in(caches[1].path(), &roots),
+                "{pass}: snapshots"
+            );
+            if pass_idx == 0 {
+                let pass_attempts = &attempts_under(base.path())[attempts_before..];
+                let kept_small = pass_attempts.iter().filter(|&&(_, gb)| !gb).count();
+                let given_back_grown =
+                    pass_attempts.iter().filter(|&&(idx, gb)| gb && grown.contains(&idx)).count();
+                assert!(
+                    pass_attempts.contains(&(0, false)) && kept_small >= 4,
+                    "leading small roots must be kept to unlock all pool workers: {pass_attempts:?}"
+                );
+                assert!(
+                    given_back_grown >= 2,
+                    "multiple grown roots must hit EntryCap in warm reconcile and be given back: {pass_attempts:?}"
+                );
+            }
         }
     }
 

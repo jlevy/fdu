@@ -476,6 +476,11 @@ mod tests {
             let mut reader = Reader::new();
             let cap = crate::scan::EntryCap::enter(limit);
             let listed = reader.read(directory.path()).expect("APFS").count() as u64;
+            assert_eq!(
+                crate::scan::entry_cap(),
+                Some(limit.saturating_sub(files)),
+                "remaining cap after {limit}"
+            );
             assert_eq!((listed, cap.finish()), (limit.min(files), stopped), "a cap of {limit}");
         }
     }
