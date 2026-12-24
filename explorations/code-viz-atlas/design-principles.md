@@ -75,50 +75,65 @@ to Principle 2 (**Prominence Is Proportional**):
   Account for every active file—including zero-edge docs and data—through structured
   strips, lagoons, or satellite halos.
 
-## 4. Stable Item and Enclosing-Region Anchoring
+## 4. Calm 2-Slot Stage Docking and Safe-Triangle Reachability
 
-Borrowed from `metabrowser`’s “A Tooltip Holds Still” invariant:
+Extended from `metabrowser`’s “A Tooltip Holds Still” invariant for rich interactive
+VizDoc preview cards on dense canvases (`tooltip_dock.js`):
 
-- **Never anchor tooltips to raw mouse coordinates.** Small 1–2 px pointer movements
-  inside an item must produce `0.00 px` tooltip movement.
-- **Anchor to Compact Enclosing Regions:** When hovering inside a reasonably sized
-  enclosing box (a System Bay, Subsystem X-Ray Card, IC Package, or Enclave), dock the
-  tooltip stably outside that container so sweeping across sibling items updates the
-  preview in place without jiggling or obscuring the region under inspection.
-  For centered radial diagrams (such as the iTOL radial tree), dock stably in the
-  opposite outer margin outside the rings so inner chords and hovered wedges remain
-  unobstructed.
-- **Pointer-Exclusion Invariant:** A tooltip must never appear under the mouse pointer.
-  Pass pointer coordinates solely as a forbidden-overlap check (never as an anchor
-  position): if an enclosing box or horizontal strip cannot place the tooltip cleanly
-  outside both the region and the pointer within the viewport, fall back to direct item
-  anchoring or a fixed opposite viewport-edge dock rather than clamping inward onto the
-  cursor.
-- **Interactive Hover Bridge:** Keep anchored tooltips reachable (`pointer-events: auto`
-  with a short departure grace window) so the reader can glide onto the docked tooltip
-  to zoom its thumbnail or follow dependency links.
+- **Never track raw mouse coordinates or re-anchor per tiny item.** Small 1–2 px pointer
+  movements inside an item, and sweeps across sibling rows, bars, cells, or stream
+  slices on the same side of a plate, produce `0.00 px` tooltip movement.
+- **Calm 2-Slot Stage Dock with Sticky-Slot Hysteresis:** Each plate parks its floating
+  preview card in one calm visible corner of the stage (top-right when hovering left
+  items, top-left when hovering right items, falling back to bottom corners on narrow
+  viewports when top corners would cover an upper-center pointer).
+  Once visible on a plate, the card holds completely still in that slot and glides once
+  via GPU `transform` (`180 ms`) only when the pointer leaves the corridor and hovers a
+  new item that actually collides with the docked card.
+- **Zero Magnetic Repulsion:** Pointer-exclusion (`14 px` clearance) applies only on
+  initial reveal and on genuine colliding-item slot flips—never while staying on the
+  active item or approaching the tooltip border to hover or click it.
+- **Velocity-Gated Safe-Triangle Hover Corridor (`safePolygon`):** During brisk radial
+  flight (`>= 200 px/s`) from the active item toward the docked tooltip inside the
+  trapezoid corridor (`±14 px` origin buffer to `+16 px` panel halo)—even after an
+  arbitrary reading pause—focus and canvas highlights stay frozen across intervening
+  items so you can always glide onto the tooltip and click its VizDoc thumbnail.
+  Non-advancing hops stay instant (`0 ms`), gentle browsing hops inside the cone release
+  within `~32 ms`, and pulling away or pausing motionless releases within `<= 55 ms`.
+- **Click-to-Pin and Direct Drill:** Clicking the thumbnail opens the full Reader
+  immediately; pinning (`atlas_app.js`) or `Esc` gives explicit manual control.
 
 ## 5. Restrained Motion and Identity-Preserving Hover
 
-Borrowed from `metabrowser`’s motion and data-mark hover system
-(`--transition-fast: 150ms ease`, `--motion-reveal: 180ms cubic-bezier(0.2, 0, 0, 1)`,
-`--viz-data-mark-hover-filter`):
+Borrowed directly from `metabrowser`’s `static/styles.css` motion and data-mark hover
+system (`--viz-hover-duration: 120ms`, `--viz-hover-ease: ease`,
+`--viz-layout-duration: 180ms`, `--transition-fast: 150ms ease`,
+`--motion-reveal: 180ms cubic-bezier(0.2, 0, 0, 1)`, and
+`--viz-data-mark-hover-filter`), enforced across both DOM controls and Canvas2D plates
+through the shared `CanvasMotion` compositor (`canvas_motion.js`):
 
 - **Never Recolor an Item’s Identity Hue on Hover:** Hovering a green, copper, yellow,
   or violet data mark must never turn it into generic blue.
   Preserve the item’s natural hue and express hover focus by scaling larger, deepening
-  its own hue (Light theme) or lifting its own hue (Dark theme), and framing it with a
-  crisp high-contrast outline ring.
-- **Restrained Transitions:** Tooltip fades, anchor glides, popover reveals, theme
-  changes, and Canvas2D hover sightlines cross-dissolve smoothly in `150–180 ms` and
-  respect `prefers-reduced-motion`.
+  its own hue in Light theme (`brightness(0.7) saturate(1.35)`) or lifting its own hue
+  in Dark theme (`brightness(1.3) saturate(1.25)`), and framing it with a crisp
+  high-contrast outline ring.
+- **Consistent Token-Driven Transitions Everywhere:** Every interactive DOM control and
+  distribution segment transitions via `--transition-fast` or `--viz-hover-duration`
+  with zero un-transitioned `:hover` snaps, and every Canvas2D stage (both inline plates
+  and full-screen modals across both atlases) cross-dissolves hover changes on
+  `--viz-hover-duration` (`120 ms` CSS `ease`) and drill/axis/filter/theme transitions
+  on `--viz-layout-duration` (`180 ms`), respecting `prefers-reduced-motion: reduce`.
 
 ## 6. Typography and Architectural Geometry
 
-- **Faces:** `Source Sans 3 Variable` (with `tabular-nums` for metrics) for UI chrome,
-  labels, and file paths; `PT Serif` (with `KPress Quotes`) for editorial titles and
-  document headings; system monospace (`ui-monospace`, `SF Mono`, `Menlo`) for source
-  code and structured data.
+- **Faces (Metabrowser “Serif Is for Documents” Rule):** `Source Sans 3 Variable` (with
+  `tabular-nums` for numbers) for all data information, telemetry, metrics, UI chrome,
+  chrome prose, tooltips, tables, labels, badges, and filenames or paths; `PT Serif`
+  (with `KPress Quotes`) strictly for rendered repository document text (prose and
+  document headings inside Markdown previews and readers) and, where appropriate,
+  editorial titles (page and plate titles); system monospace (`ui-monospace`, `SF Mono`,
+  `Menlo`) for source code and structured data text.
 - **Corners:** Square architectural frames (`0 px` radius) for plates, enclosures,
   cards, bays, tooltips, modals, and document pages; rounded corners reserved for
   semantic shapes (`999 px` toggleable filter pills, `3 px` compact tags and buttons).

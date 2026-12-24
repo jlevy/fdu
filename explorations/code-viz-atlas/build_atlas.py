@@ -356,7 +356,7 @@ def build_atlas(
     resolved_fonts = discover_fonts_dir(fonts_dir)
     font_css = build_embedded_font_css(resolved_fonts)
     css = (font_css + "\n\n" if font_css else "") + (HERE / "atlas.css").read_text(encoding="utf-8")
-    js_files = ("vizdoc.js", "atlas_views_a.js", "atlas_views_b.js", "atlas_views_c.js", "atlas_views_d.js", "atlas_app.js")
+    js_files = ("vizdoc.js", "tooltip_dock.js", "canvas_motion.js", "atlas_views_a.js", "atlas_views_b.js", "atlas_views_c.js", "atlas_views_d.js", "atlas_app.js")
     js = "\n\n".join((HERE / fn).read_text(encoding="utf-8") for fn in js_files)
     data_json = escape_json_script(json.dumps(datasets, separators=(",", ":")))
 
