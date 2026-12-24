@@ -3,9 +3,9 @@ type: is
 id: is-01mah6pkjhjrpks61d78xfdtrg
 title: "[epic] Performance Campaign 3: v0.8.0 loop overhaul, M1 Tier 1 wins, and Linux Tier 2 handoff"
 kind: epic
-status: in_progress
+status: closed
 priority: 1
-version: 28
+version: 29
 delegate: antigravity-69bbc30a@spud10.local
 labels: []
 dependencies: []
@@ -34,9 +34,14 @@ child_order_hints:
   - is-01majqcvf58we8n8jahqm5vfvb
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-23T10:21:11.119Z
-updated_at: 2026-12-24T15:30:38.645Z
+updated_at: 2026-12-24T18:59:33.030Z
 started_at: 2026-12-23T10:21:19.270Z
+closed_at: 2026-12-24T18:59:33.030Z
+close_reason: "Shipped in fdu 0.8.1 (commit 49e64a57c, tag v0.8.1, Stack #505 #496-#511 + PRs #514/#515; verified on crates.io, PyPI, docs.rs, and GitHub Release)"
+resolution: null
+duplicate_of: null
 ---
 
 ## Notes

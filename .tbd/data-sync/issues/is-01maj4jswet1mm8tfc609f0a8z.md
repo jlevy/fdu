@@ -3,9 +3,9 @@ type: is
 id: is-01maj4jswet1mm8tfc609f0a8z
 title: "Handoff: Campaign 3 Tier 1 GitHub Stack #505 merge & release-readiness"
 kind: task
-status: open
+status: closed
 priority: 1
-version: 1
+version: 2
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
 definition:
   text: |
@@ -40,7 +40,12 @@ labels:
   - campaign-3
 dependencies: []
 parent_id: is-01mah6pkjhjrpks61d78xfdtrg
+review: null
 created_at: 2026-12-23T19:03:23.785Z
-updated_at: 2026-12-23T19:03:23.785Z
+updated_at: 2026-12-24T18:59:33.043Z
+closed_at: 2026-12-24T18:59:33.043Z
+close_reason: "Shipped in fdu 0.8.1 (commit 49e64a57c, tag v0.8.1, Stack #505 #496-#511 + PRs #514/#515; verified on crates.io, PyPI, docs.rs, and GitHub Release)"
+resolution: null
+duplicate_of: null
 ---
 Self-contained agent handoff for landing formal GitHub Stack #505 (PRs #496, #497, #498, #499, #500, #501, #503, #504) after explicit maintainer confirmation. Retrieve full handoff via tbd show <id> --definition.
