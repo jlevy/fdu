@@ -490,15 +490,22 @@ A retained index serves repeated queries, and `--stale-ok` can answer from a sav
 without walking again when an older answer is acceptable.
 
 [Performance measurements](docs/performance-measurements.md) records the workloads,
-platforms, exact builds, and uncertainty behind comparisons with other tools.
+platforms, exact builds, and uncertainty behind release deltas (including
+[0.8.1 against 0.8.0](docs/performance-measurements.md#release-081-vs-080-campaign-3))
+and comparisons with other tools.
 The [performance loop](docs/project/guides/performance-loop.md) evaluates changes with
-paired runs on real trees, and the
-[performance evidence report](docs/project/reports/report-2026-08-20-fdu-performance-evidence.md)
-retains the experiments and their measured effects.
+paired runs on real trees; the CI-gated
+[performance progress report](docs/project/reports/performance-progress.md),
+[interactive charts](docs/project/reports/performance-evidence/index.html), and
+[experiment ledger](docs/project/reports/report-2026-08-10-fdu-performance-experiments.md)
+track all 248 experiments (with the frozen
+[evidence snapshot](docs/project/reports/report-2026-08-20-fdu-performance-evidence.md)
+preserved through `exp-223`).
 
 The figures below are historical measurements of the builds named beside them.
-They are not measurements of the 0.5.0 or 0.6.0 releases; 0.6.0 has not been timed
-against these tools.
+They are not peer measurements of 0.5.0 through 0.8.1, which have not been timed against
+these third-party tools (0.8.1’s Linux and macOS speedups over 0.8.0 are summarized in
+[Performance measurements](docs/performance-measurements.md#release-081-vs-080-campaign-3)).
 In the 2026-10-10 Linux rerun, neither the 0.5.0 development build nor 0.4.0 showed a
 resolved lead over `pdu --max-depth 2` or diskus on the two real trees; the generated
 million-entry tree retained its leads.
@@ -619,7 +626,7 @@ If uv selects free-threaded CPython, such as `3.14t`, retry with `--python 3.14`
 does not publish free-threaded wheels yet.
 
 **Pinned versions:** For a repeatable run, replace `latest` with a release number, such
-as `uvx --no-build fdu@0.8.0 .`.
+as `uvx --no-build fdu@0.8.1 .`.
 
 **uv cool-off policies:** If uv is configured with an `exclude-newer` cool-off, a new
 fdu release may be filtered.

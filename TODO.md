@@ -35,8 +35,12 @@ and stability updates) are tagged and published; their
 [release notes](docs/project/release-notes/0.6.0.md) and
 [0.7.0 notes](docs/project/release-notes/0.7.0.md) record what changed.
 0.8.0 (Lean/Lake support, per-row metrics and type-mix rollups, per-unit content
-sidecars, and language-extensible 5-language code-structure graph extraction) is staged;
-its [release notes](docs/project/release-notes/0.8.0.md) summarize the release.
+sidecars, and language-extensible 5-language code-structure graph extraction) is tagged
+and published (2026-12-15); its [release notes](docs/project/release-notes/0.8.0.md)
+summarize the release.
+0.8.1 (Campaign 3 performance and memory improvements across graph extraction, warm
+snapshots, content analysis, rendering, and multi-root scans) is staged; its
+[release notes](docs/project/release-notes/0.8.1.md) summarize the release.
 
 | Workstream | Owner | Remaining work / governing document |
 | --- | --- | --- |

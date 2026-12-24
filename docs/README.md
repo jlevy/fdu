@@ -22,11 +22,12 @@ live change feed, the Rust and Python libraries, speed, and comparison with othe
 - [Live updates](../README.md#live-updates)
 - [Rust library examples](../README.md#as-a-rust-library)
 - [Python package examples](../README.md#as-a-python-module)
-- Release notes: [0.8.0](project/release-notes/0.8.0.md),
-  [0.7.0](project/release-notes/0.7.0.md), [0.6.0](project/release-notes/0.6.0.md),
-  [0.5.0](project/release-notes/0.5.0.md), [0.4.0](project/release-notes/0.4.0.md),
-  [0.3.0](project/release-notes/0.3.0.md), [0.2.1](project/release-notes/0.2.1.md),
-  [0.2.0](project/release-notes/0.2.0.md), and [0.1.0](project/release-notes/0.1.0.md)
+- Release notes: [0.8.1](project/release-notes/0.8.1.md),
+  [0.8.0](project/release-notes/0.8.0.md), [0.7.0](project/release-notes/0.7.0.md),
+  [0.6.0](project/release-notes/0.6.0.md), [0.5.0](project/release-notes/0.5.0.md),
+  [0.4.0](project/release-notes/0.4.0.md), [0.3.0](project/release-notes/0.3.0.md),
+  [0.2.1](project/release-notes/0.2.1.md), [0.2.0](project/release-notes/0.2.0.md), and
+  [0.1.0](project/release-notes/0.1.0.md)
 
 ## Understand the Design
 
@@ -72,10 +73,13 @@ live change feed, the Rust and Python libraries, speed, and comparison with othe
 
 ## Performance Evidence
 
-- [Performance loop history](project/reports/report-2026-08-14-performance-campaign-status.md)
-- [Performance evidence report](project/reports/report-2026-08-20-fdu-performance-evidence.md)
+- [Performance progress report](project/reports/performance-progress.md) (CI-gated
+  summary of release milestones, floors, peers, and the 248-experiment corpus)
+- [Interactive performance charts](project/reports/performance-evidence/index.html)
 - [Experiment ledger](project/reports/report-2026-08-10-fdu-performance-experiments.md)
 - [Performance loop](project/guides/performance-loop.md)
+- [Performance evidence report (historical snapshot through exp-223)](project/reports/report-2026-08-20-fdu-performance-evidence.md)
+- [Performance loop history](project/reports/report-2026-08-14-performance-campaign-status.md)
 - [macOS tool comparison](project/reports/report-2026-09-26-fdu-live-tool-comparison.md)
 - [Linux tool comparison](project/reports/report-2026-09-27-fdu-linux-tool-comparison.md)
 - [pdu and the Linux peer gap](project/research/research-2026-09-28-pdu-and-the-linux-peer-gap.md)

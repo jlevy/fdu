@@ -3,9 +3,65 @@
 This page has the measurements the README’s [Speed](../README.md#speed) section links
 to: each run’s engine, date, host, intervals, and memory, what each tool returns, and
 throughput figures. The experiment records under
-[project/experiments](project/experiments/) hold the raw evidence, and
-[the performance evidence report](project/reports/report-2026-08-20-fdu-performance-evidence.md)
-is the full record of every experiment the project has run.
+[project/experiments](project/experiments/) hold the raw evidence; the CI-gated
+[performance progress report](project/reports/performance-progress.md),
+[interactive charts](project/reports/performance-evidence/index.html), and
+[experiment ledger](project/reports/report-2026-08-10-fdu-performance-experiments.md)
+hold the current 248-experiment record (while
+[report-2026-08-20-fdu-performance-evidence.md](project/reports/report-2026-08-20-fdu-performance-evidence.md)
+is preserved as the historical snapshot through `exp-223`).
+
+## Release 0.8.1 vs. 0.8.0 (Campaign 3)
+
+Campaign 3 compared the 0.8.1 engine directly against 0.8.0 across 20 interleaved pairs
+per job (3 warm-ups, zero invalid samples, warm OS page cache, exact output parity
+across 20 CLI shapes).
+Default metadata walks stay level while graph extraction, warm snapshots, content
+analysis, report rendering, and multi-root scans drop sharply in wall time and peak
+memory.
+
+### Linux (4-vCPU x86_64 Firecracker VM, ext4, quiet)
+
+Records:
+[exp-249](project/experiments/exp-249-linux-tier-1-against-v0-8-0-on-the-kernel-tree-metadata-and-.md)–[exp-257](project/experiments/exp-257-linux-tier-1-graph-extraction-against-v0-8-0-over-586-crates.md).
+
+| Job | Subject | 0.8.0 | 0.8.1 | Paired Wall Δ [95% CI] | Peak RSS |
+| --- | --- | ---: | ---: | ---: | --- |
+| Graph extraction | 586 crates (30.8k entries) | 33.87 s | 9.75 s | **−71.7%** [−72.7, −71.0] | 336 → 359 MiB |
+| Graph extraction | fdu source (1.6k entries) | 961 ms | 349 ms | **−64.5%** [−65.6, −61.3] | 45 → 87 MiB |
+| Tree of 586 roots | 586 crates as separate roots | 180 ms | 47 ms | **−73.6%** [−74.5, −73.1] | — |
+| Warm snapshot load | Linux v6.12 (92.5k entries) | 334 ms | 124 ms | **−61.4%** [−63.2, −59.3] | — |
+| Warm revalidate | Linux v6.12 | 397 ms | 204 ms | **−51.4%** [−53.2, −48.2] | — |
+| Alternating units, cached | Linux v6.12 | 823 ms | 453 ms | **−45.5%** [−47.5, −44.5] | 123 → 92 MiB |
+| Code analysis, cached | Linux v6.12 | 441 ms | 257 ms | **−42.0%** [−42.1, −41.3] | 118 → 84 MiB |
+| Text and prose, cold | Linux v6.12 | 2,533 ms | 1,624 ms | **−36.3%** [−37.3, −35.4] | 88 → 79 MiB |
+| Type-mix row measures | Linux v6.12 | 222 ms | 157 ms | **−28.7%** [−30.2, −26.5] | — |
+| Code analysis, cold | Linux v6.12 | 5,886 ms | 4,651 ms | **−22.1%** [−24.6, −19.2] | 88 → 79 MiB |
+| `--long` rendering | Linux v6.12 | 476 ms | 377 ms | **−20.4%** [−23.0, −19.4] | 108 → 99 MiB |
+| Warm revalidate | 1M generated entries | 2,567 ms | 2,369 ms | **−8.4%** [−9.5, −7.4] | 399 → 192 MiB |
+| Default tree | Linux v6.12 | 59.5 ms | 61.0 ms | level: +0.4% [−3.6, +6.0] | — |
+
+Real CLI serialization of the Linux v6.12 tree to a file takes 0.80× of 0.8.0’s wall
+time as JSON, 0.84× as JSONL, and 0.83× as YAML (0.82×–0.86× to a pipe; 25 interleaved
+pairs, equal output byte count).
+
+### macOS (10-core Apple M1 Pro, exploratory uncontrolled desktop)
+
+Records:
+[exp-258](project/experiments/exp-258-macos-tier-1-and-linux-fixes-against-v0-8-0-on-rustup-toolch.md)–[exp-262](project/experiments/exp-262-macos-tier-1-and-linux-fixes-520-crate-roots-against-v0-8-0.md).
+
+| Job | Subject | 0.8.0 | 0.8.1 | Paired Wall Δ [95% CI] | Peak RSS |
+| --- | --- | ---: | ---: | ---: | --- |
+| Graph extraction | 16.7k crate files | 34.41 s | 7.72 s | **−78.8%** [−80.4, −77.4] | 317 → 425 MiB |
+| Graph extraction | fdu source (1.6k entries) | 876 ms | 201 ms | **−76.9%** [−77.2, −76.2] | 48 → 112 MiB |
+| Warm snapshot load | frozen crates (32.5k entries) | 163 ms | 65 ms | **−60.1%** [−60.3, −59.6] | 22 → 11 MiB |
+| Alternating units, cached | frozen crates | 392 ms | 168 ms | **−57.0%** [−57.6, −54.6] | 67 → 49 MiB |
+| Code analysis, cached | frozen crates | 219 ms | 106 ms | **−51.4%** [−51.7, −51.2] | 61 → 48 MiB |
+| Tree of 520 roots | 520 crates as separate roots | 303 ms | 162 ms | **−46.2%** [−47.3, −45.5] | 19 → 17 MiB |
+| `--paths` rendering | rustup toolchains (78.4k) | 793 ms | 511 ms | **−36.0%** [−39.1, −33.8] | 132 → 125 MiB |
+| `--long` rendering | rustup toolchains | 940 ms | 657 ms | **−30.5%** [−32.0, −28.0] | 132 → 124 MiB |
+| Type-mix row measures | rustup toolchains | 386 ms | 297 ms | **−21.2%** [−24.6, −18.9] | 53 → 25 MiB |
+| Default tree | rustup toolchains | 278 ms | 286 ms | level: +1.7% [−3.9, +5.1] | 13 → 13 MiB |
 
 ## How the Runs Are Measured
 
@@ -88,8 +144,8 @@ quiet.
 ### The 0.5.0 Development Build
 
 The historical tables below describe the named releases and hosts; they do not establish
-the peer standing of 0.5.0, or of 0.6.0, which has not been timed against these tools.
-In
+the peer standing of 0.5.0 through 0.8.1, which have not been timed against these
+third-party tools. In
 [exp-217](project/experiments/exp-217-linux-h193-the-age-column-costs-the-dense-tree-s-default-com.md),
 20 pairs per tool on 2026-10-10 after a container restart (guest kernel
 `6.18.44-fc-v114`) found no resolved lead over `pdu --max-depth 2` or diskus on either
