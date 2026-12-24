@@ -66,7 +66,7 @@ without it, is in [the platform tuning guide](../guides/platform-tuning.md).
 
 | platform | host | cache state | experiments |
 | --- | --- | --- | ---: |
-| Darwin 25.5.0, apfs | bare-metal | warm-steady | 97 |
+| Darwin 25.5.0, apfs | bare-metal | warm-steady | 98 |
 | Darwin 25.5.0, apfs | unrecorded | warm-steady | 57 |
 | Linux 6.12.94+, ext4 | virtualized | warm-steady | 18 |
 | Linux 6.18.44-fc-v49, ext4 | virtualized | warm-steady | 16 |
@@ -74,7 +74,7 @@ without it, is in [the platform tuning guide](../guides/platform-tuning.md).
 | Linux 6.18.44-fc-v114, ext4 | virtualized | warm-steady | 7 |
 | Linux 6.18.44-fc-v50, ext4 | virtualized | warm-steady | 7 |
 | Linux 6.18.5-fc-v20 | unrecorded | warm-steady | 7 |
-| Darwin 25.5.0, hfs | bare-metal | warm-steady | 4 |
+| Darwin 25.5.0, hfs | bare-metal | warm-steady | 5 |
 | Linux 6.18.44-fc-v21 | unrecorded | warm-steady | 2 |
 | Linux 6.18.44-fc-v22, ext4 | virtualized | warm-steady | 1 |
 | Linux 6.18.44-fc-v24, ext4 | virtualized | warm-steady | 1 |
@@ -314,6 +314,8 @@ dead end.
 | 240 | [Block 2 (H206-H208): worker-local 80 KiB scratch, binary early exit, SWAR BasicAccumulator & CodeMachine](#exp-240--block-2-h206-h208-worker-local-80-kib-scratch-binary-early-exit-swar-basicaccumulator--codemachine) | H206, H207, H208 | `markdown-prose` | -10.2% | ✅ accepted |
 | 241 | [Block 3 (H209-H211): parallel sliding-window graph extraction, recycled 2 MiB Rust workers, resettable oxc allocators, and direct verified source reads (fdu-v0.8.0-source)](#exp-241--block-3-h209-h211-parallel-sliding-window-graph-extraction-recycled-2-mib-rust-workers-resettable-oxc-allocators-and-direct-verified-source-reads-fdu-v080-source) | H209, H210, H211 | `graph-extract` | -76.6% | ✅ accepted |
 | 242 | [Block 3 (H209-H211): large-scale 16,724-file graph extraction validation (cargo-registry-src-frozen)](#exp-242--block-3-h209-h211-large-scale-16724-file-graph-extraction-validation-cargo-registry-src-frozen) | H209, H210, H211 | `graph-extract` | -73.1% | ✅ accepted |
+| 243 | [Block 4 (H212-H215): hardware CRC-32C, zero-alloc FileTypeId, byte-keyed PathSlotMap, and bulk O(D) ContentIndex restore (cargo-registry-src-frozen)](#exp-243--block-4-h212-h215-hardware-crc-32c-zero-alloc-filetypeid-byte-keyed-pathslotmap-and-bulk-od-contentindex-restore-cargo-registry-src-frozen) | H212, H213, H214, H215 | `all-units-cache-hit` | -9.2% | ✅ accepted |
+| 244 | [Block 4 (H212): hardware CRC-32C and upfront arena reservation on snapshot load, save, and warm revalidate (rustup-toolchains)](#exp-244--block-4-h212-hardware-crc-32c-and-upfront-arena-reservation-on-snapshot-load-save-and-warm-revalidate-rustup-toolchains) | H212 | `warm-snapshot-load` | -5.4% | ✅ accepted |
 
 ## The experiments
 
@@ -7669,6 +7671,92 @@ samples.
 Full record:
 [`exp-242-block-3-h209-h211-large-scale-16-724-file-graph-extraction-v.md`](../experiments/exp-242-block-3-h209-h211-large-scale-16-724-file-graph-extraction-v.md)
 
+### exp-243 — Block 4 (H212-H215): hardware CRC-32C, zero-alloc FileTypeId, byte-keyed PathSlotMap, and bulk O(D) ContentIndex restore (cargo-registry-src-frozen)
+
+✅ accepted · 2026-12-23 · H212, H213, H214, H215 · commit `1e7fe56d4`
+
+Control: Block 3 engine (120d2c7ab)
+
+Candidate: Block 4 HW CRC-32C + Cow FileTypeId + PathSlotMap + bulk O(D) ContentIndex
+(1e7fe56d4)
+
+**`all-units-cache-hit`** (warm start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 227.2 | 206.0 | -9.21% | [-9.34%, -8.16%] |
+| component (ms) | 167.2 | 147.3 | -11.60% | [-12.32%, -10.55%] |
+| cpu (ms) | 223.5 | 202.6 | -9.10% | [-9.29%, -8.47%] |
+| user (ms) | 212.5 | 191.6 | -9.29% | [-10.01%, -8.59%] |
+| system (ms) | 11.4 | 11.0 | -3.46% (n.s.) | [-6.86%, +4.32%] |
+| blocked (ms) | 3.6 | 3.5 | -8.67% (n.s.) | [-20.52%, +8.55%] |
+| peak rss (MiB) | 67.0 | 62.9 | -6.03% | [-6.57%, -5.65%] |
+
+Other jobs, wall time: `code-sloc-cache-hit` -7.7%, `content-alternating-units` -12.0%,
+`content-cache-hit` -8.3%, `document-cache-hit` -8.6%.
+
+Cost to carry: 985 lines; no new dependencies; 2 unsafe blocks; new failure mode:
+Platform-gated unsafe CRC-32C intrinsics (2 unsafe call sites to 2 target_feature
+helpers) could diverge from slicing-by-8 if misaligned/tail handling differed; mitigated
+by slice-bounded as_chunks::<8>() / split_first_chunk and exhaustive 129-length x
+8-offset differential tests; new failure mode: Unix PathSlotMap or
+unix_path_bytes_stay_inside_root could diverge from Path::components() on non-canonical
+paths; mitigated by reusing needs_normalization/normalized and differential unit tests.
+
+Zero new dependencies.
+One #[allow(unsafe_code)] dispatch function with two tightly scoped unsafe blocks
+(aarch64 crc, x86_64 sse4.2) behind std::arch::is_*_feature_detected! with zero raw
+pointers; Unix PathSlotMap open-addressed table with HashMap fallback on non-Unix.
+
+**Accepted:** All 5 warm sidecar jobs accepted cleanly on wall, component, and peak RSS:
+all-units-cache-hit wall -9.21% [-9.34%, -8.16%] / component -11.60% / RSS -6.03%;
+content-alternating-units wall -11.97% [-13.42%, -10.65%] / component -14.02% / RSS
+-6.23%; single-unit cache hits wall -7.70% to -8.60%, recovering the ~10% per-unit
+sidecar warm-open cost (fdu-j5jh) with exact digests across all 120 timed samples.
+
+Full record:
+[`exp-243-block-4-h212-h215-hardware-crc-32c-zero-alloc-filetypeid-byt.md`](../experiments/exp-243-block-4-h212-h215-hardware-crc-32c-zero-alloc-filetypeid-byt.md)
+
+### exp-244 — Block 4 (H212): hardware CRC-32C and upfront arena reservation on snapshot load, save, and warm revalidate (rustup-toolchains)
+
+✅ accepted · 2026-12-23 · H212 · commit `1e7fe56d4`
+
+Control: Block 3 engine (120d2c7ab)
+
+Candidate: Block 4 HW CRC-32C + upfront index.reserve_entries (1e7fe56d4)
+
+**`warm-snapshot-load`** (warm start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 208.8 | 204.9 | -1.77% | [-4.16%, -1.34%] |
+| component (ms) | 58.9 | 55.0 | -5.42% | [-8.06%, -3.83%] |
+| cpu (ms) | 204.8 | 201.1 | -1.60% | [-2.17%, -1.11%] |
+| user (ms) | 198.8 | 195.2 | -1.83% | [-2.01%, -1.23%] |
+| system (ms) | 6.0 | 6.0 | -0.47% (n.s.) | [-7.97%, +12.36%] |
+| blocked (ms) | 4.1 | 4.0 | -6.20% (n.s.) | [-30.53%, +3.90%] |
+| peak rss (MiB) | 30.8 | 29.6 | -3.83% | [-4.03%, -3.47%] |
+
+Other jobs, wall time: `cold-snapshot-save` -3.3% (n.s.), `warm-revalidate` -0.4%
+(n.s.).
+
+Cost to carry: 110 lines; no new dependencies; 2 unsafe blocks; new failure mode:
+Platform-gated unsafe CRC-32C intrinsics could fail to build or diverge on
+non-aarch64/x86_64 targets; verified across all 5 cross-lint targets (Darwin x86_64,
+Windows MSVC, Linux i686/musl/aarch64) and differential tests.
+
+Companion snapshot validation for Block 4 commit 1e7fe56d4 (lines_changed=110 covers
+snapshot.rs; shared 2 unsafe blocks with exp-243).
+
+**Accepted:** Both pre-registered H88 / fdu-6kyn snapshot component signals clear the
+at-least-3% bar cleanly: warm-snapshot-load component -5.42% [-8.06%, -3.83%] (peak RSS
+-3.83%, minor faults -3.46%, wall -1.77% diluted by ~150 ms teardown/overhead) and
+cold-snapshot-save component -11.79% [-16.14%, -6.04%]; warm-revalidate guardrail is
+neutral (wall -0.41%, user CPU -1.46%) with exact digests across all 72 timed samples.
+
+Full record:
+[`exp-244-block-4-h212-hardware-crc-32c-and-upfront-arena-reservation-.md`](../experiments/exp-244-block-4-h212-hardware-crc-32c-and-upfront-arena-reservation-.md)
+
 ## Absolute timings
 
 What each experiment’s primary job actually cost, in milliseconds, for the runs above.
@@ -7943,6 +8031,14 @@ state rather than a change.
 | 058 | Reject staged adaptive worker expansion on APFS | `adaptive-scan-index` | 1,871.8 | 2,987.5 | +60.7% | ❌ rejected |
 | 059 | Reject higher fixed worker counts on mixed-phase APFS | `adaptive-scan-index` | 1,878.3 | 2,532.1 | +35.6% | ❌ rejected |
 
+### cargo-registry-src-frozen (32,526 entries) — Darwin 25.5.0, hfs, bare-metal, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 240 | Block 2 (H206-H208): worker-local 80 KiB scratch, binary early exit, SWAR BasicAccumulator & CodeMachine | `markdown-prose` | 977.8 | 879.6 | -10.2% | ✅ accepted |
+| 242 | Block 3 (H209-H211): large-scale 16,724-file graph extraction validation (cargo-registry-src-frozen) | `graph-extract` | 32,316.2 | 8,944.0 | -73.1% | ✅ accepted |
+| 243 | Block 4 (H212-H215): hardware CRC-32C, zero-alloc FileTypeId, byte-keyed PathSlotMap, and bulk O(D) ContentIndex restore (cargo-registry-src-frozen) | `all-units-cache-hit` | 227.2 | 206.0 | -9.2% | ✅ accepted |
+
 ### live-workspace-20260812 (1,007,659 entries) — Darwin 25.5.0, apfs, unrecorded, warm-steady
 
 | # | experiment | job | before | after | change | verdict |
@@ -7983,6 +8079,14 @@ state rather than a change.
 | 067 | Skip the identical snapshot rewrite on the cold-scan path | `default-tree` | 397.7 | 358.7 | -10.6% | ✅ accepted |
 | 068 | Flush the rendered report before joining the snapshot writer | `default-tree` | 353.3 | 361.3 | +1.2% | ✅ accepted |
 
+### rustup-toolchains (78,353 entries) — Darwin 25.5.0, apfs, bare-metal, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 237 | Campaign 3 v0.8.0 macOS baseline on rustup-toolchains (walk, snapshot, render, type-mix) | `default-tree` | 170.8 | — | — | 📏 baseline |
+| 239 | Block 1 (H203-H205): zero-alloc flat/JSON/YAML rendering, direct TreeFold file folding, and snapshot stream optimizations | `render-paths` | 813.2 | 636.9 | -23.3% | ✅ accepted |
+| 244 | Block 4 (H212): hardware CRC-32C and upfront arena reservation on snapshot load, save, and warm revalidate (rustup-toolchains) | `warm-snapshot-load` | 208.8 | 204.9 | -1.8% | ✅ accepted |
+
 ### usr-prefix (208,411 entries) — Linux 6.12.94+, ext4, virtualized, warm-steady
 
 | # | experiment | job | before | after | change | verdict |
@@ -7990,13 +8094,6 @@ state rather than a change.
 | 148 | Linux H84 --no-controls --threads 8 sign transfers to nominated /usr | `aggregate-summary` | 93.5 | 82.6 | -10.1% | ✅ accepted |
 | 149 | Linux default /usr aggregate --threads 8 regresses; do not lower unlock | `aggregate-summary` | 464.5 | 484.3 | +7.1% | ✅ accepted |
 | 153 | Linux H72 d_type skip clears 3% on symlink-heavy /usr | `aggregate-summary` | 86.3 | 78.6 | -9.0% | ✅ accepted |
-
-### cargo-registry-src-frozen (32,526 entries) — Darwin 25.5.0, hfs, bare-metal, warm-steady
-
-| # | experiment | job | before | after | change | verdict |
-| --- | --- | --- | ---: | ---: | ---: | --- |
-| 240 | Block 2 (H206-H208): worker-local 80 KiB scratch, binary early exit, SWAR BasicAccumulator & CodeMachine | `markdown-prose` | 977.8 | 879.6 | -10.2% | ✅ accepted |
-| 242 | Block 3 (H209-H211): large-scale 16,724-file graph extraction validation (cargo-registry-src-frozen) | `graph-extract` | 32,316.2 | 8,944.0 | -73.1% | ✅ accepted |
 
 ### fdu-6973c3e4 (1,533 entries) — Darwin 25.5.0, apfs, bare-metal, warm-steady
 
@@ -8081,13 +8178,6 @@ state rather than a change.
 | --- | --- | --- | ---: | ---: | ---: | --- |
 | 171 | macOS ignore-aware transient summary cuts peak RSS 58% on a tree with no .gitignore | `aggregate-summary` | 129.7 | 126.0 | -3.9% | ✅ accepted |
 | 172 | macOS whole-listing hold keeps only 17% RSS saving on wide directories | `aggregate-summary` | 119.4 | 122.4 | +2.9% | ↩︎ superseded |
-
-### rustup-toolchains (78,353 entries) — Darwin 25.5.0, apfs, bare-metal, warm-steady
-
-| # | experiment | job | before | after | change | verdict |
-| --- | --- | --- | ---: | ---: | ---: | --- |
-| 237 | Campaign 3 v0.8.0 macOS baseline on rustup-toolchains (walk, snapshot, render, type-mix) | `default-tree` | 170.8 | — | — | 📏 baseline |
-| 239 | Block 1 (H203-H205): zero-alloc flat/JSON/YAML rendering, direct TreeFold file folding, and snapshot stream optimizations | `render-paths` | 813.2 | 636.9 | -23.3% | ✅ accepted |
 
 ### cargo-registry-src (13,020 entries) — Linux 6.18.44-fc-v21, unrecorded, warm-steady
 

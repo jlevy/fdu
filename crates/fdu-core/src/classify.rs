@@ -92,7 +92,7 @@ impl ContentFamily {
 
 /// Stable identifier for a known or preserved unknown file type.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct FileTypeId(String);
+pub struct FileTypeId(Cow<'static, str>);
 
 impl FileTypeId {
     /// Borrow the stable machine label.
@@ -100,8 +100,12 @@ impl FileTypeId {
         &self.0
     }
 
-    pub(crate) fn from_cache(value: String) -> Self {
-        Self(value)
+    pub(crate) fn from_cache_str(value: &str) -> Self {
+        if let Some(&interned) = STATIC_TYPE_IDS.get(value) {
+            Self(Cow::Borrowed(interned))
+        } else {
+            Self(Cow::Owned(value.to_owned()))
+        }
     }
 }
 
@@ -235,15 +239,31 @@ fn family_from_name(name: &str) -> Option<ContentFamily> {
 /// reports are shared, so every name a rule classifies points at the rule's one copy
 /// rather than copying it; `Cow` lets the compiled default borrow its shebangs while a
 /// caller-supplied registry owns its own.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Debug)]
 struct TypeRule {
     id: Arc<str>,
+    static_id: Option<&'static str>,
     family: ContentFamily,
     display_family: Option<Arc<str>>,
     display_group: Option<Arc<str>>,
     shebangs: Vec<Cow<'static, str>>,
     priority: u16,
 }
+
+impl PartialEq for TypeRule {
+    fn eq(&self, other: &Self) -> bool {
+        // `static_id` is an allocation hint for compiled rules; semantic equality compares
+        // only rule identity and behavior so runtime-parsed and compiled registries match.
+        self.id == other.id
+            && self.family == other.family
+            && self.display_family == other.display_family
+            && self.display_group == other.display_group
+            && self.shebangs == other.shebangs
+            && self.priority == other.priority
+    }
+}
+
+impl Eq for TypeRule {}
 
 /// One declared extension: the rule it selects, and its dotted spelling, shared by every
 /// classification that reports it as a canonical or logical extension.
@@ -390,6 +410,17 @@ pub struct TypeRegistry {
     fingerprint: u64,
 }
 
+/// O(1) lookup table of compiled rule identifiers (plus `"unknown"`) so cache restores and
+/// classification can borrow `'static str` slices instead of allocating per-file strings.
+static STATIC_TYPE_IDS: LazyLock<std::collections::HashSet<&'static str>> = LazyLock::new(|| {
+    let mut table = std::collections::HashSet::with_capacity(GENERATED_RULES.len() + 1);
+    table.insert("unknown");
+    for rule in GENERATED_RULES {
+        table.insert(rule.id);
+    }
+    table
+});
+
 /// The registry compiled from this repository's manifest.
 ///
 /// Built once, lazily, on first classification.
@@ -466,6 +497,7 @@ impl TypeRegistry {
                 .iter()
                 .map(|kind| TypeRule {
                     id: Arc::from(kind.id.as_str()),
+                    static_id: None,
                     family: family_from_name(&kind.content_family)
                         .expect("validated content family"),
                     display_family: (!kind.family.is_empty())
@@ -501,6 +533,7 @@ impl TypeRegistry {
             .iter()
             .map(|rule| TypeRule {
                 id: Arc::from(rule.id.as_str()),
+                static_id: None,
                 family: family_from_name(&rule.family).expect("validated family"),
                 display_family: None,
                 display_group: None,
@@ -521,6 +554,7 @@ impl TypeRegistry {
             .iter()
             .map(|rule| TypeRule {
                 id: Arc::from(rule.id),
+                static_id: Some(rule.id),
                 family: rule.family,
                 display_family: None,
                 display_group: None,
@@ -852,7 +886,7 @@ pub fn classify_with(
         file_type: FileTypeId(
             extension
                 .as_deref()
-                .map_or_else(|| "unknown".to_string(), |ext| format!("unknown:{ext}")),
+                .map_or(Cow::Borrowed("unknown"), |ext| Cow::Owned(format!("unknown:{ext}"))),
         ),
         family: ContentFamily::Unknown,
         source: DetectionSource::Unknown,
@@ -918,7 +952,9 @@ fn classified(
     confidence: DetectionConfidence,
 ) -> Classification {
     Classification {
-        file_type: FileTypeId(rule.id.to_string()),
+        file_type: FileTypeId(
+            rule.static_id.map_or_else(|| Cow::Owned(rule.id.to_string()), Cow::Borrowed),
+        ),
         family: rule.family,
         source,
         confidence,
@@ -1331,6 +1367,7 @@ mod tests {
         let compiled = TypeRegistry::compiled();
         let parsed = TypeRegistry::from_manifest(DEFAULT_MANIFEST).expect("parses at run time");
 
+        assert_eq!(&parsed, compiled, "runtime-parsed default must equal compiled registry");
         assert_eq!(parsed.fingerprint(), compiled.fingerprint(), "same text, same identity");
         assert_eq!(parsed.rule_count(), compiled.rule_count());
         assert_eq!(parsed.extension_count(), compiled.extension_count());

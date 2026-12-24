@@ -2,7 +2,7 @@
 
 use std::borrow::{Borrow, Cow};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, btree_map::Entry as BTreeEntry};
 use std::path::{Path, PathBuf};
 
 use crate::stored_state::ContentTierIdentity;
@@ -65,14 +65,6 @@ impl MetricTally {
             sub_words(&mut self.words, outcome);
         }
     }
-
-    fn merge(&mut self, other: &Self) {
-        self.files = self.files.saturating_add(other.files);
-        self.bytes = self.bytes.saturating_add(other.bytes);
-        merge_basic(&mut self.lines, &other.lines);
-        merge_code(&mut self.code, &other.code);
-        merge_words(&mut self.words, &other.words);
-    }
 }
 
 fn add_coverage<T>(tally: &mut AnalyzerTally<T>, outcome: &AnalyzerOutcome<T>) {
@@ -91,14 +83,6 @@ fn sub_coverage<T>(tally: &mut AnalyzerTally<T>, outcome: &AnalyzerOutcome<T>) {
     }
     if outcome.coverage() == CoverageReason::Analyzed {
         tally.analyzed_files = tally.analyzed_files.saturating_sub(1);
-    }
-}
-
-fn merge_coverage<T>(tally: &mut AnalyzerTally<T>, other: &AnalyzerTally<T>) {
-    tally.analyzed_files = tally.analyzed_files.saturating_add(other.analyzed_files);
-    for (reason, count) in &other.coverage {
-        let slot = tally.coverage.entry(*reason).or_default();
-        *slot = slot.saturating_add(*count);
     }
 }
 
@@ -124,16 +108,6 @@ fn sub_basic(tally: &mut AnalyzerTally<BasicMetrics>, outcome: AnalyzerOutcome<B
     tally.metrics.raw_words = tally.metrics.raw_words.saturating_sub(value.raw_words);
 }
 
-fn merge_basic(tally: &mut AnalyzerTally<BasicMetrics>, other: &AnalyzerTally<BasicMetrics>) {
-    merge_coverage(tally, other);
-    tally.metrics.physical_lines =
-        tally.metrics.physical_lines.saturating_add(other.metrics.physical_lines);
-    tally.metrics.blank_lines = tally.metrics.blank_lines.saturating_add(other.metrics.blank_lines);
-    tally.metrics.nonblank_lines =
-        tally.metrics.nonblank_lines.saturating_add(other.metrics.nonblank_lines);
-    tally.metrics.raw_words = tally.metrics.raw_words.saturating_add(other.metrics.raw_words);
-}
-
 fn add_code(tally: &mut AnalyzerTally<CodeMetrics>, outcome: AnalyzerOutcome<CodeMetrics>) {
     add_coverage(tally, &outcome);
     let Some(value) = outcome.value() else { return };
@@ -152,15 +126,6 @@ fn sub_code(tally: &mut AnalyzerTally<CodeMetrics>, outcome: AnalyzerOutcome<Cod
         tally.metrics.code_blank_lines.saturating_sub(value.code_blank_lines);
 }
 
-fn merge_code(tally: &mut AnalyzerTally<CodeMetrics>, other: &AnalyzerTally<CodeMetrics>) {
-    merge_coverage(tally, other);
-    tally.metrics.code_lines = tally.metrics.code_lines.saturating_add(other.metrics.code_lines);
-    tally.metrics.comment_lines =
-        tally.metrics.comment_lines.saturating_add(other.metrics.comment_lines);
-    tally.metrics.code_blank_lines =
-        tally.metrics.code_blank_lines.saturating_add(other.metrics.code_blank_lines);
-}
-
 fn add_words(tally: &mut AnalyzerTally<WordMetrics>, outcome: AnalyzerOutcome<WordMetrics>) {
     add_coverage(tally, &outcome);
     let Some(value) = outcome.value() else { return };
@@ -177,15 +142,6 @@ fn sub_words(tally: &mut AnalyzerTally<WordMetrics>, outcome: AnalyzerOutcome<Wo
     tally.metrics.visible_words = tally.metrics.visible_words.saturating_sub(value.visible_words);
     sub_word_stats(&mut tally.metrics.logical_word_stats, value.logical_word_stats);
     sub_word_stats(&mut tally.metrics.visible_logical_word_stats, value.visible_logical_word_stats);
-}
-
-fn merge_words(tally: &mut AnalyzerTally<WordMetrics>, other: &AnalyzerTally<WordMetrics>) {
-    merge_coverage(tally, other);
-    tally.metrics.paragraphs = tally.metrics.paragraphs.saturating_add(other.metrics.paragraphs);
-    tally.metrics.visible_words =
-        tally.metrics.visible_words.saturating_add(other.metrics.visible_words);
-    tally.metrics.logical_word_stats.add_assign(other.metrics.logical_word_stats);
-    tally.metrics.visible_logical_word_stats.add_assign(other.metrics.visible_logical_word_stats);
 }
 
 fn sub_word_stats(tally: &mut super::LogicalWordStats, value: super::LogicalWordStats) {
@@ -209,10 +165,6 @@ impl ContentRollUp {
 
     fn subtract(&mut self, analysis: &FileAnalysis) {
         self.total.subtract(analysis);
-    }
-
-    fn merge(&mut self, other: &Self) {
-        self.total.merge(&other.total);
     }
 }
 
@@ -247,7 +199,7 @@ impl PathKey {
     }
 }
 
-fn needs_normalization(bytes: &[u8]) -> bool {
+pub(super) fn needs_normalization(bytes: &[u8]) -> bool {
     let sep = std::path::MAIN_SEPARATOR as u8;
     if std::path::MAIN_SEPARATOR != '/' && std::path::is_separator('/') && bytes.contains(&b'/') {
         return true;
@@ -432,6 +384,7 @@ impl ContentIndex {
     }
 
     /// Restore only records carrying the admission proved by the sidecar header.
+    #[cfg(test)]
     #[must_use = "a refused record was not committed"]
     pub(crate) fn commit_without_rollup(
         &mut self,
@@ -448,17 +401,81 @@ impl ContentIndex {
         true
     }
 
+    /// Bulk-restore admitted sidecar records into the prepared content tier, enforcing
+    /// tier-identity admission inside [`ContentIndex`] and preserving deterministic
+    /// last-in-input-order semantics on normalized path aliases.
+    pub(crate) fn commit_restored_batch(
+        &mut self,
+        mut records: Vec<(PathBuf, crate::stored_state::AdmittedRecord<'_>)>,
+    ) -> usize {
+        let Some(identity) = self.identity.as_ref() else {
+            return 0;
+        };
+        if self.files.is_empty() {
+            records.retain_mut(|(path, record)| {
+                if !record.is_admitted_for(identity) {
+                    return false;
+                }
+                if let Cow::Owned(rebuilt) = normalized(path) {
+                    *path = rebuilt;
+                }
+                true
+            });
+            // Stable sort preserves input order across equal normalized keys so the
+            // adjacent-dedup pass below is deterministic last-wins, matching `insert`.
+            records.sort_by(|left, right| path_bytes(&left.0).cmp(path_bytes(&right.0)));
+            if records.windows(2).any(|pair| path_bytes(&pair[0].0) == path_bytes(&pair[1].0)) {
+                let mut write = 0;
+                for read in 0..records.len() {
+                    if read + 1 < records.len()
+                        && path_bytes(&records[read].0) == path_bytes(&records[read + 1].0)
+                    {
+                        continue;
+                    }
+                    if write != read {
+                        records.swap(write, read);
+                    }
+                    write += 1;
+                }
+                records.truncate(write);
+            }
+            let committed = records.len();
+            self.files = records
+                .into_iter()
+                .filter_map(|(path, record)| {
+                    record.for_tier(identity).map(|analysis| (PathKey(path), analysis))
+                })
+                .collect();
+            committed
+        } else {
+            let mut committed = 0;
+            for (path, record) in records {
+                if let Some(analysis) = record.for_tier(identity) {
+                    self.files.insert(PathKey::new(path), analysis);
+                    committed += 1;
+                }
+            }
+            committed
+        }
+    }
+
     fn insert_record(&mut self, path: PathBuf, analysis: FileAnalysis, update_rollups: bool) {
         let key = PathKey::new(path);
-        if let Some(previous) = self.files.remove(key.bytes())
-            && update_rollups
-        {
-            self.merge_ancestors(&key.0, &previous, false);
+        if !update_rollups {
+            self.files.insert(key, analysis);
+            return;
         }
-        if update_rollups {
-            self.merge_ancestors(&key.0, &analysis, true);
+        match self.files.entry(key) {
+            BTreeEntry::Occupied(mut occupied) => {
+                let previous = occupied.insert(analysis);
+                merge_ancestors(&mut self.rollups, &occupied.key().0, &previous, false);
+                merge_ancestors(&mut self.rollups, &occupied.key().0, occupied.get(), true);
+            }
+            BTreeEntry::Vacant(vacant) => {
+                merge_ancestors(&mut self.rollups, &vacant.key().0, &analysis, true);
+                vacant.insert(analysis);
+            }
         }
-        self.files.insert(key, analysis);
     }
 
     pub(crate) fn invalidate(&mut self, path: &Path) {
@@ -490,7 +507,7 @@ impl ContentIndex {
         );
         for (candidate, analysis) in removed {
             self.files.remove(path_bytes(&candidate));
-            self.merge_ancestors(&candidate, &analysis, false);
+            merge_ancestors(&mut self.rollups, &candidate, &analysis, false);
         }
     }
 
@@ -510,79 +527,260 @@ impl ContentIndex {
         self.identity = Some(identity);
     }
 
-    fn merge_ancestors(&mut self, file: &Path, analysis: &FileAnalysis, add: bool) {
-        let mut directory = file.parent();
-        while let Some(path) = directory {
-            if add {
-                // `get_mut` before `insert`, not `entry`: `entry` needs an owned key, so
-                // it allocates a `PathBuf` for every ancestor of every file even when
-                // the roll-up is already there, which is the overwhelmingly common case.
-                if let Some(rollup) = self.rollups.get_mut(path) {
-                    rollup.add(analysis);
-                } else {
-                    self.rollups.entry(path.to_path_buf()).or_default().add(analysis);
-                }
-            } else if let Some(rollup) = self.rollups.get_mut(path) {
-                rollup.subtract(analysis);
-                if rollup.total.files == 0 {
-                    self.rollups.remove(path);
-                }
-            }
-            directory = path.parent();
-        }
-    }
-
     /// Rebuild every directory roll-up from the files now held.
     ///
-    /// Each file is added only to its parent, then each directory merges into its
-    /// parent from the deepest path first. This removes repeated per-file propagation
-    /// through every ancestor; the rebuild also discovers and sorts the directory set.
+    /// Accumulates per-directory totals into stack-allocated coverage arrays (eliminating
+    /// per-file `BTreeMap` lookups and intermediate directory `BTreeMap` churn), exploits
+    /// byte-sorted sibling adjacency in `self.files` to avoid repeated parent hash lookups,
+    /// indexes each directory's parent once (guaranteeing `parent_idx < idx`), and merges
+    /// bottom-up in reverse index order before materializing `self.rollups` in one pass.
     pub(crate) fn rebuild_rollups(&mut self) {
         self.rollups.clear();
+        if self.files.is_empty() {
+            return;
+        }
+
+        let estimated_dirs = (self.files.len() / 4).max(16);
+        // Every key in `self.files` is already normalized by `PathKey::new`, so every
+        // `parent()` slice is normalized and can be hashed directly by raw path bytes.
+        let mut dir_index: HashMap<&[u8], usize> = HashMap::with_capacity(estimated_dirs);
+        let mut nodes: Vec<DirNode<'_>> = Vec::with_capacity(estimated_dirs);
+
+        let mut last_parent: Option<(&[u8], usize)> = None;
         for (key, analysis) in &self.files {
             let Some(parent) = key.0.parent() else {
                 continue;
             };
-            if let Some(rollup) = self.rollups.get_mut(parent) {
+            let parent_raw = path_bytes(parent);
+            let idx = if let Some((cached_bytes, cached_idx)) = last_parent
+                && cached_bytes == parent_raw
+            {
+                cached_idx
+            } else {
+                let idx = intern_rollup_dir(parent, &mut dir_index, &mut nodes);
+                last_parent = Some((parent_raw, idx));
+                idx
+            };
+            nodes[idx].rollup.add(analysis);
+        }
+
+        // `intern_rollup_dir` always inserts a directory's parent before the directory itself
+        // (`parent_idx < idx`), so walking `nodes` in reverse index order is an exact O(D)
+        // bottom-up topological pass with zero sorting and zero struct copies.
+        for idx in (0..nodes.len()).rev() {
+            if let Some(parent_idx) = nodes[idx].parent_idx {
+                let (parents, rest) = nodes.split_at_mut(idx);
+                parents[parent_idx].rollup.merge(&rest[0].rollup);
+            }
+        }
+
+        self.rollups.reserve(nodes.len());
+        for node in nodes {
+            self.rollups
+                .insert(node.path.to_path_buf(), ContentRollUp { total: node.rollup.into_tally() });
+        }
+    }
+}
+
+struct DirNode<'a> {
+    path: &'a Path,
+    parent_idx: Option<usize>,
+    rollup: FastMetricTally,
+}
+
+fn intern_rollup_dir<'a>(
+    path: &'a Path,
+    dir_index: &mut HashMap<&'a [u8], usize>,
+    nodes: &mut Vec<DirNode<'a>>,
+) -> usize {
+    let raw = path_bytes(path);
+    if let Some(&idx) = dir_index.get(raw) {
+        return idx;
+    }
+    let parent_idx = path.parent().map(|parent| intern_rollup_dir(parent, dir_index, nodes));
+    let idx = nodes.len();
+    nodes.push(DirNode { path, parent_idx, rollup: FastMetricTally::default() });
+    dir_index.insert(raw, idx);
+    idx
+}
+
+const COVERAGE_VARIANT_COUNT: usize = 8;
+
+const ALL_COVERAGE_REASONS: [CoverageReason; COVERAGE_VARIANT_COUNT] = [
+    CoverageReason::Analyzed,
+    CoverageReason::Binary,
+    CoverageReason::InvalidUtf8,
+    CoverageReason::UnsupportedEncoding,
+    CoverageReason::Unsupported,
+    CoverageReason::IoError,
+    CoverageReason::ChangedDuringRead,
+    CoverageReason::TextOnly,
+];
+
+const fn coverage_slot(reason: CoverageReason) -> usize {
+    match reason {
+        CoverageReason::Analyzed => 0,
+        CoverageReason::Binary => 1,
+        CoverageReason::InvalidUtf8 => 2,
+        CoverageReason::UnsupportedEncoding => 3,
+        CoverageReason::Unsupported => 4,
+        CoverageReason::IoError => 5,
+        CoverageReason::ChangedDuringRead => 6,
+        CoverageReason::TextOnly => 7,
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct FastAnalyzerTally<T> {
+    analyzed_files: u64,
+    metrics: T,
+    coverage: [u64; COVERAGE_VARIANT_COUNT],
+}
+
+impl<T> FastAnalyzerTally<T> {
+    fn add_coverage(&mut self, reason: CoverageReason) {
+        let slot = &mut self.coverage[coverage_slot(reason)];
+        *slot = slot.saturating_add(1);
+        if reason == CoverageReason::Analyzed {
+            self.analyzed_files = self.analyzed_files.saturating_add(1);
+        }
+    }
+
+    fn merge_coverage(&mut self, other: &Self) {
+        self.analyzed_files = self.analyzed_files.saturating_add(other.analyzed_files);
+        for (dst, src) in self.coverage.iter_mut().zip(other.coverage) {
+            *dst = dst.saturating_add(src);
+        }
+    }
+
+    fn into_tally(self) -> AnalyzerTally<T> {
+        let mut coverage = BTreeMap::new();
+        for (reason, count) in ALL_COVERAGE_REASONS.into_iter().zip(self.coverage) {
+            if count != 0 {
+                coverage.insert(reason, count);
+            }
+        }
+        AnalyzerTally { analyzed_files: self.analyzed_files, metrics: self.metrics, coverage }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct FastMetricTally {
+    files: u64,
+    bytes: u64,
+    lines: FastAnalyzerTally<BasicMetrics>,
+    code: FastAnalyzerTally<CodeMetrics>,
+    words: FastAnalyzerTally<WordMetrics>,
+}
+
+impl FastMetricTally {
+    fn add(&mut self, analysis: &FileAnalysis) {
+        self.files = self.files.saturating_add(1);
+        self.bytes = self.bytes.saturating_add(analysis.bytes);
+        self.lines.add_coverage(analysis.lines.coverage());
+        if let Some(value) = analysis.lines.value() {
+            self.lines.metrics.physical_lines =
+                self.lines.metrics.physical_lines.saturating_add(value.physical_lines);
+            self.lines.metrics.blank_lines =
+                self.lines.metrics.blank_lines.saturating_add(value.blank_lines);
+            self.lines.metrics.nonblank_lines =
+                self.lines.metrics.nonblank_lines.saturating_add(value.nonblank_lines);
+            self.lines.metrics.raw_words =
+                self.lines.metrics.raw_words.saturating_add(value.raw_words);
+        }
+        if let Some(outcome) = analysis.code {
+            self.code.add_coverage(outcome.coverage());
+            if let Some(value) = outcome.value() {
+                self.code.metrics.code_lines =
+                    self.code.metrics.code_lines.saturating_add(value.code_lines);
+                self.code.metrics.comment_lines =
+                    self.code.metrics.comment_lines.saturating_add(value.comment_lines);
+                self.code.metrics.code_blank_lines =
+                    self.code.metrics.code_blank_lines.saturating_add(value.code_blank_lines);
+            }
+        }
+        if let Some(outcome) = analysis.words {
+            self.words.add_coverage(outcome.coverage());
+            if let Some(value) = outcome.value() {
+                self.words.metrics.paragraphs =
+                    self.words.metrics.paragraphs.saturating_add(value.paragraphs);
+                self.words.metrics.visible_words =
+                    self.words.metrics.visible_words.saturating_add(value.visible_words);
+                self.words.metrics.logical_word_stats.add_assign(value.logical_word_stats);
+                self.words
+                    .metrics
+                    .visible_logical_word_stats
+                    .add_assign(value.visible_logical_word_stats);
+            }
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        self.files = self.files.saturating_add(other.files);
+        self.bytes = self.bytes.saturating_add(other.bytes);
+        self.lines.merge_coverage(&other.lines);
+        self.lines.metrics.physical_lines =
+            self.lines.metrics.physical_lines.saturating_add(other.lines.metrics.physical_lines);
+        self.lines.metrics.blank_lines =
+            self.lines.metrics.blank_lines.saturating_add(other.lines.metrics.blank_lines);
+        self.lines.metrics.nonblank_lines =
+            self.lines.metrics.nonblank_lines.saturating_add(other.lines.metrics.nonblank_lines);
+        self.lines.metrics.raw_words =
+            self.lines.metrics.raw_words.saturating_add(other.lines.metrics.raw_words);
+        self.code.merge_coverage(&other.code);
+        self.code.metrics.code_lines =
+            self.code.metrics.code_lines.saturating_add(other.code.metrics.code_lines);
+        self.code.metrics.comment_lines =
+            self.code.metrics.comment_lines.saturating_add(other.code.metrics.comment_lines);
+        self.code.metrics.code_blank_lines =
+            self.code.metrics.code_blank_lines.saturating_add(other.code.metrics.code_blank_lines);
+        self.words.merge_coverage(&other.words);
+        self.words.metrics.paragraphs =
+            self.words.metrics.paragraphs.saturating_add(other.words.metrics.paragraphs);
+        self.words.metrics.visible_words =
+            self.words.metrics.visible_words.saturating_add(other.words.metrics.visible_words);
+        self.words.metrics.logical_word_stats.add_assign(other.words.metrics.logical_word_stats);
+        self.words
+            .metrics
+            .visible_logical_word_stats
+            .add_assign(other.words.metrics.visible_logical_word_stats);
+    }
+
+    fn into_tally(self) -> MetricTally {
+        MetricTally {
+            files: self.files,
+            bytes: self.bytes,
+            lines: self.lines.into_tally(),
+            code: self.code.into_tally(),
+            words: self.words.into_tally(),
+        }
+    }
+}
+
+fn merge_ancestors(
+    rollups: &mut HashMap<PathBuf, ContentRollUp>,
+    file: &Path,
+    analysis: &FileAnalysis,
+    add: bool,
+) {
+    let mut directory = file.parent();
+    while let Some(path) = directory {
+        if add {
+            // `get_mut` before `insert`, not `entry`: `entry` needs an owned key, so
+            // it allocates a `PathBuf` for every ancestor of every file even when
+            // the roll-up is already there, which is the overwhelmingly common case.
+            if let Some(rollup) = rollups.get_mut(path) {
                 rollup.add(analysis);
             } else {
-                self.rollups.entry(parent.to_path_buf()).or_default().add(analysis);
+                rollups.entry(path.to_path_buf()).or_default().add(analysis);
+            }
+        } else if let Some(rollup) = rollups.get_mut(path) {
+            rollup.subtract(analysis);
+            if rollup.total.files == 0 {
+                rollups.remove(path);
             }
         }
-
-        let parents: Vec<PathBuf> = self.rollups.keys().cloned().collect();
-        for dir in &parents {
-            let mut ancestor = dir.parent();
-            while let Some(path) = ancestor {
-                if !self.rollups.contains_key(path) {
-                    self.rollups.insert(path.to_path_buf(), ContentRollUp::default());
-                }
-                ancestor = path.parent();
-            }
-        }
-
-        let mut dirs: Vec<PathBuf> = self.rollups.keys().cloned().collect();
-        dirs.sort_unstable_by(|left, right| {
-            right
-                .components()
-                .count()
-                .cmp(&left.components().count())
-                .then_with(|| left.as_os_str().cmp(right.as_os_str()))
-        });
-        for dir in dirs {
-            let Some(parent) = dir.parent() else {
-                continue;
-            };
-            let Some(child) = self.rollups.remove(&dir) else {
-                continue;
-            };
-            if let Some(parent_rollup) = self.rollups.get_mut(parent) {
-                parent_rollup.merge(&child);
-            } else {
-                self.rollups.entry(parent.to_path_buf()).or_default().merge(&child);
-            }
-            self.rollups.insert(dir, child);
-        }
+        directory = path.parent();
     }
 }
 
@@ -883,6 +1081,198 @@ mod tests {
                 rebuilt.rollup(Path::new(dir)),
                 incremental.rollup(Path::new(dir)),
                 "{dir:?} roll-up"
+            );
+        }
+        assert_eq!(rebuilt, incremental);
+    }
+
+    #[test]
+    fn commit_restored_batch_enforces_tier_admission_and_deterministic_alias_order() {
+        let wanted = identity_for(lines());
+        let proof = wanted.admit(&wanted).expect("exact identity");
+        let foreign_id = identity_for(AnalysisSet::ALL);
+        let foreign_proof = foreign_id.admit(&foreign_id).expect("exact foreign identity");
+
+        // Unprepared tier refuses everything.
+        let mut unprepared = ContentIndex::default();
+        assert_eq!(
+            unprepared.commit_restored_batch(vec![(
+                PathBuf::from("a.rs"),
+                proof.record(analysis("a.rs", 1)).expect("record"),
+            )]),
+            0
+        );
+        assert!(unprepared.is_empty());
+
+        // Empty tier: foreign records are skipped, normalized aliases deterministically keep last.
+        let mut batch_index = prepared();
+        let mut all_rec = analysis("foreign.rs", 99);
+        all_rec.code = Some(AnalyzerOutcome::unavailable(CoverageReason::Unsupported));
+        all_rec.words = Some(AnalyzerOutcome::unavailable(CoverageReason::Unsupported));
+        let committed = batch_index.commit_restored_batch(vec![
+            (PathBuf::from("b/z.rs"), proof.record(analysis("b/z.rs", 1)).expect("rec")),
+            (PathBuf::from("a/dup.rs"), proof.record(analysis("a/dup.rs", 2)).expect("rec")),
+            (PathBuf::from("a//dup.rs"), proof.record(analysis("a/dup.rs", 5)).expect("rec")),
+            (PathBuf::from("a/./dup.rs"), proof.record(analysis("a/dup.rs", 7)).expect("rec")),
+            (PathBuf::from("foreign.rs"), foreign_proof.record(all_rec).expect("foreign")),
+        ]);
+        assert_eq!(committed, 2);
+        batch_index.rebuild_rollups();
+        assert_eq!(batch_index.len(), 2);
+        assert!(batch_index.file(Path::new("foreign.rs")).is_none());
+        assert_eq!(
+            batch_index
+                .file(Path::new("a/dup.rs"))
+                .expect("last alias wins")
+                .lines
+                .value()
+                .expect("analyzed lines")
+                .physical_lines,
+            7
+        );
+
+        // Non-empty tier path also preserves last-wins and merges cleanly.
+        let committed2 = batch_index.commit_restored_batch(vec![
+            (PathBuf::from("a/dup.rs"), proof.record(analysis("a/dup.rs", 11)).expect("rec")),
+            (PathBuf::from("c.rs"), proof.record(analysis("c.rs", 3)).expect("rec")),
+        ]);
+        assert_eq!(committed2, 2);
+        batch_index.rebuild_rollups();
+        assert_eq!(batch_index.len(), 3);
+        assert_eq!(
+            batch_index.rollup(Path::new("")).expect("root").total.lines.metrics.physical_lines,
+            15
+        );
+    }
+
+    #[test]
+    fn fast_metric_tally_matches_incremental_across_all_units_and_coverage_reasons() {
+        use crate::content::{CodeMetrics, LogicalWordStats, WordMetrics};
+
+        // Verify exact slot bijection for every CoverageReason variant.
+        for (idx, &reason) in ALL_COVERAGE_REASONS.iter().enumerate() {
+            assert_eq!(coverage_slot(reason), idx, "{reason:?} slot mismatch");
+        }
+
+        let all_id = identity_for(AnalysisSet::ALL);
+        let proof = all_id.admit(&all_id).expect("exact all identity");
+        let mut incremental = ContentIndex::default();
+        incremental.prepare(all_id.clone());
+        let mut rebuilt = ContentIndex::default();
+        rebuilt.prepare(all_id.clone());
+
+        let cases = [
+            (
+                "src/lib.rs",
+                FileAnalysis {
+                    fingerprint: Fingerprint::default(),
+                    bytes: 100,
+                    detection: classify_path(Path::new("src/lib.rs")).into(),
+                    lines: AnalyzerOutcome::analyzed(BasicMetrics {
+                        physical_lines: 10,
+                        blank_lines: 2,
+                        nonblank_lines: 8,
+                        raw_words: 40,
+                    }),
+                    code: Some(AnalyzerOutcome::analyzed(CodeMetrics {
+                        code_lines: 6,
+                        comment_lines: 2,
+                        code_blank_lines: 2,
+                    })),
+                    words: Some(AnalyzerOutcome::analyzed(WordMetrics {
+                        paragraphs: 3,
+                        visible_words: 0,
+                        logical_word_stats: LogicalWordStats {
+                            wide_chars: 2,
+                            nonwide_tokens: 10,
+                            nonwide_chars: 50,
+                        },
+                        visible_logical_word_stats: LogicalWordStats::default(),
+                    })),
+                    error: None,
+                },
+            ),
+            (
+                "docs/huge.md",
+                FileAnalysis {
+                    fingerprint: Fingerprint::default(),
+                    bytes: 500,
+                    detection: classify_path(Path::new("docs/huge.md")).into(),
+                    lines: AnalyzerOutcome::analyzed(BasicMetrics {
+                        physical_lines: 20,
+                        blank_lines: 4,
+                        nonblank_lines: 16,
+                        raw_words: 80,
+                    }),
+                    code: Some(AnalyzerOutcome::unavailable(CoverageReason::Unsupported)),
+                    words: Some(AnalyzerOutcome::text_only(WordMetrics {
+                        paragraphs: 5,
+                        visible_words: 75,
+                        logical_word_stats: LogicalWordStats {
+                            wide_chars: 4,
+                            nonwide_tokens: 20,
+                            nonwide_chars: 100,
+                        },
+                        visible_logical_word_stats: LogicalWordStats {
+                            wide_chars: 4,
+                            nonwide_tokens: 18,
+                            nonwide_chars: 90,
+                        },
+                    })),
+                    error: None,
+                },
+            ),
+        ];
+
+        let mut batch = Vec::new();
+        for (path, rec) in cases {
+            assert!(incremental.commit(
+                PathBuf::from(path),
+                all_id.analysis,
+                &all_id.record_provenance(),
+                rec.clone()
+            ));
+            batch.push((PathBuf::from(path), proof.record(rec).expect("admitted")));
+        }
+
+        // Cover the remaining unavailable CoverageReason variants too.
+        for (i, reason) in [
+            CoverageReason::Binary,
+            CoverageReason::InvalidUtf8,
+            CoverageReason::UnsupportedEncoding,
+            CoverageReason::IoError,
+            CoverageReason::ChangedDuringRead,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = format!("src/sub/var_{i}.dat");
+            let rec = FileAnalysis {
+                fingerprint: Fingerprint::default(),
+                bytes: 17,
+                detection: classify_path(Path::new(&path)).into(),
+                lines: AnalyzerOutcome::unavailable(reason),
+                code: Some(AnalyzerOutcome::unavailable(reason)),
+                words: Some(AnalyzerOutcome::unavailable(reason)),
+                error: None,
+            };
+            assert!(incremental.commit(
+                PathBuf::from(&path),
+                all_id.analysis,
+                &all_id.record_provenance(),
+                rec.clone()
+            ));
+            batch.push((PathBuf::from(path), proof.record(rec).expect("admitted")));
+        }
+
+        rebuilt.commit_restored_batch(batch);
+        rebuilt.rebuild_rollups();
+
+        for dir in ["", "src", "src/sub", "docs"] {
+            assert_eq!(
+                rebuilt.rollup(Path::new(dir)),
+                incremental.rollup(Path::new(dir)),
+                "{dir:?} rollup mismatch across units and coverage variants"
             );
         }
         assert_eq!(rebuilt, incremental);
