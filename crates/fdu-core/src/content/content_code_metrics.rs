@@ -365,6 +365,34 @@ enum State {
     Python,
 }
 
+/// SWAR 8-byte-at-a-time scan for the first `\n` (`0x0A`) or `\r` (`0x0D`) byte.
+#[inline]
+fn find_line_break(bytes: &[u8]) -> Option<usize> {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    const LF: u64 = 0x0a0a_0a0a_0a0a_0a0a;
+    const CR: u64 = 0x0d0d_0d0d_0d0d_0d0d;
+
+    let mut offset = 0usize;
+    let (chunks, remainder) = bytes.as_chunks::<8>();
+    for &chunk in chunks {
+        let word = u64::from_le_bytes(chunk);
+        let x_lf = word ^ LF;
+        let x_cr = word ^ CR;
+        let hits = (x_lf.wrapping_sub(LO) & !x_lf & HI) | (x_cr.wrapping_sub(LO) & !x_cr & HI);
+        if hits != 0 {
+            return Some(offset + (hits.trailing_zeros() as usize >> 3));
+        }
+        offset += 8;
+    }
+    for (idx, &b) in remainder.iter().enumerate() {
+        if b == b'\n' || b == b'\r' {
+            return Some(offset + idx);
+        }
+    }
+    None
+}
+
 const UTF8_BOM: &[u8] = &[0xef, 0xbb, 0xbf];
 
 impl CodeAccumulator {
@@ -453,31 +481,57 @@ impl<S: ClassifierSink> CodeMachine<S> {
         })
     }
 
-    fn push(&mut self, chunk: &[u8]) {
-        for &byte in chunk {
-            if self.previous_cr {
-                self.previous_cr = false;
-                if byte == b'\n' {
-                    self.fragment(LexicalContext::LineEnding, b"\n");
-                    continue;
-                }
+    fn push(&mut self, mut chunk: &[u8]) {
+        if chunk.is_empty() {
+            return;
+        }
+        if self.previous_cr {
+            self.previous_cr = false;
+            if chunk[0] == b'\n' {
+                self.fragment(LexicalContext::LineEnding, b"\n");
+                chunk = &chunk[1..];
             }
-            match byte {
-                b'\r' => {
+        }
+        while !chunk.is_empty() {
+            if let Some(pos) = find_line_break(chunk) {
+                let seg = &chunk[..pos];
+                let nl = chunk[pos];
+                if self.window.is_empty() && self.consumed == 0 && seg.len() < self.next_scan_at {
+                    self.finish_borrowed_line(seg, true);
+                } else {
+                    self.push_line_bytes(seg);
                     self.finish_line(true);
+                }
+                if nl == b'\r' {
                     self.fragment(LexicalContext::LineEnding, b"\r");
-                    self.previous_cr = true;
-                }
-                b'\n' => {
-                    self.finish_line(true);
-                    self.fragment(LexicalContext::LineEnding, b"\n");
-                }
-                _ => {
-                    self.window.push(byte);
-                    if self.window.len() >= self.next_scan_at {
-                        self.scan(false);
+                    if chunk.get(pos + 1) == Some(&b'\n') {
+                        self.fragment(LexicalContext::LineEnding, b"\n");
+                        chunk = &chunk[pos + 2..];
+                    } else if pos + 1 == chunk.len() {
+                        self.previous_cr = true;
+                        break;
+                    } else {
+                        chunk = &chunk[pos + 1..];
                     }
+                } else {
+                    self.fragment(LexicalContext::LineEnding, b"\n");
+                    chunk = &chunk[pos + 1..];
                 }
+            } else {
+                self.push_line_bytes(chunk);
+                break;
+            }
+        }
+    }
+
+    fn push_line_bytes(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            let room = self.next_scan_at.saturating_sub(self.window.len()).max(1);
+            let take = bytes.len().min(room);
+            self.window.extend_from_slice(&bytes[..take]);
+            bytes = &bytes[take..];
+            if self.window.len() >= self.next_scan_at {
+                self.scan(false);
             }
         }
     }
@@ -509,8 +563,19 @@ impl<S: ClassifierSink> CodeMachine<S> {
         }
     }
 
+    fn finish_borrowed_line(&mut self, line: &[u8], has_line_ending: bool) {
+        self.scan_borrowed_final(line);
+        let ends_with_backslash = line.last().copied().or(self.last_dropped) == Some(b'\\');
+        self.complete_line_end(has_line_ending, ends_with_backslash);
+    }
+
     fn finish_line(&mut self, has_line_ending: bool) {
         self.scan(true);
+        let ends_with_backslash = self.window.last().copied().or(self.last_dropped) == Some(b'\\');
+        self.complete_line_end(has_line_ending, ends_with_backslash);
+    }
+
+    fn complete_line_end(&mut self, has_line_ending: bool, ends_with_backslash: bool) {
         if S::ENABLED && has_line_ending && self.syntax.language == Language::Python {
             let mode = match &self.state {
                 State::Normal => python::NewlineMode::Code,
@@ -524,7 +589,6 @@ impl<S: ClassifierSink> CodeMachine<S> {
             };
             self.sink.python_newline(mode);
         }
-        let ends_with_backslash = self.window.last().copied().or(self.last_dropped) == Some(b'\\');
         if self.syntax.language == Language::C
             && self.line.c_string_opened
             && let State::Quoted { quote: b'"', multiline, .. } = &mut self.state
@@ -586,6 +650,75 @@ impl<S: ClassifierSink> CodeMachine<S> {
         self.line = LineScan::default();
     }
 
+    /// Classify one complete fresh line directly from its borrowed slice without copying
+    /// into `self.window`.
+    fn scan_borrowed_final(&mut self, mut line: &[u8]) {
+        self.line.started = true;
+        self.line.whitespace_boundary = matches!(self.state, State::Normal);
+        self.line.code = matches!(
+            self.state,
+            State::Quoted { .. }
+                | State::TripleQuoted { .. }
+                | State::RustRaw { .. }
+                | State::Delimited { .. }
+                | State::Heredoc { .. }
+                | State::RubyPercent { .. }
+                | State::Regex { .. }
+        ) || (matches!(self.state, State::Python)
+            && self.python.as_deref().expect("active python f-string").starts_code_line());
+        self.line.comment = matches!(self.state, State::BlockComment { .. });
+        if matches!(self.state, State::Heredoc { .. }) {
+            self.line.heredoc = Some(HeredocProbe::default());
+            self.probe_heredoc_slice(line, true);
+            return;
+        }
+        if matches!(self.state, State::RubyBlock) {
+            if line.starts_with(b"=end") {
+                self.state = State::Normal;
+            }
+            self.line.comment = true;
+            self.line.rest_ignored = true;
+            if S::ENABLED {
+                self.sink.fragment(LexicalContext::Comment, line);
+            }
+            return;
+        }
+        if self.syntax.ruby_blocks
+            && matches!(self.state, State::Normal)
+            && line.starts_with(b"=begin")
+        {
+            self.state = State::RubyBlock;
+            self.line.comment = true;
+            self.line.rest_ignored = true;
+            if S::ENABLED {
+                self.sink.fragment(LexicalContext::Comment, line);
+            }
+            return;
+        }
+        if let Some(rest) = line.strip_prefix(UTF8_BOM) {
+            self.line.bom = true;
+            self.fragment(LexicalContext::Bom, UTF8_BOM);
+            self.last_dropped = Some(UTF8_BOM[UTF8_BOM.len() - 1]);
+            self.consumed += UTF8_BOM.len();
+            line = rest;
+        }
+        if line.is_empty() {
+            return;
+        }
+        let piece = match self.syntax.language {
+            Language::Lean => scan_piece::<true, false, S>(self, line, true),
+            Language::Python => scan_piece::<false, true, S>(self, line, true),
+            _ => scan_piece::<false, false, S>(self, line, true),
+        };
+        if piece.consumed > 0 {
+            self.last_dropped = Some(line[piece.consumed - 1]);
+            self.consumed += piece.consumed;
+        }
+        if piece.rest_ignored {
+            self.line.rest_ignored = true;
+        }
+    }
+
     /// Classify what the window holds, as far as it can be decided.
     ///
     /// `final_piece` says the line ends here, so every site decides on what there is,
@@ -616,11 +749,13 @@ impl<S: ClassifierSink> CodeMachine<S> {
             // Lean and Python have specialized instances of the scan loop, so other
             // languages pay neither for Lean identifier tracking nor for Python f-string
             // prefix probing.
+            let window = std::mem::take(&mut self.window);
             let piece = match self.syntax.language {
-                Language::Lean => scan_piece::<true, false, S>(self, final_piece),
-                Language::Python => scan_piece::<false, true, S>(self, final_piece),
-                _ => scan_piece::<false, false, S>(self, final_piece),
+                Language::Lean => scan_piece::<true, false, S>(self, &window, final_piece),
+                Language::Python => scan_piece::<false, true, S>(self, &window, final_piece),
+                _ => scan_piece::<false, false, S>(self, &window, final_piece),
             };
+            self.window = window;
             let stalled = piece.consumed == 0 && !final_piece;
             self.drop_consumed(piece.consumed);
             if piece.rest_ignored {
@@ -691,13 +826,20 @@ impl<S: ClassifierSink> CodeMachine<S> {
 
     /// Feed the window to the heredoc terminator probe and drop it.
     fn probe_heredoc(&mut self, final_piece: bool) {
+        let window = std::mem::take(&mut self.window);
+        self.probe_heredoc_slice(&window, final_piece);
+        self.window = window;
+        self.drop_window();
+    }
+
+    fn probe_heredoc_slice(&mut self, slice: &[u8], final_piece: bool) {
         let State::Heredoc { terminator, indent, php } = &self.state else {
             unreachable!("the probe runs in heredoc state only");
         };
         let (terminator, indent, php) = (terminator.clone(), *indent, *php);
         let shell = self.syntax.language == Language::Shell;
         let probe = self.line.heredoc.as_mut().expect("a heredoc line has its probe");
-        let mut rest: &[u8] = &self.window;
+        let mut rest: &[u8] = slice;
         if indent && !probe.indent_done {
             let indentation = rest
                 .iter()
@@ -725,9 +867,8 @@ impl<S: ClassifierSink> CodeMachine<S> {
             self.state = State::Normal;
         }
         if S::ENABLED {
-            self.sink.fragment(LexicalContext::HeredocBody, &self.window);
+            self.sink.fragment(LexicalContext::HeredocBody, slice);
         }
-        self.drop_window();
     }
 
     fn drop_window(&mut self) {
@@ -877,6 +1018,7 @@ fn maybe_python_formatted_open(byte: u8, rest: &[u8], final_piece: bool) -> bool
 /// neither Lean's identifier tracking nor Python's f-string prefix checks.
 fn scan_piece<const LEAN: bool, const PYTHON: bool, S: ClassifierSink>(
     machine: &mut CodeMachine<S>,
+    window: &[u8],
     final_piece: bool,
 ) -> PieceScan {
     let CodeMachine {
@@ -886,16 +1028,15 @@ fn scan_piece<const LEAN: bool, const PYTHON: bool, S: ClassifierSink>(
         shell,
         python,
         line,
-        window,
         sink,
         last_dropped,
         consumed,
         ..
     } = machine;
     let syntax = *syntax;
-    let window = window.as_slice();
-    // Only the dispatch in `CodeMachine::scan` keeps these equal; a caller that
-    // paired them wrongly would run one language's file through another's lexer.
+    // Only the dispatch in `CodeMachine::scan` and `CodeMachine::scan_borrowed_final`
+    // keeps these equal; a caller that paired them wrongly would run one language's
+    // file through another's lexer.
     debug_assert_eq!(LEAN, syntax.language == Language::Lean);
     debug_assert_eq!(PYTHON, syntax.language == Language::Python);
     let mut index = 0;
@@ -3719,5 +3860,40 @@ it();
             py_machine.sink.calls,
             py_source.len()
         );
+    }
+
+    #[test]
+    fn swar_find_line_break_matches_byte_scan_at_every_offset() {
+        for len in 0..=32 {
+            // Fill with bytes adjacent to 0x0a/0x0d and high-bit variants to catch SWAR borrows.
+            let base: Vec<u8> =
+                (0..len).map(|i| [0x09, 0x0b, 0x0c, 0x0e, 0x8a, 0x8d, 0x00, 0xff][i % 8]).collect();
+            assert_eq!(find_line_break(&base), None, "false positive for len={len}");
+            for pos in 0..len {
+                for target in *b"\n\r" {
+                    let mut buf = base.clone();
+                    buf[pos] = target;
+                    assert_eq!(
+                        find_line_break(&buf),
+                        Some(pos),
+                        "len={len} pos={pos} target={target:#x}"
+                    );
+                }
+            }
+            // Multi-target same-lane pairs (CRLF, LFCR, and borrow-adjacent lanes).
+            for pos in 0..len.saturating_sub(1) {
+                for pair in [*b"\r\n", *b"\n\r", [0x0a, 0x0b], [0x0b, 0x0a], [0x0d, 0x0c]] {
+                    let mut buf = base.clone();
+                    buf[pos] = pair[0];
+                    buf[pos + 1] = pair[1];
+                    let expected = buf.iter().position(|b| matches!(b, b'\n' | b'\r'));
+                    assert_eq!(
+                        find_line_break(&buf),
+                        expected,
+                        "multi len={len} pos={pos} pair={pair:x?}"
+                    );
+                }
+            }
+        }
     }
 }

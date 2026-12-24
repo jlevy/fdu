@@ -215,7 +215,7 @@ component exercises it.
 | `cold-scan-index`, `cold-scan-producer`, `adaptive-scan-index`, `default-tree-first`, `content-disabled` | Cold cache | A first-run scan of K |
 | `default-tree`, `cli-default-tree` | Default tree view | `fdu PATH`, repeated |
 | `aggregate-summary`, `rich-summary-report`, `rich-summary-open-pipeline`, `rich-summary-shared-openers`, `selected-allocated-total` | Summary view | `--view summary` |
-| `content-basic`, `code-sloc` | Code view | `--view code` with analysis, cold |
+| `content-basic`, `content-binary-gate`, `code-sloc` | Code view | `--view code` with analysis, cold (`content-binary-gate` runs the same `basic_request()` path; binary-heavy corpus isolation is separate) |
 | `markdown-prose`, `text-prose` | Documents view | `--view documents` with analysis, cold |
 | `content-cache-hit`, `code-sloc-cache-hit`, `all-units-cache-hit` | Warm-cache content: code | `--view code` with the content cache filled; the same restore, of three unit sets rather than two, for `--analyze all` |
 | `document-cache-hit` | Warm-cache content: documents | `--view documents` with the content cache filled |

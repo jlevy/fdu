@@ -74,8 +74,8 @@ without it, is in [the platform tuning guide](../guides/platform-tuning.md).
 | Linux 6.18.44-fc-v114, ext4 | virtualized | warm-steady | 7 |
 | Linux 6.18.44-fc-v50, ext4 | virtualized | warm-steady | 7 |
 | Linux 6.18.5-fc-v20 | unrecorded | warm-steady | 7 |
+| Darwin 25.5.0, hfs | bare-metal | warm-steady | 2 |
 | Linux 6.18.44-fc-v21 | unrecorded | warm-steady | 2 |
-| Darwin 25.5.0, hfs | bare-metal | warm-steady | 1 |
 | Linux 6.18.44-fc-v22, ext4 | virtualized | warm-steady | 1 |
 | Linux 6.18.44-fc-v24, ext4 | virtualized | warm-steady | 1 |
 
@@ -311,6 +311,7 @@ dead end.
 | 237 | [Campaign 3 v0.8.0 macOS baseline on rustup-toolchains (walk, snapshot, render, type-mix)](#exp-237--campaign-3-v080-macos-baseline-on-rustup-toolchains-walk-snapshot-render-type-mix) | — | `default-tree` | — | 📏 baseline |
 | 238 | [Campaign 3 v0.8.0 macOS baseline on fdu-v0.8.0-source (graph-extract, content, alternating units)](#exp-238--campaign-3-v080-macos-baseline-on-fdu-v080-source-graph-extract-content-alternating-units) | — | `graph-extract` | — | 📏 baseline |
 | 239 | [Block 1 (H203-H205): zero-alloc flat/JSON/YAML rendering, direct TreeFold file folding, and snapshot stream optimizations](#exp-239--block-1-h203-h205-zero-alloc-flatjsonyaml-rendering-direct-treefold-file-folding-and-snapshot-stream-optimizations) | H203, H204, H205 | `render-paths` | -23.3% | ✅ accepted |
+| 240 | [Block 2 (H206-H208): worker-local 80 KiB scratch, binary early exit, SWAR BasicAccumulator & CodeMachine](#exp-240--block-2-h206-h208-worker-local-80-kib-scratch-binary-early-exit-swar-basicaccumulator--codemachine) | H206, H207, H208 | `markdown-prose` | -10.2% | ✅ accepted |
 
 ## The experiments
 
@@ -7558,6 +7559,43 @@ and component -21.08%, render-yaml component -28.24%, warm-snapshot-load sys CPU
 Full record:
 [`exp-239-block-1-h203-h205-zero-alloc-flat-json-yaml-rendering-direct.md`](../experiments/exp-239-block-1-h203-h205-zero-alloc-flat-json-yaml-rendering-direct.md)
 
+### exp-240 — Block 2 (H206-H208): worker-local 80 KiB scratch, binary early exit, SWAR BasicAccumulator & CodeMachine
+
+✅ accepted · 2026-12-23 · H206, H207, H208 · commit `669402b3a`
+
+Control: Block 1 @ 20e8c8fe9
+
+Candidate: Block 2 commit 669402b3a (worker scratch, early exit, SWAR BasicAccumulator &
+CodeMachine)
+
+**`markdown-prose`** (cold start) — the comparison the verdict rests on
+
+| metric | control | candidate | change | 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| wall (ms) | 977.8 | 879.6 | -10.20% | [-11.77%, -8.61%] |
+| component (ms) | 790.6 | 691.2 | -13.35% | [-14.09%, -9.22%] |
+| cpu (ms) | 5434.1 | 4819.8 | -10.78% | [-13.85%, -6.20%] |
+| user (ms) | 2281.3 | 1216.3 | -46.55% | [-46.91%, -46.27%] |
+| system (ms) | 3141.5 | 3599.9 | +16.14% (regression) | [+8.05%, +25.29%] |
+| peak rss (MiB) | 52.6 | 52.0 | -1.20% (n.s.) | [-3.04%, +0.45%] |
+
+Other jobs, wall time: `code-sloc` -8.8%, `content-basic` -0.7% (n.s.),
+`content-binary-gate` -6.8%, `text-prose` -7.7%.
+
+Cost to carry: 734 lines; no new dependencies.
+
+**Accepted:** All 3 distinct cold-content workloads improved cleanly on user CPU and
+allocations (5 probe jobs ran on one source tree, replicating basic_request and
+document_request): document_request wall -10.20% [-11.77%, -8.61%] (markdown-prose) and
+-7.72% [-9.67%, -2.68%] (text-prose), user CPU -46.6%/-46.8%; code-sloc wall -8.79%
+[-13.25%, -1.48%], user CPU -21.37%; basic_request replicates showed -40.17%/-40.14%
+user CPU with wall -0.69% (content-basic, noninferior) and -6.84% (content-binary-gate)
+under uncontrolled desktop load; allocated bytes -91.7% to -95.2%; zero new deps or
+unsafe.
+
+Full record:
+[`exp-240-block-2-h206-h208-worker-local-80-kib-scratch-binary-early-e.md`](../experiments/exp-240-block-2-h206-h208-worker-local-80-kib-scratch-binary-early-e.md)
+
 ## Absolute timings
 
 What each experiment’s primary job actually cost, in milliseconds, for the runs above.
@@ -7975,6 +8013,12 @@ state rather than a change.
 | # | experiment | job | before | after | change | verdict |
 | --- | --- | --- | ---: | ---: | ---: | --- |
 | 216 | macOS: H196 several roots pay about 2.4 ms a root, 625 small roots seven times one walk of their parent | `roots-default-tree` | 234.5 | 1,719.5 | +570.2% | ❌ rejected |
+
+### cargo-registry-src-frozen (32,526 entries) — Darwin 25.5.0, hfs, bare-metal, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 240 | Block 2 (H206-H208): worker-local 80 KiB scratch, binary early exit, SWAR BasicAccumulator & CodeMachine | `markdown-prose` | 977.8 | 879.6 | -10.2% | ✅ accepted |
 
 ### cargo-registry-src-linux (17,089 entries) — Linux 6.18.44-fc-v114, ext4, virtualized, warm-steady
 

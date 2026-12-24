@@ -256,6 +256,24 @@ struct Pass {
     batch: usize,
 }
 
+/// Reusable read and classification scratch owned by one analysis worker thread.
+///
+/// Reusing these 80 KiB buffers across files eliminates per-file heap allocation and
+/// zero-initialization (previously >90% of allocated bytes during cold content passes).
+struct WorkerScratch {
+    chunk: Vec<u8>,
+    prefix: Vec<u8>,
+}
+
+impl WorkerScratch {
+    fn new() -> Self {
+        Self {
+            chunk: vec![0_u8; READ_CHUNK_BYTES],
+            prefix: Vec::with_capacity(CLASSIFICATION_PREFIX_BYTES),
+        }
+    }
+}
+
 /// Read every candidate on the pass's workers, in one scope for the whole pass, and
 /// apply each result as it arrives.
 ///
@@ -292,12 +310,19 @@ fn analyze_candidates(
             let queue = &queue;
             scope.spawn(move || {
                 let _counter_guard = crate::counters::thread_flush_guard();
+                let mut scratch = WorkerScratch::new();
                 loop {
                     // The lock is released at the end of this statement, before the read.
                     let next =
                         queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recv();
                     let Ok(candidate) = next else { break };
-                    let analyzed = analyze_candidate(types, candidate, pass.request, pass.limits);
+                    let analyzed = analyze_candidate(
+                        types,
+                        candidate,
+                        pass.request,
+                        pass.limits,
+                        &mut scratch,
+                    );
                     if sender.send(analyzed).is_err() {
                         break;
                     }
@@ -430,6 +455,7 @@ fn analyze_candidate(
     mut candidate: AnalysisCandidate,
     request: AnalysisRequest,
     limits: AnalysisLimits,
+    scratch: &mut WorkerScratch,
 ) -> (AnalysisObservation, u64, ContentUnits) {
     let requested = ContentUnits::of(request.profile);
     let cached = candidate.cached.take().filter(|cached| {
@@ -440,7 +466,7 @@ fn analyze_candidate(
     if let Some(cached) = cached {
         let missing = requested.without(cached.units());
         let run = AnalysisRequest { profile: missing.run(), ..request };
-        let (partial, read) = read_candidate(types, &candidate, run, limits);
+        let (partial, read) = read_candidate(types, &candidate, run, limits, scratch);
         bytes_read = read;
         match join_cached(partial, &cached, request.profile) {
             Joined::Record(joined) => {
@@ -454,7 +480,7 @@ fn analyze_candidate(
         }
     }
     let analysis = analysis.unwrap_or_else(|| {
-        let (analysis, read) = read_candidate(types, &candidate, request, limits);
+        let (analysis, read) = read_candidate(types, &candidate, request, limits, scratch);
         bytes_read = bytes_read.saturating_add(read);
         analysis
     });
@@ -473,6 +499,7 @@ fn read_candidate(
     candidate: &AnalysisCandidate,
     request: AnalysisRequest,
     limits: AnalysisLimits,
+    scratch: &mut WorkerScratch,
 ) -> (FileAnalysis, u64) {
     if candidate.classification.family == ContentFamily::Binary {
         (
@@ -492,6 +519,7 @@ fn read_candidate(
             candidate,
             request,
             limits,
+            scratch,
             SourceCapture::disabled(&mut None),
         )
     }
@@ -637,12 +665,14 @@ pub(crate) fn read_verified_source<T>(
         return (Err(VerifiedSourceRefusal::ByteLimit), 0);
     }
     let mut staged = None;
+    let mut scratch = WorkerScratch::new();
     let request = AnalysisRequest { profile: super::AnalysisSet::LINES_ONLY, workers: 1 };
     let (analysis, bytes_read) = analyze_open_file::<true, _>(
         types,
         candidate,
         request,
         AnalysisLimits::default(),
+        &mut scratch,
         SourceCapture { limit, cancelled: None, parse, staged: &mut staged },
     );
     let result = match staged {
@@ -659,6 +689,7 @@ fn analyze_open_file<const CAPTURE: bool, Output>(
     candidate: &AnalysisCandidate,
     request: AnalysisRequest,
     limits: AnalysisLimits,
+    scratch: &mut WorkerScratch,
     capture: SourceCapture<'_, impl FnOnce(&[u8]) -> Output, Output>,
 ) -> (FileAnalysis, u64) {
     if CAPTURE {
@@ -674,7 +705,7 @@ fn analyze_open_file<const CAPTURE: bool, Output>(
         Ok(file) => file,
         Err(error) => return (io_record(types, candidate, request, &error), 0),
     };
-    analyze_file::<CAPTURE, _>(types, candidate, request, limits, &mut file, capture)
+    analyze_file::<CAPTURE, _>(types, candidate, request, limits, scratch, &mut file, capture)
 }
 
 /// CAPTURE is fixed at each call site so the metrics reader has no source buffer,
@@ -684,6 +715,7 @@ fn analyze_file<const CAPTURE: bool, Output>(
     candidate: &AnalysisCandidate,
     request: AnalysisRequest,
     limits: AnalysisLimits,
+    scratch: &mut WorkerScratch,
     file: &mut impl AnalysisFile,
     capture: SourceCapture<'_, impl FnOnce(&[u8]) -> Output, Output>,
 ) -> (FileAnalysis, u64) {
@@ -732,8 +764,9 @@ fn analyze_file<const CAPTURE: bool, Output>(
         .then(Vec::new);
     #[cfg(test)]
     let mut peak_retained = 0_usize;
-    let mut prefix = Vec::with_capacity(CLASSIFICATION_PREFIX_BYTES);
-    let mut chunk = vec![0_u8; READ_CHUNK_BYTES];
+    let prefix = &mut scratch.prefix;
+    prefix.clear();
+    let chunk = &mut scratch.chunk;
     let mut read_failure = None;
     let mut early_binary = None;
     let mut encoding_prefix = [0_u8; 4];
@@ -793,7 +826,7 @@ fn analyze_file<const CAPTURE: bool, Output>(
                 }
                 if prefix.len() >= 8 && candidate.classification.family == ContentFamily::Unknown {
                     let classification =
-                        classify_with(types, &candidate.relative_path, Some(&prefix));
+                        classify_with(types, &candidate.relative_path, Some(prefix));
                     if classification.family == ContentFamily::Binary {
                         early_binary = Some(classification);
                         break;
@@ -838,6 +871,12 @@ fn analyze_file<const CAPTURE: bool, Output>(
                             + deferred_code.as_ref().map_or(0, Vec::len)
                             + markdown_source.as_ref().map_or(0, Vec::len),
                     );
+                }
+                if !CAPTURE
+                    && accumulator.is_rejected()
+                    && prefix.len() >= CLASSIFICATION_PREFIX_BYTES
+                {
+                    break;
                 }
             }
             Err(error) => {
@@ -900,7 +939,7 @@ fn analyze_file<const CAPTURE: bool, Output>(
             bytes_read,
         );
     }
-    let classification = classify_with(types, &candidate.relative_path, Some(&prefix));
+    let classification = classify_with(types, &candidate.relative_path, Some(prefix));
     if classification.family == ContentFamily::Binary {
         return (
             record(types, candidate, request, classification, CoverageReason::Binary, None),
@@ -1026,6 +1065,9 @@ fn push_analysis_bytes(
     bytes: &[u8],
 ) {
     accumulator.push(bytes);
+    if accumulator.is_rejected() {
+        return;
+    }
     if let Some(code) = code_accumulator {
         code.push(bytes);
     }
@@ -2123,5 +2165,55 @@ mod tests {
             "unsupported code falls back to the valid line partition: {text}"
         );
         assert!(!text.contains("0.0%"), "unmeasured is not a zero percentage: {text}");
+    }
+
+    #[test]
+    fn early_exit_stops_reading_large_nul_and_invalid_utf8_files_after_first_chunk() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Write >256 KiB files with NUL and invalid UTF-8 in the first chunk; early exit
+        // must classify them accurately without reading the remaining tail.
+        let mut nul_payload = vec![b'a'; READ_CHUNK_BYTES * 4];
+        nul_payload[100] = 0;
+        std::fs::write(dir.path().join("big_nul.txt"), &nul_payload).expect("write nul");
+
+        let mut invalid_payload = vec![b'b'; READ_CHUNK_BYTES * 4];
+        invalid_payload[100] = 0xff;
+        std::fs::write(dir.path().join("big_bad.txt"), &invalid_payload).expect("write invalid");
+
+        let mut unknown_shebang = b"#!/usr/bin/env python3\n".to_vec();
+        unknown_shebang.resize(READ_CHUNK_BYTES * 4, b'x');
+        // Place NUL after the 16 KiB classification prefix (still inside the first 64 KiB chunk)
+        // so prefix detection resolves Python while BasicAccumulator still early-exits on chunk 1.
+        unknown_shebang[CLASSIFICATION_PREFIX_BYTES + 100] = 0;
+        std::fs::write(dir.path().join("unknown_script"), &unknown_shebang)
+            .expect("write unknown shebang");
+
+        let (mut index, _) =
+            crate::scan::scan_into_index(dir.path(), &crate::ScanConfig::default()).expect("scan");
+        let report =
+            analyze_index(&mut index, AnalysisRequest { profile: AnalysisSet::ALL, workers: 1 });
+        // Each file stops after a single 64 KiB read (192 KiB total instead of 768 KiB).
+        assert_eq!(report.bytes_read, (READ_CHUNK_BYTES * 3) as u64);
+        let content = index.content().expect("content");
+        let nul_record = content
+            .records()
+            .find(|(path, _)| *path == Path::new("big_nul.txt"))
+            .expect("nul record")
+            .1;
+        let bad_record = content
+            .records()
+            .find(|(path, _)| *path == Path::new("big_bad.txt"))
+            .expect("invalid record")
+            .1;
+        let unknown_record = content
+            .records()
+            .find(|(path, _)| *path == Path::new("unknown_script"))
+            .expect("unknown record")
+            .1;
+        assert_eq!(nul_record.lines, AnalyzerOutcome::unavailable(CoverageReason::Binary));
+        assert_eq!(bad_record.lines, AnalyzerOutcome::unavailable(CoverageReason::InvalidUtf8));
+        assert_eq!(unknown_record.detection.file_type.as_str(), "python");
+        assert_eq!(unknown_record.lines, AnalyzerOutcome::unavailable(CoverageReason::Binary));
+        assert_eq!(unknown_record.code, Some(AnalyzerOutcome::unavailable(CoverageReason::Binary)));
     }
 }
