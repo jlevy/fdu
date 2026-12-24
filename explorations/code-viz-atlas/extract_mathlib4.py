@@ -761,6 +761,15 @@ def extract_git_history(
     return file_hist, timeline
 
 
+def decode_fs_text(raw: str) -> str:
+    """Recover valid UTF-8 text from POSIX ASCII-locale surrogateescape paths."""
+    try:
+        raw.encode("utf-8")
+        return raw
+    except UnicodeEncodeError:
+        return raw.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="replace")
+
+
 def extract_mathlib4(repo_root: Path, out_json: Path, max_embed_files: int = 180) -> dict[str, Any]:
     t0 = time.time()
     root_resolved = repo_root.resolve(strict=True)
@@ -828,7 +837,7 @@ def extract_mathlib4(repo_root: Path, out_json: Path, max_embed_files: int = 180
                         continue
                     if not resolved_fp.is_relative_to(root_resolved):
                         continue
-                    rel = fp.relative_to(repo_root).as_posix()
+                    rel = decode_fs_text(fp.relative_to(repo_root).as_posix())
                     lean_files.append((rel, resolved_fp))
     # Note: omit auto-generated Mathlib.lean root barrel so every edge is a true mathematical import.
 

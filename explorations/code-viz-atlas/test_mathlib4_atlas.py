@@ -507,6 +507,14 @@ class TestMathlib4Atlas(unittest.TestCase):
             )
             self.assertIn("αβγ.lean", out_json.read_text(encoding="utf-8"))
             self.assertIn("Mathlib4 Code River", out_html.read_text(encoding="utf-8"))
+            # Also verify surrogateescape UTF-8 path recovery directly on all platforms
+            surrogate_rel = "Mathlib/Algebra/" + "αβγ.lean".encode().decode(
+                "ascii", errors="surrogateescape"
+            )
+            self.assertEqual(
+                extract_mathlib4.decode_fs_text(surrogate_rel),
+                "Mathlib/Algebra/αβγ.lean",
+            )
 
     def test_git_history_first_parent_and_monotonic_months(self) -> None:
         with tempfile.TemporaryDirectory(prefix="fdu-mathlib4-mono-") as tmp:

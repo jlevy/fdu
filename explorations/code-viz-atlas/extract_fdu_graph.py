@@ -717,6 +717,15 @@ def extract_markdown_links(file_key: str, text: str) -> list[dict[str, Any]]:
     return raw_edges
 
 
+def decode_fs_text(raw: str) -> str:
+    """Recover valid UTF-8 text from POSIX ASCII-locale surrogateescape paths."""
+    try:
+        raw.encode("utf-8")
+        return raw
+    except UnicodeEncodeError:
+        return raw.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="replace")
+
+
 def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True) -> dict[str, Any]:
     """Walk root_dir and build a complete fdu.graph/1 JSON document."""
     root_key = root_label
@@ -784,13 +793,13 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
         )
         files = sorted(f for f in files if f != ".DS_Store" and not f.endswith(".pyc"))
         cur_rel_path = cur_p.relative_to(root_dir)
-        cur_rel = "" if str(cur_rel_path) == "." else cur_rel_path.as_posix()
+        cur_rel = "" if str(cur_rel_path) == "." else decode_fs_text(cur_rel_path.as_posix())
         ensure_dir(cur_rel)
         for fname in files:
             fpath = cur_p / fname
             if fpath.is_symlink() or not fpath.is_file():
                 continue
-            rel_path = posixpath.join(cur_rel, fname)
+            rel_path = posixpath.join(cur_rel, decode_fs_text(fname))
             discovered_files.append((rel_path, fpath))
 
     # Identify Rust crate roots from Cargo.toml via stdlib tomllib
