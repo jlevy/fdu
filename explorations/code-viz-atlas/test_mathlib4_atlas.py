@@ -161,6 +161,21 @@ class TestMathlib4Atlas(unittest.TestCase):
             self.assertIn("Mathlib/Init.lean", archive)
             self.assertNotIn("Mathlib/Algebra/EscapeLink.lean", archive)
 
+    def test_typography_design_system_uses_sans_for_data_and_serif_for_docs(self) -> None:
+        css = (HERE / "atlas.css").read_text(encoding="utf-8")
+        hero_p = re.search(r"\.hero p\s*\{([^}]*)\}", css)
+        reader_t = re.search(r"\.reader-title\s*\{([^}]*)\}", css)
+        md_reader = re.search(r"\.md-reader\s*\{([^}]*)\}", css)
+        self.assertIsNotNone(hero_p)
+        self.assertIsNotNone(reader_t)
+        self.assertIsNotNone(md_reader)
+        assert hero_p is not None and reader_t is not None and md_reader is not None
+        self.assertIn("var(--font-sans)", hero_p.group(1), ".hero p data/chrome summary must use Source Sans")
+        self.assertNotIn("var(--font-serif)", hero_p.group(1))
+        self.assertIn("var(--font-sans)", reader_t.group(1), ".reader-title filename/module header must use Source Sans")
+        self.assertNotIn("var(--font-serif)", reader_t.group(1))
+        self.assertIn("var(--font-serif)", md_reader.group(1), ".md-reader document prose must use PT Serif")
+
     def test_content_archive_script_breakout_rejected(self) -> None:
         with tempfile.TemporaryDirectory(prefix="fdu-mathlib4-sec-") as tmp:
             tmp_root = Path(tmp)

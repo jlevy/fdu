@@ -64,10 +64,11 @@ exploration follows the seven invariants recorded in
 5. **Identity-Preserving Hover and Restrained Motion:** Hover focus scales larger and
    deepens or lifts the mark’s own hue (`hoverFill`) without swapping natural colors to
    blue, paired with `150–180 ms` transitions.
-6. **Typography and Architectural Geometry:** `Source Sans 3` for UI and tabular
-   numbers, `PT Serif` for editorial and document headings, system monospace for code,
-   and square `0 px` frames with rounded corners reserved for semantic filter pills and
-   compact tags.
+6. **Typography and Architectural Geometry:** `Source Sans 3` (with `tabular-nums`) for
+   all data information, telemetry, UI chrome, chrome prose, tables, and filenames;
+   `PT Serif` strictly for rendered document text and appropriate editorial titles;
+   system monospace for source code; and square `0 px` frames with rounded corners
+   reserved for semantic filter pills and compact tags.
 7. **Unified OKLCH Color System:** Light and Dark UI tokens, syntax colors, file-age
    recency ramps, and 57-family file-type colors aligned with `metabrowser`.
 

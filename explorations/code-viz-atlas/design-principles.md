@@ -115,10 +115,13 @@ Borrowed from `metabrowser`’s motion and data-mark hover system
 
 ## 6. Typography and Architectural Geometry
 
-- **Faces:** `Source Sans 3 Variable` (with `tabular-nums` for metrics) for UI chrome,
-  labels, and file paths; `PT Serif` (with `KPress Quotes`) for editorial titles and
-  document headings; system monospace (`ui-monospace`, `SF Mono`, `Menlo`) for source
-  code and structured data.
+- **Faces (Metabrowser “Serif Is for Documents” Rule):** `Source Sans 3 Variable` (with
+  `tabular-nums` for numbers) for all data information, telemetry, metrics, UI chrome,
+  chrome prose, tooltips, tables, labels, badges, and filenames or paths; `PT Serif`
+  (with `KPress Quotes`) strictly for rendered repository document text (prose and
+  document headings inside Markdown previews and readers) and, where appropriate,
+  editorial titles (page and plate titles); system monospace (`ui-monospace`, `SF Mono`,
+  `Menlo`) for source code and structured data text.
 - **Corners:** Square architectural frames (`0 px` radius) for plates, enclosures,
   cards, bays, tooltips, modals, and document pages; rounded corners reserved for
   semantic shapes (`999 px` toggleable filter pills, `3 px` compact tags and buttons).
