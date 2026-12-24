@@ -5821,39 +5821,25 @@ impl Index {
         candidates
     }
 
-    /// How many candidates `request` still has to read, from [`Self::pending_analysis_load`].
-    #[cfg(test)]
+    /// How many candidates `request` still has to read: what
+    /// [`Self::next_analysis_candidates`] hands out over a whole walk, counted without
+    /// building any of them, so an analysis knows its denominator before its first read.
     pub(crate) fn count_pending_analysis_candidates(
         &self,
         request: crate::content::AnalysisRequest,
     ) -> u64 {
-        self.pending_analysis_load(request).0
-    }
-
-    /// How many candidates `request` still has to read, and the bytes their metadata says
-    /// they hold: what [`Self::next_analysis_candidates`] hands out over a whole walk,
-    /// counted without building any of them, so an analysis knows its denominator before
-    /// its first read, and how much it is about to read
-    /// ([`crate::roots_pool::promote_to_analyze`]).
-    pub(crate) fn pending_analysis_load(
-        &self,
-        request: crate::content::AnalysisRequest,
-    ) -> (u64, u64) {
         let wanted = self.content_identity(request.profile);
         let held = self.content().and_then(|content| content.admit(&wanted));
-        let (mut count, mut bytes) = (0_u64, 0_u64);
+        let mut count = 0_u64;
         self.walk_analysis_files(
             request.profile,
             &mut AnalysisWalk::start(),
             |_, _, attrs, path| {
-                if Self::pending_analysis(held, &path, &attrs) {
-                    count += 1;
-                    bytes = bytes.saturating_add(attrs.size);
-                }
+                count += u64::from(Self::pending_analysis(held, &path, &attrs));
                 true
             },
         );
-        (count, bytes)
+        count
     }
 
     /// Conditionally commit a worker result if its entry and metadata expectation still

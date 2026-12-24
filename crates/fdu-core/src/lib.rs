@@ -57,7 +57,6 @@ mod path_identity;
 mod platform_tuning;
 mod progress;
 pub mod query;
-mod roots_pool;
 pub mod scan;
 pub mod snapshot;
 mod stored_state;
@@ -701,7 +700,18 @@ pub(crate) fn execute_deferring(
     // policy that cannot scan says why it has no answer rather than only that it has none.
     let mut loaded = None;
     let mut stored: Option<(PathBuf, SnapshotIdentity)> = None;
+    let cache_only = plan.verify() == Verify::None;
     if let (Load::Snapshot, Some(cache_path)) = (plan.load(), &delivery.cache_path) {
+        // A snapshot of this root holding more than this thread's walks may read would
+        // have its reconciliation stopped, so the walk fails before the load rather than
+        // after it (`scan::EntryCap`); a stale answer walks nothing and is never capped.
+        if !cache_only
+            && scan::entry_cap().is_some()
+            && let Some(header) = snapshot::read_header(cache_path).ok().flatten()
+            && header.root == root
+        {
+            scan::within_entry_cap(&root, header.entries.saturating_sub(1))?;
+        }
         if let Some(progress) = progress {
             progress.enter(ProgressPhase::Loading);
         }
@@ -720,7 +730,6 @@ pub(crate) fn execute_deferring(
             snapshot::LoadOutcome::Absent => {}
         }
     }
-    let cache_only = plan.verify() == Verify::None;
     // A policy that cannot scan is admitted on its content tier too, so its sidecar is
     // loaded before the one admission below. A verifying route loads it after reconciling.
     // Deliberately no reconciliation there: that tier never touches the tree, and the
@@ -800,12 +809,6 @@ pub(crate) fn execute_deferring(
     if let Admission::Serve(relation) = admission {
         let mut index = loaded.expect("a served admission is of the loaded snapshot");
         let projected = relation == Serves::ProjectControlsOff;
-        // A pooled root of several whose snapshot is larger than one worker should
-        // reconcile is promoted first, and reconciled in waves with the caller's workers
-        // (`roots_pool`); a narrowed population reconciles serially however many there are.
-        if scan_config.population == query::IgnoredEntries::Include {
-            roots_pool::promote_to_reconcile(index.len().saturating_sub(1));
-        }
         let reconciled = scan::reconcile(&mut index, &scan_config, &mut |_| {})?;
         let scan_report = reconciled.scan;
         index.establish_baseline();

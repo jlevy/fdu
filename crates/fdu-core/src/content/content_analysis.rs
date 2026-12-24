@@ -62,20 +62,6 @@ impl Default for AnalysisLimits {
 static PEAK_RETAINED: std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, usize>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-/// The workers the last analysis pass of each root ran on, by the root's path: a test
-/// seam for how many a pooled root of several was given ([`crate::roots_pool`]).
-#[cfg(test)]
-pub(crate) static ANALYSIS_WORKERS: std::sync::Mutex<
-    std::collections::BTreeMap<std::path::PathBuf, usize>,
-> = std::sync::Mutex::new(std::collections::BTreeMap::new());
-
-/// The worker threads that read at least one candidate in each root's last analysis pass,
-/// by the root's path: a test seam for how many a promoted pass actually started.
-#[cfg(test)]
-pub(crate) static ANALYSIS_READERS: std::sync::Mutex<
-    std::collections::BTreeMap<std::path::PathBuf, usize>,
-> = std::sync::Mutex::new(std::collections::BTreeMap::new());
-
 /// Operational counters from one content-analysis pass.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[non_exhaustive]
@@ -230,15 +216,8 @@ fn analyze_pass(
         crate::query::system_time_to_nanos(std::time::SystemTime::now()).unwrap_or(0);
     let previous_state = index.content().and_then(super::ContentIndex::state);
     index.prepare_content_analysis(request);
-    let (candidates, bytes) = index.pending_analysis_load(request);
-    // A pooled root of several with more to read than one worker should is promoted, and
-    // reads it with the caller's analysis workers ([`crate::roots_pool`]); one that is not
-    // yet may be as the pass goes ([`analyze_candidates`]).
-    if candidates != 0 {
-        crate::roots_pool::promote_to_analyze(candidates, bytes);
-    }
     let mut report = AnalysisReport {
-        candidates,
+        candidates: index.count_pending_analysis_candidates(request),
         code: request.profile.includes_code().then(AnalyzerCoverage::default),
         words: request.profile.includes_words().then(AnalyzerCoverage::default),
         ..AnalysisReport::default()
@@ -257,16 +236,9 @@ fn analyze_pass(
     // Cloned out before the scope: the workers need the index's rules while the caller's
     // thread holds the index mutably, and an `Arc` is what lets both be true.
     let types = index.types_shared();
-    let workers = worker_count(
-        crate::roots_pool::analysis_workers(request.workers),
-        usize::try_from(report.candidates).unwrap_or(usize::MAX),
-    );
-    #[cfg(test)]
-    ANALYSIS_WORKERS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(index.root_path().to_path_buf(), workers);
-    let pass = Pass { request, limits, workers, batch: batch.max(1), load: (candidates, bytes) };
+    let workers =
+        worker_count(request.workers, usize::try_from(report.candidates).unwrap_or(usize::MAX));
+    let pass = Pass { request, limits, workers, batch: batch.max(1) };
     analyze_candidates(index, &types, pass, (&mut report, &mut fresh), progress);
     report.elapsed_ns = elapsed_ns(started);
     finish_content_tier(index, &report, previous_state, pass_started_at_ns);
@@ -282,8 +254,6 @@ struct Pass {
     /// Candidates walked at once, and the most queued for the workers, up to
     /// [`ANALYSIS_BATCH_CANDIDATES`].
     batch: usize,
-    /// The candidates the pass has to read, and the bytes they hold.
-    load: (u64, u64),
 }
 
 /// Reusable read and classification scratch owned by one analysis worker thread.
@@ -320,14 +290,7 @@ impl WorkerScratch {
 /// The caller's thread waits for a result only while the queue is full, when a worker
 /// always has a candidate to read, so the pass cannot stall on itself. A worker that
 /// panics stops taking candidates; the others finish the queue, and the scope then
-/// re-raises the panic, as it did when each batch had its own scope. Every worker says when
-/// it stops, unwinding included, so the caller's thread knows when none is left without
-/// waiting for the channel to close.
-///
-/// A pooled root of several that begins on one worker is promoted as it goes, once what
-/// is left to read is more than one worker should ([`crate::roots_pool`]): the caller's
-/// thread asks before it walks each batch and whenever it waits on the workers, and starts
-/// the caller's analysis workers beside the one already reading from the same queue.
+/// re-raises the panic, as it did when each batch had its own scope.
 fn analyze_candidates(
     index: &mut Index,
     types: &Arc<TypeRegistry>,
@@ -335,53 +298,24 @@ fn analyze_candidates(
     (report, fresh): (&mut AnalysisReport, &mut ContentUnits),
     progress: Option<&crate::Progress>,
 ) {
-    let candidates = usize::try_from(pass.load.0).unwrap_or(usize::MAX);
-    // The channel allocates and touches its bound up front, so a caller's larger batch is
-    // not its size, and nor is a batch larger than the pass: several pooled roots each
-    // hold one at once.
-    let bound = pass.batch.min(ANALYSIS_BATCH_CANDIDATES).min(candidates.max(1));
-    let (work, queue) = mpsc::sync_channel::<AnalysisCandidate>(bound);
+    // The channel allocates its bound up front, so a caller's larger batch is not its size.
+    let (work, queue) =
+        mpsc::sync_channel::<AnalysisCandidate>(pass.batch.min(ANALYSIS_BATCH_CANDIDATES));
     let queue = std::sync::Mutex::new(queue);
-    // As many workers as the pass may come to have, if its root is promoted.
-    let most = crate::roots_pool::promotable_analysis_workers()
-        .map_or(pass.workers, |caller| worker_count(caller, candidates).max(pass.workers));
-    let (sender, results) = mpsc::sync_channel(most.saturating_mul(2).max(1));
-    #[cfg(test)]
-    let root = index.root_path().to_path_buf();
-    #[cfg(test)]
-    ANALYSIS_READERS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(root.clone(), 0);
+    let (sender, results) = mpsc::sync_channel(pass.workers.saturating_mul(2).max(1));
 
     std::thread::scope(|scope| {
-        // Owned here, so that if this thread panics the results close as it unwinds, and a
-        // worker waiting to send one stops rather than keeping the scope from joining it.
-        let results = results;
-        let spawn = |sender: mpsc::SyncSender<WorkerMessage>| {
+        for _ in 0..pass.workers {
+            let sender = sender.clone();
             let queue = &queue;
-            #[cfg(test)]
-            let root = &root;
             scope.spawn(move || {
-                let worker = Stopping(sender);
                 let _counter_guard = crate::counters::thread_flush_guard();
                 let mut scratch = WorkerScratch::new();
-                #[cfg(test)]
-                let mut read = false;
                 loop {
                     // The lock is released at the end of this statement, before the read.
                     let next =
                         queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recv();
                     let Ok(candidate) = next else { break };
-                    #[cfg(test)]
-                    if !std::mem::replace(&mut read, true) {
-                        *ANALYSIS_READERS
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .entry(root.clone())
-                            .or_default() += 1;
-                    }
-                    let size = candidate.attrs.size;
                     let analyzed = analyze_candidate(
                         types,
                         candidate,
@@ -389,70 +323,18 @@ fn analyze_candidates(
                         pass.limits,
                         &mut scratch,
                     );
-                    if worker.0.send(WorkerMessage::Analyzed(analyzed, size)).is_err() {
+                    if sender.send(analyzed).is_err() {
                         break;
                     }
                 }
             });
-        };
-        for _ in 0..pass.workers {
-            spawn(sender.clone());
         }
-        // The spare sender is kept only while the root may still be promoted, to give the
-        // workers it starts.
-        let mut workers = Workers { running: pass.workers, spare: None };
-        if most > pass.workers {
-            workers.spare = Some(sender);
-        } else {
-            drop(sender);
-        }
-        // Promote the root if what is left to read calls for it, and start the caller's
-        // workers beside those already reading.
-        let promote = |workers: &mut Workers, (left, bytes): (u64, u64)| {
-            if workers.spare.is_none() {
-                return;
-            }
-            crate::roots_pool::promote_to_analyze(left, bytes);
-            if crate::roots_pool::may_promote() {
-                return;
-            }
-            let spare = workers.spare.take().expect("checked above");
-            let target =
-                worker_count(crate::roots_pool::analysis_workers(pass.request.workers), candidates)
-                    .max(pass.workers);
-            for _ in pass.workers..target {
-                spawn(spare.clone());
-                workers.running += 1;
-            }
-            #[cfg(test)]
-            ANALYSIS_WORKERS
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(root.clone(), target);
-        };
-        // The next result, deciding on a promotion while none comes; `None` once no worker
-        // is left to send one.
-        let next = |workers: &mut Workers, left: (u64, u64)| loop {
-            promote(workers, left);
-            match workers.next(&results) {
-                Next::Result(result) => break Some(result),
-                Next::Waiting => {}
-                Next::Done => break None,
-            }
-        };
-        // What is left to read, which a promotion is decided on: what no result has come
-        // back for yet.
-        let mut left = pass.load;
-        let mut apply = |index: &mut Index, left: &mut (u64, u64), (result, size)| {
-            *left = (left.0.saturating_sub(1), left.1.saturating_sub(size));
-            apply_result(index, (report, fresh), progress, result);
-        };
+        drop(sender);
 
         let mut walk = crate::index::AnalysisWalk::start();
         let mut walked = std::collections::VecDeque::new();
         loop {
             if walked.is_empty() {
-                promote(&mut workers, left);
                 walked.extend(index.next_analysis_candidates(pass.request, &mut walk, pass.batch));
                 if walked.is_empty() {
                     break;
@@ -473,91 +355,17 @@ fn analyze_candidates(
             if !walked.is_empty() {
                 // The queue is full, so a worker has a candidate: wait for a result. None
                 // arrives only once every worker has stopped, which a panic alone does.
-                let Some(result) = next(&mut workers, left) else { break };
-                apply(index, &mut left, result);
+                let Ok(result) = results.recv() else { break };
+                apply_result(index, (report, fresh), progress, result);
             }
         }
-        // Closing the queue lets the workers finish what it holds and stop. What it holds
-        // may still call for more of them.
+        // Closing the queue lets the workers finish what it holds and stop, and the
+        // results end when the last of them has.
         drop(work);
-        while let Some(result) = next(&mut workers, left) {
-            apply(index, &mut left, result);
+        for result in results {
+            apply_result(index, (report, fresh), progress, result);
         }
     });
-}
-
-/// What a worker returns for one candidate: its observation, the bytes read, and the units
-/// the read produced.
-type AnalysisResult = (AnalysisObservation, u64, ContentUnits);
-
-/// What an analysis worker tells the caller's thread.
-///
-/// Unboxed, as the result was before workers said when they stop: a box would be one more
-/// allocation for every file read, and the stop is sent once per worker.
-#[allow(clippy::large_enum_variant)]
-enum WorkerMessage {
-    /// One candidate's result, and the size its file had when it was walked.
-    Analyzed(AnalysisResult, u64),
-    /// The worker has stopped: the queue closed, or it panicked.
-    Stopped,
-}
-
-/// A worker's sender, which says the worker has stopped when it drops, unwinding included.
-struct Stopping(mpsc::SyncSender<WorkerMessage>);
-
-impl Drop for Stopping {
-    fn drop(&mut self) {
-        // The caller's thread receives until every worker has stopped, so this is read.
-        self.0.send(WorkerMessage::Stopped).ok();
-    }
-}
-
-/// The workers of one pass, as the caller's thread counts them.
-struct Workers {
-    /// Started and not yet stopped.
-    running: usize,
-    /// A sender for workers a promotion may yet start. The results cannot close while it
-    /// is held, which is why the workers say when they stop.
-    spare: Option<mpsc::SyncSender<WorkerMessage>>,
-}
-
-/// What waiting on the workers came to.
-#[allow(clippy::large_enum_variant)] // One result at a time, moved on at once.
-enum Next {
-    /// A result to apply, and its file's size.
-    Result((AnalysisResult, u64)),
-    /// None yet, after a short wait, while a promotion may still be called for.
-    Waiting,
-    /// No worker is left to send one.
-    Done,
-}
-
-impl Workers {
-    /// The next result. While a promotion may still be called for, the wait is short, so
-    /// the pass can decide during a long read.
-    fn next(&mut self, results: &mpsc::Receiver<WorkerMessage>) -> Next {
-        loop {
-            if self.running == 0 {
-                return Next::Done;
-            }
-            let message = if self.spare.is_some() {
-                match results.recv_timeout(std::time::Duration::from_millis(20)) {
-                    Ok(message) => message,
-                    Err(mpsc::RecvTimeoutError::Timeout) => return Next::Waiting,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return Next::Done,
-                }
-            } else {
-                match results.recv() {
-                    Ok(message) => message,
-                    Err(mpsc::RecvError) => return Next::Done,
-                }
-            };
-            match message {
-                WorkerMessage::Analyzed(result, size) => return Next::Result((result, size)),
-                WorkerMessage::Stopped => self.running -= 1,
-            }
-        }
-    }
 }
 
 /// Count one worker result and apply it conditionally, on the caller's thread.
@@ -565,7 +373,7 @@ fn apply_result(
     index: &mut Index,
     (report, fresh): (&mut AnalysisReport, &mut ContentUnits),
     progress: Option<&crate::Progress>,
-    (observation, bytes_read, units): AnalysisResult,
+    (observation, bytes_read, units): (AnalysisObservation, u64, ContentUnits),
 ) {
     report.bytes_read = report.bytes_read.saturating_add(bytes_read);
     count_coverage(report, &observation.analysis);

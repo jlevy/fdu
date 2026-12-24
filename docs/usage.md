@@ -110,12 +110,9 @@ $ fdu docs src
   refused although the walk would not have entered the second.
 - Each root is walked separately, and every walk pays a fixed cost however little it
   holds, so many small roots can be slower than one walk of their parent.
-  With at least as many roots as workers, small roots share the workers, one each, and
-  once none is left to start, a root too large for one worker carries on with all of
-  them, from where it is; the answer never depends on it.
-  A root walked with `--ignored=exclude` or `--ignored=only` reads each `.gitignore`
-  before it lists that directory, so it is walked on one worker however many there are,
-  and without `--analyze` the roots are walked one after another.
+  With at least as many roots as workers, small roots share the workers, one each, and a
+  root too large for one worker is walked afterwards with all of them; the order of the
+  answer never depends on it.
   To see every entry here one level down in one walk, use
   `fdu --depth 1 --min-share 0% .`, which also counts hidden entries and the files here,
   both of which `*/` leaves out, and does not walk the target of a symlink here, which
