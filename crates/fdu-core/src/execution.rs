@@ -6451,6 +6451,55 @@ mod tests {
         assert_eq!(snapshots_in(caches[0].path(), &roots), snapshots_in(caches[1].path(), &roots));
     }
 
+    /// Once the root the position names ends, the position names one still being attempted.
+    /// The root before the last waits in its first lookup until the last, claimed after it,
+    /// has ended, and then until the position names it. A rendezvous, not a timing: the
+    /// timeout only bounds how long a position left on an ended root takes to fail.
+    #[test]
+    fn the_position_passes_to_a_root_still_attempted_when_the_one_it_names_ends() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (_base, roots) = sized_roots(&layout(&[]));
+        let (last, waiting) = (POOL_ROOTS - 1, POOL_ROOTS - 2);
+        let last_path = roots.as_slice()[last].path.clone();
+        let tree = Query { views: vec![ViewSpec::Tree], ..Query::default() };
+        let (request, delivery) = roots_split(&roots, &config(CachePolicy::Off, None), &tree);
+        let progress = Progress::new();
+        let count = POOL_ROOTS as u64;
+        let (began, named) = (
+            std::sync::Arc::new(AtomicBool::new(false)),
+            std::sync::Arc::new(AtomicBool::new(false)),
+        );
+        let _hook = crate::scan::install_child_metadata_hook(&roots.as_slice()[waiting].path, {
+            let (progress, began, named) =
+                (progress.clone(), std::sync::Arc::clone(&began), std::sync::Arc::clone(&named));
+            move |_| {
+                if began.swap(true, Ordering::Relaxed) {
+                    return None;
+                }
+                let ended = || {
+                    POOL_ATTEMPTS
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .iter()
+                        .any(|(path, _)| *path == last_path)
+                };
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while std::time::Instant::now() < deadline {
+                    if ended() && progress.snapshot().root == Some((waiting as u64, count)) {
+                        named.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                None
+            }
+        });
+        let prepared = prepare_roots_report_with_progress(&request, &pooled(&delivery), &progress);
+        drop(prepared.expect("run"));
+        assert!(began.load(Ordering::Relaxed), "the waiting root was walked");
+        assert!(named.load(Ordering::Relaxed), "the position named an ended root");
+    }
+
     /// While the pool runs and a root it gave back is walked again, every counter a poller
     /// reads only grows; the run ends at the totals the roots' own walks report, so the
     /// given-back attempt's partial walk is not among them. While the given-back root is
