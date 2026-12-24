@@ -62,7 +62,9 @@ const MAX_WINDOW_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 ///
 /// The allowance is the smallest that still lets four and eight workers keep the speed they
 /// have unbounded on this repository's source, where a few files hold a quarter of the bytes:
-/// with less, every file over it waits for the one worker that may parse it.
+/// with less, every file over it waits for the one worker that may parse it. It, the file
+/// count, and the byte window were measured on a virtualized four-processor Linux host with
+/// glibc; macOS and Windows inherit them unmeasured.
 const PARSE_ALLOWANCE_PER_EXTRA_WORKER: usize = 256 * 1024;
 
 /// Stack of one extraction worker.
@@ -481,22 +483,17 @@ impl<'a> ExtractionQueue<'a> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Queue a task and wake a worker that may take it.
+    /// Queue a task and wake every waiting worker.
     ///
-    /// A waiting worker has nothing it may take, and another worker's growth only narrows
-    /// what it may take, so only a new task can give it work. One every worker may take needs
-    /// one wakeup; any other wakes them all, so that one that may take it is among them.
+    /// Waking one is not enough, even for a task any worker may take as it is queued: before
+    /// the woken worker runs, others can grow on older tasks until it may no longer take this
+    /// one, and it would go back to waiting with the wakeup spent. The worker that has parsed
+    /// the most may take any task, so it waits only while the queue is empty; waking every
+    /// worker always reaches it, and no task is left with every worker waiting. There are at
+    /// most eight.
     fn push(&self, task: ExtractionTask<'a>) {
-        let mut state = self.lock();
-        let everyone =
-            (0..state.largest_parsed.len()).all(|w| state.may_take(w, task.source_bytes));
-        state.tasks.push_back(task);
-        drop(state);
-        if everyone {
-            self.ready.notify_one();
-        } else {
-            self.ready.notify_all();
-        }
+        self.lock().tasks.push_back(task);
+        self.ready.notify_all();
     }
 
     /// The next task for `worker`, waiting for one; `None` once aborted, or once closed with
@@ -1445,6 +1442,66 @@ mod tests {
                     "{workers} workers, step {step}: {largest_parsed:?} exceeds {allowance}"
                 );
             }
+        }
+    }
+
+    /// Every queued task is taken, whatever order the woken workers run in.
+    ///
+    /// A worker that could take a task when it was queued may no longer be able to once it
+    /// runs, because the others grew on older tasks meanwhile: here either 384 KiB task
+    /// leaves room for one more of its size, not for the 400 KiB one after them. Only the
+    /// worker that has parsed the most can take that one, so a push has to wake it too.
+    #[test]
+    fn a_task_the_woken_worker_can_no_longer_take_reaches_one_that_can() {
+        const KIB: usize = 1024;
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("a.py"), "x = 1\n").expect("write");
+        let (index, _) = crate::scan::scan_into_index(dir.path(), &crate::ScanConfig::default())
+            .expect("scan fixture");
+        let id = index.lookup(Path::new("a.py")).expect("scanned file");
+        let task = |source_bytes| ExtractionTask {
+            slot: 0,
+            source_bytes,
+            types: index.types(),
+            candidate: index.graph_source_candidate(id, Path::new("a.py")).expect("candidate"),
+            language: StructureLanguage::Python,
+        };
+        let sizes = [384 * KIB, 384 * KIB, 400 * KIB];
+        for round in 0..20 {
+            let queue = ExtractionQueue::new(4);
+            queue.lock().largest_parsed[3] = 2000 * KIB;
+            let abort = AtomicBool::new(false);
+            let (taken_tx, taken) = mpsc::channel();
+            let tasks = sizes.map(task);
+            let left = std::thread::scope(|scope| {
+                // The worker that may take anything waits last, so single wakeups would go to
+                // the others.
+                for worker in 0..4 {
+                    if worker == 3 {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    let (queue, abort, taken_tx) = (&queue, &abort, taken_tx.clone());
+                    scope.spawn(move || {
+                        while let Some(task) = queue.next(worker, abort) {
+                            taken_tx.send(task.source_bytes).expect("receiver outlives workers");
+                        }
+                    });
+                }
+                // Let every worker find the queue empty and wait.
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                // Made beforehand, so that the pushes outrun the workers they wake.
+                for task in tasks {
+                    queue.push(task);
+                }
+                // A stranded task is never taken, so the wait only bounds a failure.
+                let mut left = sizes.len();
+                while left > 0 && taken.recv_timeout(std::time::Duration::from_secs(10)).is_ok() {
+                    left -= 1;
+                }
+                queue.close();
+                left
+            });
+            assert_eq!(left, 0, "round {round}: tasks left with every worker waiting");
         }
     }
 
