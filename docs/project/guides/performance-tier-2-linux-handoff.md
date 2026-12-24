@@ -79,11 +79,11 @@ commands, and prioritized Linux queue so a fresh agent session can execute Tier 
    attempts a root on one worker only up to `POOLED_ROOT_ENTRIES` listed entries, inside
    a listing too, and `POOLED_ROOT_BYTES` of content to analyze (`execution.rs`), and
    gives a larger one back to the caller’s workers; it attempts one root at a time until
-   one is kept, and stops once more are given back than kept, or one for each worker in a
-   row. So also confirm that 32 to 64 roots just past the entry cap, alone or after a few
-   tiny ones (the worst cases, one attempt or about two for each worker wasted), a large
-   root first, last, or among 39 tiny ones, and a root of a few large files beside 15 tiny
-   ones are no slower than v0.8.0, with and without `--analyze code`.
+   one is kept, and stops once more are given back than kept, or one for each worker in
+   a row. So also confirm that 32 to 64 roots just past the entry cap, alone or after a
+   few tiny ones (the worst cases, one attempt or about two for each worker wasted), a
+   large root first, last, or among 39 tiny ones, and a root of a few large files beside
+   15 tiny ones are no slower than v0.8.0, with and without `--analyze code`.
 4. **Arena & `Slot` peak RSS under glibc (`H216`–`H219`):** Verify `warm-snapshot-load`,
    `warm-revalidate`, `cold-scan-index`, and `opened-discovery` peak RSS on Linux glibc
    malloc (size-class rounding and `M_MMAP_THRESHOLD` differ from macOS `libmalloc`).
