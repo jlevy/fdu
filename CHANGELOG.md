@@ -7,6 +7,51 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-24
+
+fdu 0.8.1 is a patch release delivering broad performance and memory improvements across
+graph extraction, warm snapshots, content analysis, report rendering, and multi-root
+scans, with no public API or schema changes.
+See the [release notes](docs/project/release-notes/0.8.1.md) for Linux and macOS
+measurements.
+
+### Changed
+
+- **Parallel sliding-window graph extraction.** Code-structure graph extraction parses
+  admitted source files in parallel on recycled workers with 8 MiB stacks, bounded
+  in-flight window and per-worker parse allowances, and deterministic input-order
+  emission, cutting graph extraction wall time 64–72% on Linux (`exp-252`, `exp-257`)
+  and 77–79% on macOS (`exp-260`, `exp-261`) with higher concurrent parser RSS.
+- **Shared multi-root worker pool.** Multi-root requests with at least eight roots per
+  worker walk small roots inline on a shared worker pool and hand roots exceeding 256
+  entries or 1 MiB of analyzed content back to the multi-worker path in original order,
+  cutting 520–586 separate-root tree scans 74% on Linux (`exp-253`) and 46% on macOS
+  (`exp-262`) while keeping mixed large-plus-small roots level (`exp-254`).
+- **Compact index, hardware CRC-32C snapshots, and bulk content restore.** A 96-byte
+  `Slot` layout, tag-free complemented `NonZeroU32` `EntryId`, sorted inline
+  `ExtTallyMap`, lazy `unignored` roll-ups, buffered snapshot streams,
+  runtime-dispatched hardware CRC-32C (`aarch64` CRC and `x86_64` SSE4.2),
+  zero-allocation `FileTypeId`, byte-keyed `PathSlotMap`, and O(D) bulk `ContentIndex`
+  restore cut warm snapshot loads 60–61%, cached content analysis 42–57%, and peak
+  index/snapshot memory up to 52% (`exp-249`, `exp-251`, `exp-255`, `exp-256`,
+  `exp-258`, `exp-259`).
+- **Zero-allocation rendering, SWAR content metrics, and scan fast paths.** Direct
+  buffered flat, JSON, and YAML emission cuts `--long`/paths/JSON/YAML rendering 14–36%
+  (`exp-250`, `exp-258`); `EntryId`-indexed unfiltered row measures cut type-mix rollups
+  21–29%; worker-local 80 KiB scratch, binary early exit, and SWAR basic/code loops cut
+  cold content analysis 22–36% on Linux (`exp-251`); and borrowed `macos_bulk` listings,
+  byte-keyed Unix `.gitignore` lookups, single-pass subtree reclassification, and
+  zero-clone watch reports trim per-entry overhead.
+- **Agent skill and CLI `--docs`.** Updated multi-root guidance in `fdu --skill`,
+  `fdu --docs`, and `docs/usage.md` to reflect the shared multi-root pool.
+
+### Fixed
+
+- **`ControlTable` mixed path spellings.** `ControlTable::detach` and `release_charge`
+  remove and charge the stored directory key spelling on every platform so public Rust
+  callers mixing equivalent spellings (`a/b`, `a//b`, or Windows `a\b`) never leak
+  byte-key entries or underflow `retained_cost`.
+
 ## [0.8.0] - 2026-12-14
 
 fdu 0.8.0 adds Lean and Lake support, per-row metrics and type-mix rollups, per-unit
