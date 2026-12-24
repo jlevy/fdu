@@ -160,7 +160,11 @@
     }
 
     const base = LOD_PRESETS[presetKey];
-    const dpr = resolveDevicePixelRatio(explicitDpr);
+    const optDpr =
+      presetOrOpt && typeof presetOrOpt === "object" && typeof presetOrOpt.dpr === "number"
+        ? presetOrOpt.dpr
+        : undefined;
+    const dpr = resolveDevicePixelRatio(explicitDpr != null ? explicitDpr : optDpr);
     const rampPhysPx = rampOverride != null ? rampOverride : base.rampPhysPx;
     const minLinePitchPx = pitchOverride != null ? pitchOverride : base.minLinePitchPx;
 
@@ -236,6 +240,21 @@
           },
           patch && patch.dpr != null ? patch.dpr : policy.dpr
         );
+      },
+
+      toJSON() {
+        const rulesCopy = {};
+        for (let i = 0; i < ELEMENT_CLASSES.length; i++) {
+          const k = ELEMENT_CLASSES[i];
+          rulesCopy[k] = { sketchPhysPx: rules[k].sketchPhysPx, textPhysPx: rules[k].textPhysPx };
+        }
+        return {
+          preset: presetKey,
+          dpr: policy.dpr,
+          rampPhysPx: policy.rampPhysPx,
+          minLinePitchPx: policy.minLinePitchPx,
+          rules: rulesCopy,
+        };
       },
 
       hash() {
@@ -473,6 +492,10 @@
         this.clearPool("fit");
       },
 
+      dispose() {
+        this.clearAll();
+      },
+
       stats() {
         return {
           atlasBytes: pools.atlas.bytes,
@@ -527,19 +550,130 @@
     return "neutral";
   }
 
-  function classifyCodeLine(raw, ft) {
+  function scanLeanLine(raw, leanState) {
     const trimmed = raw.trimStart();
     if (!trimmed) return [0, TINT.PLAIN, false, ""];
     const indent = raw.length - trimmed.length;
+    let depth = leanState ? leanState.blockCommentDepth : 0;
+    let inStr = false;
+    let escaped = false;
+    let sawCodeToken = false;
+    let codeOut = "";
+
+    for (let i = 0; i < trimmed.length; i++) {
+      const ch = trimmed[i];
+      const next = i + 1 < trimmed.length ? trimmed[i + 1] : "";
+      if (depth > 0) {
+        if (ch === "/" && next === "-") {
+          depth++;
+          i++;
+        } else if (ch === "-" && next === "/") {
+          depth--;
+          i++;
+        }
+        continue;
+      }
+      if (inStr) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === "\\") {
+          escaped = true;
+        } else if (ch === '"') {
+          inStr = false;
+        }
+        continue;
+      }
+      if (ch === "-" && next === "-") {
+        break;
+      }
+      if (ch === "/" && next === "-") {
+        depth++;
+        i++;
+        continue;
+      }
+      // Skip Lean character literals ('a', '\n', '"') so '"' does not enter string mode
+      if (ch === "'" && (i === 0 || !/[A-Za-z0-9_']/.test(trimmed[i - 1]))) {
+        if (next === "\\" && i + 3 < trimmed.length && trimmed[i + 3] === "'") {
+          sawCodeToken = true;
+          codeOut += " ";
+          i += 3;
+          continue;
+        }
+        if (next !== "'" && i + 2 < trimmed.length && trimmed[i + 2] === "'") {
+          sawCodeToken = true;
+          codeOut += " ";
+          i += 2;
+          continue;
+        }
+      }
+      if (ch === '"') {
+        inStr = true;
+        sawCodeToken = true;
+        codeOut += " ";
+        continue;
+      }
+      if (ch !== " " && ch !== "\t") sawCodeToken = true;
+      codeOut += ch;
+    }
+
+    if (leanState) leanState.blockCommentDepth = depth;
+    const codeTrim = codeOut.trim();
+    if (!codeTrim) {
+      return [indent, sawCodeToken ? TINT.PLAIN : TINT.COMMENT, false, trimmed];
+    }
+    if (/(?<![A-Za-z0-9_'])(?:sorry|admit)(?![A-Za-z0-9_'])/.test(codeTrim)) {
+      return [indent, TINT.ALERT, true, trimmed];
+    }
+    let declHead = codeTrim;
+    let unclosedAttr = false;
+    while (declHead.startsWith("@[")) {
+      let bDepth = 0;
+      let endIdx = -1;
+      for (let j = 1; j < declHead.length; j++) {
+        if (declHead[j] === "[") bDepth++;
+        else if (declHead[j] === "]") {
+          bDepth--;
+          if (bDepth === 0) {
+            endIdx = j;
+            break;
+          }
+        }
+      }
+      if (endIdx < 0) {
+        unclosedAttr = true;
+        break;
+      }
+      declHead = declHead.slice(endIdx + 1).trimStart();
+    }
+    if (unclosedAttr || (!declHead && codeTrim.startsWith("@["))) {
+      return [indent, TINT.KEYWORD, false, trimmed];
+    }
+    if (/^(?:(?:private|protected|noncomputable|unsafe|partial|scoped|local|meta|public)\s+)*(?:structure|inductive|class|abbrev|opaque)\b/.test(declHead)) {
+      return [indent, TINT.TYPE, true, trimmed];
+    }
+    if (/^(?:(?:private|protected|noncomputable|unsafe|partial|scoped|local|meta|public)\s+)*(?:theorem|lemma|def|instance|axiom|macro|syntax|elab|simproc)\b/.test(declHead)) {
+      return [indent, TINT.FN, true, trimmed];
+    }
+    if (/^(?:(?:public|meta)\s+)*import(?:\s+all)?\b|^module\b|^(?:namespace|section|end|open|variable|universe|set_option)\b/.test(declHead)) {
+      return [indent, TINT.KEYWORD, false, trimmed];
+    }
+    return [indent, TINT.PLAIN, false, trimmed];
+  }
+
+  function classifyCodeLine(raw, ft, leanState) {
+    const trimmed = raw.trimStart();
+    if (!trimmed) return [0, TINT.PLAIN, false, ""];
+    const indent = raw.length - trimmed.length;
+    const lang = String(ft || "").toLowerCase();
+    if (lang === "lean" || lang === "lean4") {
+      return scanLeanLine(raw, leanState);
+    }
     if (
       trimmed.startsWith("//") ||
       trimmed.startsWith("--") ||
-      (trimmed.startsWith("#") && (ft === "python" || ft === "shell" || ft === "toml" || ft === "yaml" || ft === "make"))
+      (trimmed.startsWith("#") && (lang === "python" || lang === "shell" || lang === "toml" || lang === "yaml" || lang === "make"))
     ) {
       return [indent, TINT.COMMENT, false, trimmed];
-    }
-    if (ft === "lean" && /\bsorry\b/.test(trimmed)) {
-      return [indent, TINT.ALERT, true, trimmed];
     }
     if (/^(pub(\([^)]*\))?\s+)?(struct|enum|trait|class|interface|type|structure|inductive)\b/.test(trimmed)) {
       return [indent, TINT.TYPE, true, trimmed];
@@ -550,10 +684,10 @@
     if (/^(impl|mod|use|import|from|export|namespace)\b/.test(trimmed)) {
       return [indent, TINT.KEYWORD, false, trimmed];
     }
-    if (ft === "toml" && /^\[+[^\]]+\]+/.test(trimmed)) {
+    if (lang === "toml" && /^\[+[^\]]+\]+/.test(trimmed)) {
       return [indent, TINT.TYPE, true, trimmed];
     }
-    if ((ft === "json" || ft === "jsonl" || ft === "yaml" || ft === "toml") && /^("[^"]+"|[A-Za-z0-9_.-]+)\s*[:=]/.test(trimmed)) {
+    if ((lang === "json" || lang === "jsonl" || lang === "yaml" || lang === "toml") && /^("[^"]+"|[A-Za-z0-9_.-]+)\s*[:=]/.test(trimmed)) {
       return [indent, TINT.KEY, false, trimmed];
     }
     return [indent, TINT.PLAIN, false, trimmed];
@@ -747,7 +881,8 @@
             });
           } else {
             stats.codeBlocks++;
-            const classified = codeLines.map((cl) => classifyCodeLine(cl, codeLang));
+            const fenceLeanState = { blockCommentDepth: 0 };
+            const classified = codeLines.map((cl) => classifyCodeLine(cl, codeLang, fenceLeanState));
             blocks.push({
               kind: "code_fence",
               l0: codeL0,
@@ -860,7 +995,12 @@
         l1: n,
         weight: codeLang === "mermaid" ? 7 : 4,
         lang: codeLang || "code",
-        lines: codeLang === "mermaid" ? codeLines : codeLines.map((cl) => classifyCodeLine(cl, codeLang)),
+        lines: codeLang === "mermaid"
+          ? codeLines
+          : (() => {
+              const fenceLeanState = { blockCommentDepth: 0 };
+              return codeLines.map((cl) => classifyCodeLine(cl, codeLang, fenceLeanState));
+            })(),
         text: codeLines[0] ? codeLines[0].trim() : codeLang,
         baseH: Math.max(20, Math.max(1, codeLines.length) * 12.5 + 10),
       });
@@ -874,6 +1014,7 @@
     const blocks = [];
     const metaFields = [];
     const stats = { headings: 0, tables: 0, codeBlocks: 0, images: 0, symbols: 0, alerts: 0 };
+    const leanState = { blockCommentDepth: 0 };
 
     for (let start = 0; start < n; start += CODE_RUN_BLOCK_LINES) {
       const end = Math.min(n, start + CODE_RUN_BLOCK_LINES);
@@ -883,7 +1024,7 @@
       let landmarkText = "";
 
       for (let i = start; i < end; i++) {
-        const entry = classifyCodeLine(rawLines[i], ft);
+        const entry = classifyCodeLine(rawLines[i], ft, leanState);
         classified[i - start] = entry;
         if (entry[2]) {
           hasLandmark = true;
@@ -1042,12 +1183,27 @@
     return { prefix, totalBaseH: Math.max(1, acc) };
   }
 
-  function buildDisplayList(docDesc, rawText) {
+  function computeContentStamp(docDesc, rawText) {
+    const hasRaw = typeof rawText === "string" && rawText.length > 0;
+    const explicitStamp = docDesc && docDesc.contentStamp != null ? String(docDesc.contentStamp) : null;
+    if (explicitStamp) return `${hasRaw ? "full" : "coarse"}:${explicitStamp}`;
+    if (!hasRaw) return `coarse:${(docDesc && docDesc.loc) || 0}`;
+    const len = rawText.length;
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < len; i++) {
+      h ^= rawText.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return `full:${len}:${h.toString(36)}`;
+  }
+
+  function buildDisplayList(docDesc, rawText, precomputedStamp) {
     const t0 = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
     const desc = docDesc || {};
     const kind = inferDocKind(desc);
     const ft = String(desc.ft || (kind === "doc" ? "markdown" : kind)).toLowerCase();
     const hasRaw = typeof rawText === "string" && rawText.length > 0;
+    const contentStamp = precomputedStamp != null ? String(precomputedStamp) : computeContentStamp(desc, rawText);
 
     let parsed;
     let totalLines;
@@ -1076,6 +1232,7 @@
     const dl = {
       schema: SCHEMA_VERSION,
       complete: hasRaw,
+      contentStamp,
       docId: desc.id != null ? String(desc.id) : String(desc.p || desc.path || desc.n || desc.name || "doc"),
       kind,
       ft,
@@ -1188,13 +1345,30 @@
     return MIP_STEPS[MIP_STEPS.length - 1];
   }
 
+  let sharedGraphemeSegmenter = null;
+  function getGraphemeSegmenter() {
+    if (sharedGraphemeSegmenter !== null) return sharedGraphemeSegmenter;
+    if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+      try {
+        sharedGraphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+        return sharedGraphemeSegmenter;
+      } catch (_err) {
+        sharedGraphemeSegmenter = false;
+        return false;
+      }
+    }
+    sharedGraphemeSegmenter = false;
+    return false;
+  }
+
   // Split text into WebKit-safe UTF-16 bounded chunks (<= 65,536 code units),
-  // preferring newline boundaries and never splitting a UTF-16 surrogate pair.
+  // preferring newline boundaries and keeping grapheme clusters & UTF-16 surrogate pairs intact.
   function splitTextChunks(text, maxCodeUnits) {
     const s = String(text || "");
     const maxLen = Math.max(1024, maxCodeUnits || TEXT_NODE_MAX_LENGTH);
     if (s.length <= maxLen) return [s];
 
+    const segmenter = getGraphemeSegmenter();
     const out = [];
     let pos = 0;
     while (pos < s.length) {
@@ -1204,8 +1378,41 @@
         const nl = s.lastIndexOf("\n", end - 1);
         if (nl >= pos) {
           end = nl + 1;
+        } else if (segmenter) {
+          // Walk back to a safe ASCII sync point (including its base char) or chunk start `pos`
+          // so Regional Indicator flag runs and long combining-mark clusters never lose parity.
+          let winStart = end;
+          while (winStart > pos) {
+            const code = s.charCodeAt(winStart - 1);
+            if (code >= 0x20 && code <= 0x7e) break;
+            winStart--;
+          }
+          if (winStart > pos) winStart--;
+          let winEnd = Math.min(s.length, end + 64);
+          while (winEnd < s.length && s.charCodeAt(winEnd) > 0x7e && winEnd - end < 4096) {
+            winEnd++;
+          }
+          const slice = s.slice(winStart, winEnd);
+          let safeEnd = end;
+          for (const seg of segmenter.segment(slice)) {
+            const gStart = winStart + seg.index;
+            const gEnd = gStart + seg.segment.length;
+            if (gStart < end && gEnd > end) {
+              if (gStart > pos) {
+                safeEnd = gStart;
+              } else {
+                // Single grapheme exceeds maxLen: still avoid splitting a UTF-16 surrogate pair
+                const prevCode = s.charCodeAt(end - 1);
+                if (prevCode >= 0xd800 && prevCode <= 0xdbff && end < s.length) {
+                  safeEnd = end - 1;
+                }
+              }
+              break;
+            }
+          }
+          end = safeEnd;
         } else {
-          // Avoid splitting a UTF-16 high/low surrogate pair
+          // Fallback: avoid splitting a UTF-16 high/low surrogate pair
           const prevCode = s.charCodeAt(end - 1);
           if (prevCode >= 0xd800 && prevCode <= 0xdbff && end < s.length) {
             end -= 1;
@@ -1311,10 +1518,13 @@
       inkMid: isDark ? "#bcc4d0" : "#384252",
       inkBody: isDark ? "rgba(226,232,240,0.72)" : "rgba(28,36,48,0.68)",
       inkSketch: isDark ? "rgba(231,235,239,0.22)" : "rgba(18,18,18,0.18)",
-      codeBg: isDark ? "#262b36" : "#f1f4f8",
-      tintColors: isDark
-        ? ["#c8d0dc", "#7c8899", "#b99ff5", "#81bbf2", "#f1807d", "#81bbf2", "#ff7064"]
-        : ["#2d3748", "#6b7685", "#6b35b6", "#245d8f", "#b92733", "#1e5686", "#dc2828"],
+      codeBg: (pal && pal.codeBg) || (isDark ? "#262b36" : "#f1f4f8"),
+      tintColors:
+        (pal && Array.isArray(pal.tintColors) && pal.tintColors.length >= 7)
+          ? pal.tintColors
+          : isDark
+            ? ["#c8d0dc", "#7c8899", "#b99ff5", "#81bbf2", "#f1807d", "#81bbf2", "#ff7064"]
+            : ["#2d3748", "#6b7685", "#6b35b6", "#245d8f", "#b92733", "#1e5686", "#dc2828"],
     };
   }
 
@@ -1356,6 +1566,7 @@
     let frameStartMs = 0;
     let frameRastered = 0;
     let pumpScheduled = false;
+    let pumpRafId = null;
 
     function nowMs() {
       return typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
@@ -1476,7 +1687,8 @@
       const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : null;
       if (!raf) return;
       pumpScheduled = true;
-      raf(() => {
+      pumpRafId = raf(() => {
+        pumpRafId = null;
         pumpScheduled = false;
         const start = nowMs();
         const dirtyCallbacks = new Set();
@@ -1566,13 +1778,26 @@
         return false;
       },
 
-      invalidate() {
+      cancelPending() {
         pendingQueue.clear();
+        if (pumpRafId != null && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(pumpRafId);
+        }
+        pumpRafId = null;
+        pumpScheduled = false;
+      },
+
+      invalidate() {
+        this.cancelPending();
         budget.clearPool("atlas");
         pages.clear();
         slots.clear();
         docFallbacks.clear();
         activePageKey = null;
+      },
+
+      dispose() {
+        this.invalidate();
       },
 
       stats() {
@@ -2289,7 +2514,7 @@
     const budget = (registry && registry.budget) || o.budget || null;
     const telemetry = (registry && registry.telemetry) || null;
     const accentKey = o.accentColor || T.accent;
-    const cacheKey = `${displayList.docId}|${displayList.complete ? 1 : 0}|${cssW}x${cssH}@${dpr}|${lod.hash()}|${T.themeKey}|${accentKey}|${o.isMinimap ? 1 : 0}`;
+    const cacheKey = `${displayList.docId}|${displayList.complete ? 1 : 0}|${displayList.contentStamp || ""}|${cssW}x${cssH}@${dpr}|${lod.hash()}|${T.themeKey}|${accentKey}|${o.isMinimap ? 1 : 0}`;
     const geomMap = registry && registry._fitGeoms;
 
     const t0 = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
@@ -2817,11 +3042,14 @@
     return { surface, bytes: tw * th * 4, rasterMs, wCss, hCss };
   }
 
+  let tileCacheSeq = 0;
+
   function createTileCache(registry, opts) {
     const budget = (registry && registry.budget) || createSurfaceBudget();
     const telemetry = (registry && registry.telemetry) || null;
     const maxTiles = (opts && opts.maxTiles) || MAX_CACHED_TILES;
     const surfaceFactory = opts && opts.surfaceFactory;
+    const scopePrefix = `tc${++tileCacheSeq}|`;
     const activeKeys = []; // FIFO/LRU secondary count cap <= maxTiles
 
     function removeTrackedKey(key) {
@@ -2837,7 +3065,7 @@
         const dpr = resolveDevicePixelRatio((extraOpts && extraOpts.dpr) || (lodPolicy && lodPolicy.dpr));
         const lod = lodPolicy || createLodPolicy("retina", dpr);
         const accent = (extraOpts && extraOpts.accentColor) || T.accent;
-        const key = `${displayList.docId}|${displayList.complete ? 1 : 0}|w${Math.round(tileCssW)}|b${zoomBucket}|t${tileIdx}|${lod.hash()}|${T.themeKey}|${accent}`;
+        const key = `${scopePrefix}${displayList.docId}|${displayList.complete ? 1 : 0}|${displayList.contentStamp || ""}|w${Math.round(tileCssW)}|b${zoomBucket}|t${tileIdx}|${lod.hash()}|${T.themeKey}|${accent}`;
 
         const cached = budget.get("tile", key);
         if (cached) {
@@ -2876,8 +3104,11 @@
       },
 
       clear() {
+        const owned = activeKeys.slice();
         activeKeys.length = 0;
-        budget.clearPool("tile");
+        for (let i = 0; i < owned.length; i++) {
+          budget.delete("tile", owned[i]);
+        }
       },
     };
   }
@@ -2899,6 +3130,7 @@
     let userScrollingUntil = 0;
     let dragging = false;
     let prefetchRaf = null;
+    let disposed = false;
     let lastVisibleTiles = 0;
     let lastCompositeMs = 0;
 
@@ -2946,7 +3178,7 @@
     }
 
     function composite(allowPrefetch) {
-      if (!displayList || !ctx) return;
+      if (disposed || !displayList || !ctx) return;
       const viewW = Math.max(120, Math.floor(scroller.clientWidth || 256));
       const viewH = Math.max(160, Math.floor(scroller.clientHeight || 560));
       const dpr = resolveDevicePixelRatio(lodPolicy && lodPolicy.dpr);
@@ -3015,10 +3247,10 @@
 
       // Schedule 1 overscan tile above and below on next idle frame
       if (allowPrefetch && typeof requestAnimationFrame === "function") {
-        if (prefetchRaf != null) cancelAnimationFrame(prefetchRaf);
+        if (prefetchRaf != null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(prefetchRaf);
         prefetchRaf = requestAnimationFrame(() => {
           prefetchRaf = null;
-          if (!displayList) return;
+          if (disposed || !displayList) return;
           if (firstTile > 0) {
             tileCache.getTile(displayList, firstTile - 1, viewW, bucket, theme, lodPolicy, { dpr, accentColor });
           }
@@ -3098,7 +3330,8 @@
 
     return {
       setDoc(dl, docOpts) {
-        const sameDoc = displayList && dl && displayList.docId === dl.docId;
+        if (disposed) return;
+        const sameDoc = displayList && dl && displayList.docId === dl.docId && displayList.contentStamp === dl.contentStamp;
         displayList = dl;
         if (docOpts && docOpts.accentColor) accentColor = docOpts.accentColor;
         if (docOpts && docOpts.theme) theme = resolveTheme(docOpts.theme);
@@ -3109,6 +3342,7 @@
       },
 
       setZoom(nextZoom, anchorLine) {
+        if (disposed) return;
         const clamped = Math.max(0.15, Math.min(0.85, nextZoom || 0.34));
         const anchor =
           anchorLine != null
@@ -3129,17 +3363,20 @@
       },
 
       setLodPolicy(policy) {
+        if (disposed) return;
         lodPolicy = policy || createLodPolicy("retina");
         composite(true);
       },
 
       setTheme(nextTheme, nextAccent) {
+        if (disposed) return;
         theme = resolveTheme(nextTheme);
         if (nextAccent) accentColor = nextAccent;
         composite(true);
       },
 
       setLineWindow(win) {
+        if (disposed) return;
         lineWindow = win || lineWindow;
         if (displayList && Date.now() > userScrollingUntil && !dragging) {
           const vy0 = displayList.lineToY(lineWindow.topLine, zoom);
@@ -3154,6 +3391,7 @@
       },
 
       resize() {
+        if (disposed) return;
         syncSpacer();
         composite(true);
       },
@@ -3169,11 +3407,18 @@
         };
       },
 
-      destroy() {
-        if (prefetchRaf != null) {
+      cancelPending() {
+        if (prefetchRaf != null && typeof cancelAnimationFrame === "function") {
           cancelAnimationFrame(prefetchRaf);
-          prefetchRaf = null;
         }
+        prefetchRaf = null;
+        dragging = false;
+      },
+
+      dispose() {
+        if (disposed) return;
+        disposed = true;
+        this.cancelPending();
         scroller.removeEventListener("scroll", onScroll);
         scroller.removeEventListener("wheel", onWheel);
         scroller.removeEventListener("mousedown", onMouseDown);
@@ -3183,7 +3428,12 @@
         tileCache.clear();
         releaseCanvasBackingStore(canvas);
         displayList = null;
-        container.innerHTML = "";
+        if (scroller.parentNode) scroller.parentNode.removeChild(scroller);
+        if (hoverTag.parentNode) hoverTag.parentNode.removeChild(hoverTag);
+      },
+
+      destroy() {
+        this.dispose();
       },
     };
   }
@@ -3214,8 +3464,7 @@
 
     function getDisplayList(docDesc, rawText) {
       const id = docDesc && docDesc.id != null ? String(docDesc.id) : String((docDesc && (docDesc.p || docDesc.path || docDesc.n || docDesc.name)) || "doc");
-      const hasRaw = typeof rawText === "string" && rawText.length > 0;
-      const stamp = hasRaw ? `full:${rawText.length}` : `coarse:${(docDesc && docDesc.loc) || 0}`;
+      const stamp = computeContentStamp(docDesc, rawText);
       const key = `${id}|${stamp}`;
 
       const cached = displayLists.get(key);
@@ -3226,7 +3475,7 @@
         return cached;
       }
 
-      const dl = buildDisplayList(docDesc, rawText);
+      const dl = buildDisplayList(docDesc, rawText, stamp);
       telemetry.displayListMisses++;
       telemetry.lastParseMs = dl.parseMs;
 
@@ -3263,6 +3512,13 @@
         fitGeoms.clear();
         atlas.invalidate();
         budget.clearAll();
+      },
+
+      dispose() {
+        atlas.dispose();
+        displayLists.clear();
+        fitGeoms.clear();
+        budget.dispose();
       },
     };
   }

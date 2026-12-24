@@ -619,3 +619,403 @@ test("Tooltip builders escape HTML metacharacters in repository filenames and la
     else globalThis.AtlasViews = savedGlobal.AtlasViews;
   }
 });
+
+test("Lean 4 DisplayList parses multi-line docstrings, inline comments, strings, primed sorry', attributes, and subtype // (A4)", () => {
+  const leanSrc = [
+    "module",
+    "public meta import Mathlib.Algebra.Ring.Basic",
+    "import all Mathlib.Init",
+    "/-!",
+    "  # Algebra Module Docstring",
+    "  Do not use sorry or theorem fake inside docs",
+    "-/",
+    "namespace Mathlib.Demo",
+    "@[simp]",
+    "private noncomputable def evalNorm (x : Nat) : Nat := x",
+    "@[simp] theorem inline_attr_thm : True := trivial",
+    "@[ext] structure SubtypeBox where",
+    "  val : { x : Nat // x > 0 }",
+    "protected class HasTower (α : Type*) where",
+    "  level : Nat",
+    "scoped instance : HasTower Nat := ⟨0⟩",
+    "def inlineBlockComment := /- sorry -/ 42",
+    'def stringWithSorry := "do not use sorry"',
+    "def sorry' := 1",
+    "-- note: avoid sorry in finished proofs",
+    "theorem primed_thm' (n : Nat) : n = n := by",
+    "  sorry",
+    "end Mathlib.Demo",
+  ].join("\n");
+
+  const dl = VizDoc.buildDisplayList(
+    { id: "Mathlib/Demo.lean", name: "Demo.lean", path: "Mathlib/Demo.lean", kind: "code", ft: "lean4" },
+    leanSrc
+  );
+  assert.equal(dl.schema, "vizdoc-ir/1");
+  assert.equal(dl.totalLines, 23);
+  const allLines = dl.blocks.flatMap((b) => b.lines || []);
+  assert.equal(allLines.length, 23);
+
+  assert.equal(allLines[0][1], VizDoc.TINT.KEYWORD); // module
+  assert.equal(allLines[1][1], VizDoc.TINT.KEYWORD); // public meta import
+  // Multi-line /-! ... -/ docstring lines 4..7 must ALL be COMMENT with zero false alerts/landmarks
+  for (const li of [3, 4, 5, 6]) {
+    assert.equal(allLines[li][1], VizDoc.TINT.COMMENT, `docstring line ${li + 1} must be COMMENT`);
+    assert.equal(allLines[li][2], false, `docstring line ${li + 1} must not be landmark`);
+  }
+  assert.equal(allLines[8][1], VizDoc.TINT.KEYWORD);  // standalone @[simp]
+  assert.equal(allLines[9][1], VizDoc.TINT.FN);       // private noncomputable def
+  assert.equal(allLines[9][2], true);
+  assert.equal(allLines[10][1], VizDoc.TINT.FN);      // @[simp] theorem inline_attr_thm
+  assert.equal(allLines[10][2], true);
+  assert.equal(allLines[11][1], VizDoc.TINT.TYPE);    // @[ext] structure SubtypeBox
+  assert.equal(allLines[11][2], true);
+  assert.equal(allLines[12][1], VizDoc.TINT.PLAIN);   // subtype // must NOT be COMMENT
+  assert.equal(allLines[13][1], VizDoc.TINT.TYPE);    // protected class
+  assert.equal(allLines[15][1], VizDoc.TINT.FN);      // scoped instance
+  assert.equal(allLines[16][1], VizDoc.TINT.FN);      // /- sorry -/ must NOT be ALERT
+  assert.equal(allLines[17][1], VizDoc.TINT.FN);      // "do not use sorry" must NOT be ALERT
+  assert.equal(allLines[18][1], VizDoc.TINT.FN);      // primed sorry' must NOT be ALERT
+  assert.equal(allLines[19][1], VizDoc.TINT.COMMENT); // -- sorry comment must NOT be ALERT
+  assert.equal(allLines[21][1], VizDoc.TINT.ALERT);   // real sorry -> ALERT
+  assert.equal(allLines[21][2], true);
+  assert.equal(dl.meta.stats.alerts, 1, "exactly one real sorry alert expected");
+});
+
+test("splitTextChunks preserves ZWJ emoji, Regional Indicator flag parity, long combining runs, and surrogate safety (A5)", () => {
+  const family = "👨‍👩‍👧‍👦";
+  const accented = "e\u0301";
+  const text1 = "a".repeat(1020) + family + "b".repeat(50);
+  const chunks1 = VizDoc.splitTextChunks(text1, 1024);
+  assert.equal(chunks1.join(""), text1);
+  assert.equal(chunks1.length, 2);
+  assert.ok(chunks1[1].startsWith(family));
+
+  const text2 = "x".repeat(1023) + accented + "y".repeat(40);
+  const chunks2 = VizDoc.splitTextChunks(text2, 1024);
+  assert.equal(chunks2.join(""), text2);
+  assert.ok(chunks2[1].startsWith(accented));
+
+  // Regional Indicator parity ("🇺🇸".repeat(400) at maxLen = 1026 must never tear a flag pair)
+  const flags = "🇺🇸".repeat(400);
+  const flagChunks = VizDoc.splitTextChunks(flags, 1026);
+  assert.equal(flagChunks.join(""), flags);
+  for (const ch of flagChunks) {
+    assert.equal(ch.length % 4, 0, `flag chunk length ${ch.length} tore a Regional Indicator pair`);
+    assert.ok(ch.startsWith("🇺🇸") && ch.endsWith("🇺🇸"));
+  }
+
+  // Long combining-mark cluster (>64 code units) straddling boundary stays whole
+  const longCluster = "a" + "\u0301".repeat(80);
+  const text3 = "z".repeat(1000) + longCluster + "q".repeat(40);
+  const chunks3 = VizDoc.splitTextChunks(text3, 1024);
+  assert.equal(chunks3.join(""), text3);
+  assert.ok(chunks3[1].startsWith(longCluster), "80-mark combining cluster must stay whole");
+
+  // Single grapheme exceeding maxLen still avoids splitting a UTF-16 surrogate pair
+  const hugeEmojiCluster = "👨" + "\u200d👩".repeat(400);
+  const hugeChunks = VizDoc.splitTextChunks(hugeEmojiCluster, 1024);
+  assert.equal(hugeChunks.join(""), hugeEmojiCluster);
+  for (const ch of hugeChunks) {
+    const last = ch.charCodeAt(ch.length - 1);
+    assert.ok(!(last >= 0xd800 && last <= 0xdbff), "must not end chunk with lone high surrogate");
+  }
+});
+
+test("Full-content stamp invalidates DisplayList, FitStrip, and TileCache on middle-offset same-length edits (A2)", () => {
+  const reg = VizDoc.createRegistry();
+  const baseA = "x".repeat(400) + "ALPHA" + "y".repeat(1595);
+  const baseB = "x".repeat(400) + "OMEGA" + "y".repeat(1595);
+  assert.equal(baseA.length, baseB.length);
+
+  const dlA = reg.getDisplayList({ id: "big.rs", name: "big.rs", kind: "code", ft: "rust" }, baseA);
+  const dlB = reg.getDisplayList({ id: "big.rs", name: "big.rs", kind: "code", ft: "rust" }, baseB);
+  assert.notEqual(dlA, dlB, "middle-offset same-length mutation must compile fresh DisplayList");
+  assert.notEqual(dlA.contentStamp, dlB.contentStamp);
+
+  // Verify FitStrip & TileCache both treat mutated content as a cache miss (no stale bitmap)
+  const lod = VizDoc.createLodPolicy("retina", 2);
+  const dst = createMockSurface(148, 240);
+  const f1 = VizDoc.renderFitStrip(dst, dlA, { isDark: false }, lod, { width: 148, height: 240, dpr: 2, registry: reg, surfaceFactory: createMockSurface });
+  const f2 = VizDoc.renderFitStrip(dst, dlB, { isDark: false }, lod, { width: 148, height: 240, dpr: 2, registry: reg, surfaceFactory: createMockSurface });
+  assert.equal(f1.cacheHit, false);
+  assert.equal(f2.cacheHit, false, "FitStrip must not serve stale bitmap after content mutation");
+
+  const tc = VizDoc.createTileCache(reg, { maxTiles: 8, surfaceFactory: createMockSurface });
+  const zb = VizDoc.quantizeZoomBucket(0.4);
+  const t1 = tc.getTile(dlA, 0, 260, zb, { isDark: false }, lod, { dpr: 2 });
+  const t2 = tc.getTile(dlB, 0, 260, zb, { isDark: false }, lod, { dpr: 2 });
+  assert.equal(t1.cacheHit, false);
+  assert.equal(t2.cacheHit, false, "TileCache must not serve stale tile after content mutation");
+
+  // Explicit contentStamp override
+  const s1 = reg.getDisplayList({ id: "stamped.md", kind: "doc", ft: "markdown", contentStamp: "v1" }, "# Stamp One\n");
+  const s1Hit = reg.getDisplayList({ id: "stamped.md", kind: "doc", ft: "markdown", contentStamp: "v1" }, "# Stamp One\n");
+  const s2 = reg.getDisplayList({ id: "stamped.md", kind: "doc", ft: "markdown", contentStamp: "v2" }, "# Stamp Two\n");
+  assert.equal(s1, s1Hit);
+  assert.notEqual(s1, s2);
+});
+
+test("LodPolicy.toJSON() round-trips cleanly through createLodPolicy with identical hash", () => {
+  const original = VizDoc.createLodPolicy("retina", 2.5);
+  original.setRule("heading", { sketchPhysPx: 1.9, textPhysPx: 4.7 });
+  original.setRule("table", { sketchPhysPx: 2.2, textPhysPx: 5.1 });
+  const snap = original.toJSON();
+  const restored = VizDoc.createLodPolicy(snap);
+  assert.equal(restored.hash(), original.hash());
+  assert.equal(restored.dpr, 2.5);
+  assert.equal(restored.rules.heading.textPhysPx, 4.7);
+  assert.equal(restored.rules.table.textPhysPx, 5.1);
+});
+
+test("CardAtlas cancelPending() cancels scheduled rAF and double dispose() is idempotent (A9)", () => {
+  const savedRaf = globalThis.requestAnimationFrame;
+  const savedCancel = globalThis.cancelAnimationFrame;
+  const cancelledIds = [];
+  let nextRafId = 100;
+  try {
+    globalThis.requestAnimationFrame = () => ++nextRafId;
+    globalThis.cancelAnimationFrame = (id) => cancelledIds.push(id);
+
+    const reg = VizDoc.createRegistry({
+      atlasOpts: { pageSize: 256, frameBudgetMs: 0, surfaceFactory: createMockSurface },
+    });
+    const atlas = reg.getAtlas();
+    const dst = createMockSurface(256, 256);
+    const ctx = dst.getContext("2d");
+
+    atlas.beginFrame(1.0, "plate02");
+    for (let i = 0; i < 10; i++) {
+      atlas.drawCard(ctx, 0, 0, 60, 80, `k:${i}`, 1.0, `k:${i}|m1`, 2, (c) => c.fillRect(0, 0, 60, 80));
+    }
+    assert.ok(atlas.stats().pending > 0);
+    atlas.cancelPending();
+    assert.equal(atlas.stats().pending, 0, "cancelPending clears pending queue");
+    assert.equal(cancelledIds.length, 1, "cancelPending must invoke cancelAnimationFrame(pumpRafId)");
+    assert.ok(atlas.stats().pages > 0, "cancelPending preserves already-rastered atlas pages");
+
+    reg.dispose();
+    reg.dispose();
+    const tel = reg.getTelemetry();
+    assert.equal(tel.displayListCount, 0);
+    assert.equal(tel.atlas.pages, 0);
+    assert.equal(tel.atlas.slots, 0);
+    assert.equal(tel.budget.totalBytes, 0);
+  } finally {
+    if (savedRaf === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = savedRaf;
+    if (savedCancel === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = savedCancel;
+  }
+});
+
+test("ESM facade vizdoc.mjs exports every single standalone VizDoc symbol (A9)", async () => {
+  const esm = await import(new URL("./vizdoc.mjs", import.meta.url).href);
+  assert.equal(esm.SCHEMA_VERSION, "vizdoc-ir/1");
+  assert.equal(esm.default, VizDoc);
+  const expectedKeys = Object.keys(VizDoc).sort();
+  const actualKeys = Object.keys(esm).filter((k) => k !== "default").sort();
+  assert.deepEqual(actualKeys, expectedKeys, "vizdoc.mjs named exports must match vizdoc.js 1:1");
+});
+
+test("Staged handoff: disposing one TileCache preserves sibling TileCache tiles in shared Registry (A1)", () => {
+  const reg = VizDoc.createRegistry();
+  const lod = VizDoc.createLodPolicy("retina", 2);
+  const dlA = reg.getDisplayList({ id: "viewA.md", kind: "doc", ft: "markdown" }, "# View A\n\nBody A.\n");
+  const dlB = reg.getDisplayList({ id: "viewB.md", kind: "doc", ft: "markdown" }, "# View B\n\nBody B.\n");
+  const cacheA = VizDoc.createTileCache(reg, { maxTiles: 8, surfaceFactory: createMockSurface });
+  const cacheB = VizDoc.createTileCache(reg, { maxTiles: 8, surfaceFactory: createMockSurface });
+  const zb = VizDoc.quantizeZoomBucket(0.4);
+
+  cacheA.getTile(dlA, 0, 240, zb, { isDark: false }, lod, { dpr: 2 });
+  cacheB.getTile(dlB, 0, 240, zb, { isDark: false }, lod, { dpr: 2 });
+  assert.equal(reg.budget.stats().tileCount, 2);
+
+  // Disposing view A must release ONLY view A's tiles and preserve view B's tile intact
+  cacheA.clear();
+  assert.equal(cacheA.activeCount(), 0);
+  assert.equal(cacheB.activeCount(), 1);
+  assert.equal(reg.budget.stats().tileCount, 1, "sibling TileCache entry must survive peer clear()");
+  const hitB = cacheB.getTile(dlB, 0, 240, zb, { isDark: false }, lod, { dpr: 2 });
+  assert.equal(hitB.cacheHit, true);
+
+  cacheB.clear();
+  assert.equal(reg.budget.stats().tileCount, 0);
+});
+
+test("mountTileRibbon & metabrowser plugin adapter handle null loadText, post-dispose guards, and sibling DOM isolation (A1, A6)", async () => {
+  // Lightweight mock DOM covering mountTileRibbon + metabrowser-plugin-example/index.js
+  function makeEl(tag) {
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      className: "",
+      style: {},
+      children: [],
+      parentNode: null,
+      scrollTop: 0,
+      clientWidth: 260,
+      clientHeight: 520,
+      offsetHeight: 520,
+      textContent: "",
+      value: "38",
+      attrs: {},
+      listeners: new Map(),
+      classList: {
+        _set: new Set(),
+        add(c) { this._set.add(c); },
+        remove(c) { this._set.delete(c); },
+        contains(c) { return this._set.has(c); },
+      },
+      setAttribute(k, v) { this.attrs[k] = v; },
+      appendChild(child) {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      },
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) this.children.splice(idx, 1);
+        child.parentNode = null;
+        return child;
+      },
+      replaceChildren(...nodes) {
+        for (const c of this.children.slice()) this.removeChild(c);
+        for (const n of nodes) this.appendChild(n);
+      },
+      addEventListener(type, fn) {
+        if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+        this.listeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        const set = this.listeners.get(type);
+        if (set) set.delete(fn);
+      },
+      getBoundingClientRect() { return { left: 0, top: 0, width: 260, height: 520 }; },
+      getContext(kind) {
+        if (tag === "canvas" && kind === "2d") return createMockSurface(260, 520).getContext("2d");
+        return null;
+      },
+      set innerHTML(_v) {
+        for (const c of this.children.slice()) this.removeChild(c);
+      },
+    };
+    return el;
+  }
+
+  const saved = {
+    document: globalThis.document,
+    window: globalThis.window,
+    getComputedStyle: globalThis.getComputedStyle,
+    VizDoc: globalThis.VizDoc,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+  };
+  let rafCount = 0;
+  let cancelCount = 0;
+  try {
+    globalThis.VizDoc = VizDoc;
+    globalThis.requestAnimationFrame = () => ++rafCount;
+    globalThis.cancelAnimationFrame = () => { cancelCount++; };
+    globalThis.window = {
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    globalThis.document = {
+      documentElement: { dataset: { theme: "light" } },
+      createElement: (tag) => makeEl(tag),
+    };
+    globalThis.getComputedStyle = () => ({ getPropertyValue: () => "" });
+
+    // 1. mountTileRibbon post-dispose guard and sibling DOM preservation (A1)
+    const reg = VizDoc.createRegistry();
+    const host = makeEl("div");
+    const ribbon = VizDoc.mountTileRibbon(host, { registry: reg });
+    const dl = reg.getDisplayList({ id: "doc.md", kind: "doc", ft: "markdown" }, "# Hello\n\nWorld.\n");
+    ribbon.setDoc(dl);
+    assert.ok(reg.budget.stats().tileCount >= 1);
+
+    // Simulate incoming staged view mounting a sibling node into host BEFORE old ribbon disposes
+    const sibling = makeEl("div");
+    host.appendChild(sibling);
+    const rafBeforeDispose = rafCount;
+    ribbon.dispose();
+    assert.equal(sibling.parentNode, host, "dispose() must preserve sibling replacement nodes");
+    assert.equal(reg.budget.stats().tileCount, 0);
+
+    // Post-dispose method calls must be strict no-ops (zero tiles reallocated, zero new rAF)
+    ribbon.setDoc(dl);
+    ribbon.setZoom(0.6);
+    ribbon.resize();
+    assert.equal(reg.budget.stats().tileCount, 0, "post-dispose setDoc/setZoom must not reallocate tiles");
+    assert.equal(rafCount, rafBeforeDispose, "post-dispose calls must not schedule new rAF");
+
+    // 2. metabrowser-plugin-example/index.js handles null loadText & sibling isolation (A6)
+    const pluginMod = await import(new URL("./metabrowser-plugin-example/index.js", import.meta.url).href);
+    const views = new Map();
+    const mb = { registerView(kind, id, def) { views.set(`${kind}:${id}`, def); } };
+    const api = pluginMod.default(mb);
+    assert.ok(api && views.has("source:vizdoc-ribbon"));
+
+    const container = makeEl("div");
+    const handle = views.get("source:vizdoc-ribbon").render(container, {
+      path: "src/empty%25file.lean",
+      loadText: async () => null,
+    });
+    await handle.ready; // Must NOT throw on null loadText
+    const nextViewNode = makeEl("div");
+    container.appendChild(nextViewNode);
+    handle.cancelPending();
+    handle.dispose();
+    handle.dispose(); // Idempotent
+    assert.equal(nextViewNode.parentNode, container, "plugin dispose() must not clear incoming replacement view");
+    assert.ok(cancelCount >= 1);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  }
+});
+
+test("100-cycle soak test across Registry, CardAtlas, FitStrip, and TileCache leaves zero leaked VRAM", () => {
+  const reg = VizDoc.createRegistry({
+    budgetLimits: { atlasBytes: 4 * 1024 * 1024, tileBytes: 4 * 1024 * 1024, fitBytes: 2 * 1024 * 1024 },
+    atlasOpts: { pageSize: 256, frameBudgetMs: 100, surfaceFactory: createMockSurface },
+  });
+  const tileCache = VizDoc.createTileCache(reg, { maxTiles: 8, surfaceFactory: createMockSurface });
+  const lod = VizDoc.createLodPolicy("retina", 2);
+  const dst = createMockSurface(200, 300);
+  const dstCtx = dst.getContext("2d");
+
+  let peakTotalBytes = 0;
+  for (let cycle = 0; cycle < 100; cycle++) {
+    const md = `# Cycle ${cycle}\n\n## Section A\n\n` + "Body line of prose.\n".repeat(120);
+    const dl = reg.getDisplayList({ id: `soak-${cycle}.md`, name: `soak-${cycle}.md`, kind: "doc", ft: "markdown" }, md);
+    reg.getAtlas().beginFrame(1.0, "soak");
+    reg.getAtlas().drawCard(dstCtx, 0, 0, 64, 96, `soak-${cycle}`, 1.0, `soak-${cycle}|m1`, 2, (c) => c.fillRect(0, 0, 64, 96));
+    VizDoc.renderFitStrip(dst, dl, { isDark: cycle % 2 === 1 }, lod, {
+      width: 148,
+      height: 240,
+      dpr: 2,
+      registry: reg,
+      surfaceFactory: createMockSurface,
+    });
+    const zb = VizDoc.quantizeZoomBucket(0.25 + (cycle % 5) * 0.1);
+    tileCache.getTile(dl, 0, 260, zb, { isDark: false }, lod, { dpr: 2 });
+
+    const st = reg.budget.stats();
+    peakTotalBytes = Math.max(peakTotalBytes, st.totalBytes);
+    assert.ok(st.atlasBytes <= st.caps.atlas, `atlas cap exceeded on cycle ${cycle}`);
+    assert.ok(st.tileBytes <= st.caps.tile, `tile cap exceeded on cycle ${cycle}`);
+    assert.ok(st.fitBytes <= st.caps.fit, `fit cap exceeded on cycle ${cycle}`);
+    assert.ok(tileCache.activeCount() <= 8, `tile ceiling exceeded on cycle ${cycle}`);
+  }
+
+  assert.ok(peakTotalBytes > 0);
+  tileCache.clear();
+  reg.dispose();
+  assert.equal(tileCache.activeCount(), 0);
+  assert.equal(reg.budget.stats().totalBytes, 0, "all GPU VRAM bytes must be zero after dispose()");
+  assert.equal(reg.getTelemetry().displayListCount, 0);
+});
