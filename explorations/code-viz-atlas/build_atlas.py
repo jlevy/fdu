@@ -12,14 +12,28 @@ import json
 import os
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
-import atlas_data  # noqa: E402
-import extract_fdu_graph  # noqa: E402
+
+if TYPE_CHECKING:
+    from . import atlas_data, extract_fdu_graph
+
+    def write_text_atomic(
+        path: str | os.PathLike[str],
+        data: str,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+    ) -> None: ...
+else:
+    import atlas_data
+    import extract_fdu_graph
 
 DEFAULT_OUT_PATH = HERE / "dist" / "deep-code-viz-atlas.html"
 DEFAULT_FIXTURES_DIR = HERE / "fixtures"
@@ -56,34 +70,70 @@ def build_embedded_font_css(fonts_dir: Path | None) -> str:
     if fonts_dir is None or not fonts_dir.is_dir():
         return ""
     specs = [
-        ("KPress Quotes", "normal", "400", "woff2", "kpress-quotes.woff2",
-         "U+0022, U+0027, U+2018, U+2019, U+201C, U+201D"),
-        ("Source Sans 3 Variable", "normal", "200 900", "woff2-variations", "source-sans-3-latin-wght-normal.woff2",
-         "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD"),
-        ("Source Sans 3 Variable", "italic", "200 900", "woff2-variations", "source-sans-3-latin-wght-italic.woff2",
-         "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD"),
-        ("PT Serif", "normal", "400", "woff2", "pt-serif-latin-400-normal.woff2",
-         "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD"),
-        ("PT Serif", "normal", "700", "woff2", "pt-serif-latin-700-normal.woff2",
-         "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD"),
-        ("PT Serif", "italic", "400", "woff2", "pt-serif-latin-400-italic.woff2",
-         "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD"),
+        (
+            "KPress Quotes",
+            "normal",
+            "400",
+            "woff2",
+            "kpress-quotes.woff2",
+            "U+0022, U+0027, U+2018, U+2019, U+201C, U+201D",
+        ),
+        (
+            "Source Sans 3 Variable",
+            "normal",
+            "200 900",
+            "woff2-variations",
+            "source-sans-3-latin-wght-normal.woff2",
+            "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD",
+        ),
+        (
+            "Source Sans 3 Variable",
+            "italic",
+            "200 900",
+            "woff2-variations",
+            "source-sans-3-latin-wght-italic.woff2",
+            "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD",
+        ),
+        (
+            "PT Serif",
+            "normal",
+            "400",
+            "woff2",
+            "pt-serif-latin-400-normal.woff2",
+            "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD",
+        ),
+        (
+            "PT Serif",
+            "normal",
+            "700",
+            "woff2",
+            "pt-serif-latin-700-normal.woff2",
+            "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD",
+        ),
+        (
+            "PT Serif",
+            "italic",
+            "400",
+            "woff2",
+            "pt-serif-latin-400-italic.woff2",
+            "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD",
+        ),
     ]
-    blocks = []
+    blocks: list[str] = []
     for fam, style, weight, fmt, fname, urange in specs:
         fp = fonts_dir / fname
         if not fp.exists():
             continue
         b64 = base64.b64encode(fp.read_bytes()).decode("ascii")
         blocks.append(
-            f'@font-face {{\n'
+            f"@font-face {{\n"
             f'  font-family: "{fam}";\n'
-            f'  font-style: {style};\n'
-            f'  font-weight: {weight};\n'
-            f'  font-display: block;\n'
+            f"  font-style: {style};\n"
+            f"  font-weight: {weight};\n"
+            f"  font-display: block;\n"
             f'  src: url("data:font/woff2;base64,{b64}") format("{fmt}");\n'
-            f'  unicode-range: {urange};\n'
-            f'}}'
+            f"  unicode-range: {urange};\n"
+            f"}}"
         )
     return "\n".join(blocks)
 
@@ -219,7 +269,7 @@ __CSS__
       <div class="ht-title" id="ht-title"></div>
       <div class="ht-pin-row">
         <span class="ht-pin-badge" id="ht-pin-badge">Pinned</span>
-        <button type="button" class="ht-unpin-btn" id="ht-unpin-btn" title="Unpin preview (Esc)">×</button>
+        <button type="button" class="ht-unpin-btn" id="ht-unpin-btn" title="Unpin preview (Esc)">&times;</button>
       </div>
     </div>
     <div class="ht-path" id="ht-path"></div>
@@ -232,7 +282,7 @@ __CSS__
 
 <!-- Continuous FLIP-Expanded Full-Height Source / Document / Data Reader -->
 <div class="reader-bg" id="reader-bg">
-  <div class="reader-card" id="reader-card" role="dialog" aria-label="Full file content reader">
+  <div class="reader-card" id="reader-card" role="dialog" aria-modal="true" aria-label="Full file content reader">
     <div class="reader-head">
       <div style="min-width:0">
         <div class="reader-title-row">
@@ -263,7 +313,7 @@ __CSS__
           </div>
         </div>
         <div class="rail-zoom-bar" id="rail-zoom-bar" style="display:none">
-          <button type="button" class="rail-zbtn" id="ribbon-z-out" title="Zoom out Ribbon">−</button>
+          <button type="button" class="rail-zbtn" id="ribbon-z-out" title="Zoom out Ribbon">&minus;</button>
           <input type="range" class="rail-zslider" id="ribbon-z-slider" min="15" max="85" value="34" aria-label="TileRibbon zoom percent" />
           <button type="button" class="rail-zbtn" id="ribbon-z-in" title="Zoom in Ribbon">+</button>
           <span class="rail-zpct" id="ribbon-z-pct">34%</span>
@@ -285,9 +335,9 @@ __CSS__
   <div class="vd-head">
     <div>
       <div class="vd-title">VizDoc LOD &amp; Perf Inspector</div>
-      <div class="vd-sub" id="vd-dpr-readout">physPx = cssPx × zoom × dpr</div>
+      <div class="vd-sub" id="vd-dpr-readout">physPx = cssPx &times; zoom &times; dpr</div>
     </div>
-    <button type="button" class="ht-unpin-btn" id="vd-close-btn" title="Close inspector">×</button>
+    <button type="button" class="ht-unpin-btn" id="vd-close-btn" title="Close inspector">&times;</button>
   </div>
   <div class="vd-presets" role="group" aria-label="LOD presets">
     <button type="button" class="btn vd-preset-btn is-active" data-vd-preset="retina">Retina Text</button>
@@ -299,7 +349,7 @@ __CSS__
 </aside>
 
 <!-- Full-Screen Plate Focus Modal -->
-<div class="modal-bg" id="modal-bg">
+<div class="modal-bg" id="modal-bg" role="dialog" aria-modal="true" aria-label="Plate focus view">
   <div class="modal-card">
     <div class="modal-head">
       <div>
@@ -335,10 +385,14 @@ def build_atlas(
     content_mode: str = "full",
 ) -> Path:
     """Build the self-contained 13-plate HTML atlas atomically."""
-    scripts_dir = str(REPO_ROOT / "scripts")
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    from atomic_write import write_text_atomic  # noqa: PLC0415
+    if content_mode not in ("full", "none"):
+        raise ValueError(f"Invalid content_mode {content_mode!r}; expected 'full' or 'none'")
+
+    if not TYPE_CHECKING:
+        scripts_dir = str(REPO_ROOT / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from atomic_write import write_text_atomic
 
     needed = (fixtures_dir / "fdu-repo.graph.json", fixtures_dir / "fdu-crates.graph.json")
     if refresh_fixtures or not all(p.is_file() for p in needed):
@@ -351,12 +405,23 @@ def build_atlas(
         archive = atlas_data.build_content_archive(datasets, repo_root=repo_root)
         archive_count = len(archive)
         raw_archive = json.dumps(archive, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        content_gz_b64 = base64.b64encode(gzip.compress(raw_archive, compresslevel=4)).decode("ascii")
+        content_gz_b64 = base64.b64encode(
+            gzip.compress(raw_archive, compresslevel=4, mtime=0)
+        ).decode("ascii")
 
     resolved_fonts = discover_fonts_dir(fonts_dir)
     font_css = build_embedded_font_css(resolved_fonts)
     css = (font_css + "\n\n" if font_css else "") + (HERE / "atlas.css").read_text(encoding="utf-8")
-    js_files = ("vizdoc.js", "tooltip_dock.js", "canvas_motion.js", "atlas_views_a.js", "atlas_views_b.js", "atlas_views_c.js", "atlas_views_d.js", "atlas_app.js")
+    js_files = (
+        "vizdoc.js",
+        "tooltip_dock.js",
+        "canvas_motion.js",
+        "atlas_views_a.js",
+        "atlas_views_b.js",
+        "atlas_views_c.js",
+        "atlas_views_d.js",
+        "atlas_app.js",
+    )
     js = "\n\n".join((HERE / fn).read_text(encoding="utf-8") for fn in js_files)
     data_json = escape_json_script(json.dumps(datasets, separators=(",", ":")))
 
@@ -394,19 +459,49 @@ def build_atlas(
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(out_path, html, encoding="utf-8")
-    font_note = f"embedded fonts from {resolved_fonts.name}/" if font_css else "system font stack"
-    content_note = f"{archive_count:,} full files gzipped ({len(content_gz_b64) / 1024:.0f} KiB b64)" if archive_count else "outline-only"
-    print(f"Deep Viz Atlas built: {out_path} ({len(html.encode('utf-8')) / 1024:.1f} KiB raw, {content_note}, {font_note})")
+    font_note = (
+        f"embedded fonts from {resolved_fonts.name}/"
+        if font_css and resolved_fonts is not None
+        else "system font stack"
+    )
+    content_note = (
+        f"{archive_count:,} full files gzipped ({len(content_gz_b64) / 1024:.0f} KiB b64)"
+        if archive_count
+        else "outline-only"
+    )
+    print(
+        f"Deep Viz Atlas built: {out_path} ({len(html.encode('utf-8')) / 1024:.1f} KiB raw, {content_note}, {font_note})"
+    )
     return out_path
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build the 13-plate Deep Code & Lean Visualization Atlas.")
-    parser.add_argument("--out", type=Path, default=DEFAULT_OUT_PATH, help="Output standalone HTML path.")
-    parser.add_argument("--fixtures-dir", type=Path, default=DEFAULT_FIXTURES_DIR, help="Directory for extracted graph JSON fixtures.")
-    parser.add_argument("--repo-root", type=Path, default=REPO_ROOT, help="Repository root to extract and inspect.")
-    parser.add_argument("--fonts-dir", type=Path, default=None, help="Optional directory containing Source Sans 3 / PT Serif WOFF2 files.")
-    parser.add_argument("--refresh-fixtures", action="store_true", help="Re-extract fdu-repo and fdu-crates fixtures before building.")
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Build the 13-plate Deep Code & Lean Visualization Atlas."
+    )
+    parser.add_argument(
+        "--out", type=Path, default=DEFAULT_OUT_PATH, help="Output standalone HTML path."
+    )
+    parser.add_argument(
+        "--fixtures-dir",
+        type=Path,
+        default=DEFAULT_FIXTURES_DIR,
+        help="Directory for extracted graph JSON fixtures.",
+    )
+    parser.add_argument(
+        "--repo-root", type=Path, default=REPO_ROOT, help="Repository root to extract and inspect."
+    )
+    parser.add_argument(
+        "--fonts-dir",
+        type=Path,
+        default=None,
+        help="Optional directory containing Source Sans 3 / PT Serif WOFF2 files.",
+    )
+    parser.add_argument(
+        "--refresh-fixtures",
+        action="store_true",
+        help="Re-extract fdu-repo and fdu-crates fixtures before building.",
+    )
     parser.add_argument(
         "--content-mode",
         choices=("full", "none"),

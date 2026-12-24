@@ -15,16 +15,31 @@ are never confused with qualified fdu-core scanners.
 
 from __future__ import annotations
 
+import argparse
 import ast
+import bisect
 import hashlib
 import json
 import os
 import posixpath
 import re
 import sys
+import tomllib
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
+
+if TYPE_CHECKING:
+
+    def write_text_atomic(
+        path: str | os.PathLike[str],
+        data: str,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+    ) -> None: ...
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUT_DIR = Path(__file__).resolve().parent / "fixtures"
@@ -46,34 +61,54 @@ SKIP_DIRS = {
     "graph-viz",
 }
 
-EXT_CLASSIFICATION: dict[str, tuple[str, str]] = {
-    ".rs": ("rust", "code"),
-    ".py": ("python", "code"),
-    ".pyi": ("python", "code"),
-    ".js": ("javascript", "code"),
-    ".mjs": ("javascript", "code"),
-    ".cjs": ("javascript", "code"),
-    ".ts": ("typescript", "code"),
-    ".tsx": ("typescript", "code"),
-    ".c": ("c", "code"),
-    ".h": ("c", "code"),
-    ".cpp": ("cpp", "code"),
-    ".swift": ("swift", "code"),
-    ".sh": ("shell", "code"),
-    ".bash": ("shell", "code"),
-    ".zsh": ("shell", "code"),
-    ".md": ("markdown", "prose"),
-    ".txt": ("text", "prose"),
-    ".json": ("json", "data"),
-    ".jsonl": ("jsonl", "data"),
-    ".toml": ("toml", "config"),
-    ".yaml": ("yaml", "config"),
-    ".yml": ("yaml", "config"),
-    ".html": ("html", "markup"),
-    ".css": ("css", "code"),
-    ".golden": ("golden", "data"),
-    ".tryscript.md": ("markdown", "prose"),
-}
+EXT_CLASSIFICATION: dict[str, tuple[str, str]] = dict(
+    sorted(
+        {
+            ".rs": ("rust", "code"),
+            ".py": ("python", "code"),
+            ".pyi": ("python", "code"),
+            ".js": ("javascript", "code"),
+            ".mjs": ("javascript", "code"),
+            ".cjs": ("javascript", "code"),
+            ".ts": ("typescript", "code"),
+            ".tsx": ("typescript", "code"),
+            ".c": ("c", "code"),
+            ".h": ("c", "code"),
+            ".cpp": ("cpp", "code"),
+            ".swift": ("swift", "code"),
+            ".sh": ("shell", "code"),
+            ".bash": ("shell", "code"),
+            ".zsh": ("shell", "code"),
+            ".md": ("markdown", "prose"),
+            ".txt": ("text", "prose"),
+            ".json": ("json", "data"),
+            ".jsonl": ("jsonl", "data"),
+            ".toml": ("toml", "config"),
+            ".yaml": ("yaml", "config"),
+            ".yml": ("yaml", "config"),
+            ".html": ("html", "markup"),
+            ".css": ("css", "code"),
+            ".golden": ("golden", "data"),
+            ".tryscript.md": ("markdown", "prose"),
+        }.items(),
+        key=lambda kv: (-len(kv[0]), kv[0]),
+    )
+)
+
+_STDLIB_EXTERNALS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
+    {
+        "std",
+        "core",
+        "alloc",
+        "node:fs",
+        "node:path",
+        "node:child_process",
+        "node:os",
+        "node:url",
+        "node:crypto",
+        "node:process",
+    }
+)
 
 # --- Rust lightweight spike scanner -------------------------------------------
 
@@ -87,7 +122,9 @@ RUST_DECL_RE = re.compile(
 )
 RUST_IDENT_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
 RUST_USE_RE = re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?use[ \t]+([^;]+);", re.MULTILINE)
-RUST_MOD_DECL_RE = re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?mod[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*;", re.MULTILINE)
+RUST_MOD_DECL_RE = re.compile(
+    r"^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?mod[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*;", re.MULTILINE
+)
 RUST_IMPL_FOR_RE = re.compile(
     r"impl(?:<[^>]*>)?[ \t]+(?:(?P<trait>[A-Za-z_][A-Za-z0-9_:]*)(?:<[^>]*>)?[ \t]+for[ \t]+)?(?P<target>[A-Za-z_][A-Za-z0-9_:]*)"
 )
@@ -101,7 +138,143 @@ JS_DECL_RE = re.compile(
 )
 
 MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)#?\s]+)(?:#[^)]*)?\)")
-CARGO_DEP_RE = re.compile(r'^\s*([a-zA-Z0-9_-]+)\s*=\s*\{[^}]*path\s*=\s*"([^"]+)"', re.MULTILINE)
+_RUST_CHAR_LIT_RE = re.compile(r"'(?:\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]+\}|.)|[^'\\\n])'")
+
+
+def _extract_cargo_path_deps(text: str) -> list[tuple[str, str]]:
+    """Extract (dep_name, path) entries from Cargo.toml using stdlib tomllib."""
+    try:
+        doc = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return []
+    deps: list[tuple[str, str]] = []
+    tables: list[dict[str, Any]] = []
+    for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+        tbl = doc.get(section)
+        if isinstance(tbl, dict):
+            tables.append(cast("dict[str, Any]", tbl))
+    target_tbl = doc.get("target")
+    if isinstance(target_tbl, dict):
+        for cfg_tbl in cast("dict[str, Any]", target_tbl).values():
+            if isinstance(cfg_tbl, dict):
+                cfg_dict = cast("dict[str, Any]", cfg_tbl)
+                for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                    tbl = cfg_dict.get(section)
+                    if isinstance(tbl, dict):
+                        tables.append(cast("dict[str, Any]", tbl))
+    for tbl in tables:
+        for dep_name, spec in tbl.items():
+            if isinstance(spec, dict):
+                spec_dict = cast("dict[str, Any]", spec)
+                dep_path = spec_dict.get("path")
+                if isinstance(dep_path, str):
+                    deps.append((dep_name, dep_path))
+    return deps
+
+
+def _strip_rust_comments_and_strings(text: str) -> str:
+    """Replace Rust comments (// and nested /* ... */) and string/char literals with
+    spaces while preserving exact length and newline positions."""
+    out: list[str] = []
+    n = len(text)
+    i = 0
+
+    def is_ident_char(ch: str) -> bool:
+        return ch.isalnum() or ch == "_"
+
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+
+        # Line comment // ...
+        if ch == "/" and nxt == "/":
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+
+        # Nested block comment /* ... */
+        if ch == "/" and nxt == "*":
+            depth = 1
+            out.append("  ")
+            i += 2
+            while i < n and depth > 0:
+                c = text[i]
+                nc = text[i + 1] if i + 1 < n else ""
+                if c == "\n":
+                    out.append("\n")
+                    i += 1
+                elif c == "/" and nc == "*":
+                    depth += 1
+                    out.append("  ")
+                    i += 2
+                elif c == "*" and nc == "/":
+                    depth -= 1
+                    out.append("  ")
+                    i += 2
+                else:
+                    out.append(" ")
+                    i += 1
+            continue
+
+        prev_ident = i > 0 and is_ident_char(text[i - 1])
+
+        # Raw strings: r"...", r#"..."#, br#"..."#, cr#"..."#
+        if not prev_ident and (ch == "r" or (ch in ("b", "c") and nxt == "r")):
+            j = i + (2 if ch in ("b", "c") else 1)
+            hashes = 0
+            while j < n and text[j] == "#":
+                hashes += 1
+                j += 1
+            if j < n and text[j] == '"':
+                out.append(" " * (j - i + 1))
+                i = j + 1
+                closing = '"' + ("#" * hashes)
+                while i < n:
+                    if text.startswith(closing, i):
+                        out.append(" " * len(closing))
+                        i += len(closing)
+                        break
+                    out.append("\n" if text[i] == "\n" else " ")
+                    i += 1
+                continue
+
+        # Byte char literal b'...' or char literal '...' (without matching lifetimes like 'a)
+        if not prev_ident and ch == "b" and nxt == "'":
+            m_bchr = _RUST_CHAR_LIT_RE.match(text, i + 1)
+            if m_bchr is not None:
+                out.append(" " * (m_bchr.end() - i))
+                i = m_bchr.end()
+                continue
+        if ch == "'":
+            m_chr = _RUST_CHAR_LIT_RE.match(text, i)
+            if m_chr is not None:
+                out.append(" " * (m_chr.end() - i))
+                i = m_chr.end()
+                continue
+
+        # Normal string, byte string b"...", or C string c"..."
+        if ch == '"' or (not prev_ident and ch in ("b", "c") and nxt == '"'):
+            start_q = i if ch == '"' else i + 1
+            out.append(" " * (start_q - i + 1))
+            i = start_q + 1
+            escaped = False
+            while i < n:
+                c = text[i]
+                out.append("\n" if c == "\n" else " ")
+                i += 1
+                if escaped:
+                    escaped = False
+                elif c == "\\":
+                    escaped = True
+                elif c == '"':
+                    break
+            continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
 
 
 def classify_file(rel_path: str) -> tuple[str, str]:
@@ -172,14 +345,7 @@ def line_starts(text: str) -> list[int]:
 
 
 def offset_to_line(starts: list[int], offset: int) -> int:
-    lo, hi = 0, len(starts) - 1
-    while lo <= hi:
-        mid = (lo + hi) // 2
-        if starts[mid] <= offset:
-            lo = mid + 1
-        else:
-            hi = mid - 1
-    return hi + 1  # 1-based
+    return bisect.bisect_right(starts, offset)  # 1-based
 
 
 def expand_rust_use_tree(expr: str) -> list[str]:
@@ -232,17 +398,20 @@ def extract_rust_file(
     rel_path: str,
     text: str,
     crate_root: str,
+    *,
+    stripped: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
     """Extract Rust entities, raw imports/implements/uses, and exported type map."""
-    starts = line_starts(text)
+    scan_text = _strip_rust_comments_and_strings(text) if stripped is None else stripped
+    starts = line_starts(scan_text)
     entities: list[dict[str, Any]] = []
     raw_edges: list[dict[str, Any]] = []
     exported_types: dict[str, str] = {}
     seen_entity_keys: Counter[str] = Counter()
 
     # Extract every declaration (top-level items, impl methods, nested module items, test fns)
-    for m in RUST_DECL_RE.finditer(text):
-        line_start = text.rfind("\n", 0, m.start()) + 1
+    for m in RUST_DECL_RE.finditer(scan_text):
+        line_start = scan_text.rfind("\n", 0, m.start()) + 1
         indent = m.start() - line_start
         kind_kw = m.group("kind")
         rest = m.group("rest").strip()
@@ -266,6 +435,7 @@ def extract_rust_file(
                         "text": f"{short_trait} -> {target_name}",
                         "trait": short_trait,
                         "target": target_name,
+                        "crate_root": crate_root,
                         "producer": "spike-rust",
                     }
                 )
@@ -292,7 +462,11 @@ def extract_rust_file(
         line_no = offset_to_line(starts, m.start())
         base_key = f"{file_key}:{ekind}:{name}"
         seen_entity_keys[base_key] += 1
-        ekey = base_key if seen_entity_keys[base_key] == 1 else f"{base_key}#{seen_entity_keys[base_key]}"
+        ekey = (
+            base_key
+            if seen_entity_keys[base_key] == 1
+            else f"{base_key}#{seen_entity_keys[base_key]}"
+        )
         entity = {
             "key": ekey,
             "kind": "entity",
@@ -302,7 +476,7 @@ def extract_rust_file(
             "name": name,
             "producer": "spike-rust",
             "start": m.start(),
-            "end": min(len(text), m.end() + 40),
+            "end": min(len(scan_text), m.end() + 40),
             "lines": [line_no, line_no],
             "async": bool(m.group("async")),
             "visibility": "pub" if m.group("vis") else "private",
@@ -312,7 +486,7 @@ def extract_rust_file(
             exported_types[name] = ekey
 
     # `mod child;` declarations -> direct file import
-    for m in RUST_MOD_DECL_RE.finditer(text):
+    for m in RUST_MOD_DECL_RE.finditer(scan_text):
         mod_name = m.group(1)
         raw_edges.append(
             {
@@ -326,7 +500,7 @@ def extract_rust_file(
         )
 
     # `use ...;` statements
-    for m in RUST_USE_RE.finditer(text):
+    for m in RUST_USE_RE.finditer(scan_text):
         for path_expr in expand_rust_use_tree(m.group(1)):
             raw_edges.append(
                 {
@@ -414,7 +588,10 @@ def extract_python_file(
                             "entity_kind": ek,
                             "name": item.name,
                             "producer": "spike-python",
-                            "lines": [item.lineno, getattr(item, "end_lineno", item.lineno) or item.lineno],
+                            "lines": [
+                                item.lineno,
+                                getattr(item, "end_lineno", item.lineno) or item.lineno,
+                            ],
                             "async": isinstance(item, ast.AsyncFunctionDef),
                         }
                     )
@@ -449,17 +626,30 @@ def extract_python_file(
                 )
         elif isinstance(node, ast.ImportFrom):
             mod = node.module or ""
-            raw_edges.append(
-                {
-                    "from": file_key,
-                    "kind": "imports",
-                    "text": ("." * node.level) + mod,
-                    "py_module": mod,
-                    "py_level": node.level,
-                    "py_names": [a.name for a in node.names],
-                    "producer": "spike-python",
-                }
-            )
+            if mod:
+                raw_edges.append(
+                    {
+                        "from": file_key,
+                        "kind": "imports",
+                        "text": ("." * node.level) + mod,
+                        "py_module": mod,
+                        "py_level": node.level,
+                        "producer": "spike-python",
+                    }
+                )
+            else:
+                for alias in node.names:
+                    raw_edges.append(
+                        {
+                            "from": file_key,
+                            "kind": "imports",
+                            "text": ("." * node.level) + alias.name,
+                            "py_module": "",
+                            "py_level": node.level,
+                            "py_name": alias.name,
+                            "producer": "spike-python",
+                        }
+                    )
 
     return entities, raw_edges, "complete"
 
@@ -561,7 +751,13 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
             "path": rel_dir,
             "parent": parent_key,
             "bytes": 0,
-            "metrics": {"code_lines": 0, "comment_lines": 0, "blank_lines": 0, "files": 0, "entities": 0},
+            "metrics": {
+                "code_lines": 0,
+                "comment_lines": 0,
+                "blank_lines": 0,
+                "files": 0,
+                "entities": 0,
+            },
         }
         return dkey
 
@@ -569,35 +765,54 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
 
     # Pass 1: Discover all files & directories
     discovered_files: list[tuple[str, Path]] = []
-    for cur_root, dirs, files in os.walk(root_dir):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith(".git"))
+    walk_errors: list[str] = []
+
+    def _on_walk_error(err: OSError) -> None:
+        target = str(err.filename or err)
+        walk_errors.append(target)
+        print(
+            f"warning: skipping unreadable directory {target}: {err.strerror or err}",
+            file=sys.stderr,
+        )
+
+    for cur_root, dirs, files in os.walk(root_dir, followlinks=False, onerror=_on_walk_error):
+        cur_p = Path(cur_root)
+        dirs[:] = sorted(
+            d
+            for d in dirs
+            if d not in SKIP_DIRS and not d.startswith(".git") and not (cur_p / d).is_symlink()
+        )
         files = sorted(f for f in files if f != ".DS_Store" and not f.endswith(".pyc"))
-        cur_rel_path = Path(cur_root).relative_to(root_dir)
+        cur_rel_path = cur_p.relative_to(root_dir)
         cur_rel = "" if str(cur_rel_path) == "." else cur_rel_path.as_posix()
         ensure_dir(cur_rel)
         for fname in files:
-            fpath = Path(cur_root) / fname
+            fpath = cur_p / fname
             if fpath.is_symlink() or not fpath.is_file():
                 continue
-            rel_path = f"{cur_rel}/{fname}" if cur_rel else fname
+            rel_path = posixpath.join(cur_rel, fname)
             discovered_files.append((rel_path, fpath))
 
-    # Identify Rust crate roots from Cargo.toml
+    # Identify Rust crate roots from Cargo.toml via stdlib tomllib
     for rel_path, fpath in discovered_files:
         if posixpath.basename(rel_path) == "Cargo.toml":
             try:
                 content = fpath.read_text(encoding="utf-8", errors="replace")
-            except OSError:
+                cargo_doc = tomllib.loads(content)
+            except (OSError, tomllib.TOMLDecodeError):
                 continue
-            nm = re.search(r'^\s*name\s*=\s*"([^"]+)"', content, re.MULTILINE)
-            if nm:
-                crate_name = nm.group(1).replace("-", "_")
-                crate_dir = posixpath.dirname(rel_path)
-                src_dir = f"{crate_dir}/src" if crate_dir else "src"
-                rust_crates[crate_name] = src_dir
+            pkg = cargo_doc.get("package")
+            if isinstance(pkg, dict):
+                pkg_name = cast("dict[str, Any]", pkg).get("name")
+                if isinstance(pkg_name, str):
+                    crate_name = pkg_name.replace("-", "_")
+                    crate_dir = posixpath.dirname(rel_path)
+                    src_dir = posixpath.join(crate_dir, "src")
+                    rust_crates[crate_name] = src_dir
 
     # Pass 2: Read files, extract metrics, declarations, raw edges, and coverage
-    coverage_counts = Counter()
+    coverage_counts: Counter[str] = Counter()
+    rust_stripped_text: dict[str, str] = {}
 
     for rel_path, fpath in discovered_files:
         parent_rel = posixpath.dirname(rel_path)
@@ -622,7 +837,9 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
         elif fsize > 2_000_000:
             read_ok = False
 
-        code_lines, comment_lines, blank_lines = count_lines(text, file_type) if (read_ok and text) else (0, 0, 0)
+        code_lines, comment_lines, blank_lines = (
+            count_lines(text, file_type) if (read_ok and text) else (0, 0, 0)
+        )
         file_entities: list[dict[str, Any]] = []
         file_coverage: list[dict[str, Any]] = []
 
@@ -641,7 +858,11 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
                 if parent_crate and rel_path.startswith(parent_crate + "/"):
                     crate_root = sdir
                     break
-            ents, edges, exp_types = extract_rust_file(fkey, rel_path, text, crate_root)
+            stripped = _strip_rust_comments_and_strings(text)
+            rust_stripped_text[fkey] = stripped
+            ents, edges, exp_types = extract_rust_file(
+                fkey, rel_path, text, crate_root, stripped=stripped
+            )
             if include_entities:
                 file_entities = ents
             raw_edges.extend(edges)
@@ -672,13 +893,13 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
             file_coverage.append({"producer": "spike-markdown", "outcome": "complete"})
             coverage_counts["complete"] += 1
         elif posixpath.basename(rel_path) == "Cargo.toml":
-            for m in CARGO_DEP_RE.finditer(text):
-                dep_rel = posixpath.normpath(posixpath.join(parent_rel, m.group(2), "Cargo.toml"))
+            for dep_name, dep_path in _extract_cargo_path_deps(text):
+                dep_rel = posixpath.normpath(posixpath.join(parent_rel, dep_path, "Cargo.toml"))
                 raw_edges.append(
                     {
                         "from": fkey,
                         "kind": "imports",
-                        "text": f"cargo:{m.group(1)}",
+                        "text": f"cargo:{dep_name}",
                         "cargo_target": dep_rel,
                         "producer": "spike-rust",
                     }
@@ -725,7 +946,9 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
             cur = d["parent"]
 
     # Pass 3: Resolve edges cleanly into fdu.graph/1 format & aggregate occurrences
-    def resolve_rust_module_path(crate_src: str, segments: list[str], cur_file_rel: str) -> str | None:
+    def resolve_rust_module_path(
+        crate_src: str, segments: list[str], cur_file_rel: str
+    ) -> str | None:
         if not crate_src or not segments:
             return None
         # Handle super / self
@@ -750,12 +973,18 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
         # Try longest matching prefix as a .rs file or mod.rs
         for length in range(len(segs), 0, -1):
             sub = "/".join(segs[:length])
-            for cand in (f"{base_dir}/{sub}.rs", f"{base_dir}/{sub}/mod.rs"):
+            for cand in (
+                posixpath.join(base_dir, f"{sub}.rs"),
+                posixpath.join(base_dir, sub, "mod.rs"),
+            ):
                 cand_norm = posixpath.normpath(cand)
                 if cand_norm in path_to_file_key:
                     return path_to_file_key[cand_norm]
         # Fall back to lib.rs / main.rs of the crate
-        for root_file in (f"{crate_src}/lib.rs", f"{crate_src}/main.rs"):
+        for root_file in (
+            posixpath.join(crate_src, "lib.rs"),
+            posixpath.join(crate_src, "main.rs"),
+        ):
             if root_file in path_to_file_key and root_file != cur_file_rel:
                 return path_to_file_key[root_file]
         return None
@@ -770,10 +999,7 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
         # Register tails so `fdu._api`, `benchmarks.runner`, etc. resolve cleanly
         for i in range(len(parts)):
             tail = parts[i:]
-            if tail[-1] == "__init__":
-                mod_name = ".".join(tail[:-1])
-            else:
-                mod_name = ".".join(tail)
+            mod_name = ".".join(tail[:-1]) if tail[-1] == "__init__" else ".".join(tail)
             if mod_name and mod_name not in py_module_index:
                 py_module_index[mod_name] = fkey
     # Map fdu._native -> crates/fdu-py/src/lib.rs (real Rust/PyO3 bridge!)
@@ -790,7 +1016,7 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
         ekind = re_item["kind"]
         text_ref = re_item["text"]
         producer = re_item["producer"]
-        src_file_rel = file_nodes[src]["path"] if src in file_nodes else ""
+        src_file_rel: str = str(file_nodes[src]["path"]) if src in file_nodes else ""
 
         target_key: str | None = None
         resolution = "unresolved"
@@ -800,11 +1026,16 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
             cur_dir = posixpath.dirname(src_file_rel)
             stem = posixpath.splitext(posixpath.basename(src_file_rel))[0]
             cands = [
-                f"{cur_dir}/{mod_name}.rs",
-                f"{cur_dir}/{mod_name}/mod.rs",
+                posixpath.join(cur_dir, f"{mod_name}.rs"),
+                posixpath.join(cur_dir, mod_name, "mod.rs"),
             ]
             if stem not in {"lib", "main", "mod"}:
-                cands.extend([f"{cur_dir}/{stem}/{mod_name}.rs", f"{cur_dir}/{stem}/{mod_name}/mod.rs"])
+                cands.extend(
+                    [
+                        posixpath.join(cur_dir, stem, f"{mod_name}.rs"),
+                        posixpath.join(cur_dir, stem, mod_name, "mod.rs"),
+                    ]
+                )
             for c in cands:
                 cn = posixpath.normpath(c)
                 if cn in path_to_file_key:
@@ -821,18 +1052,26 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
                 target_key = resolve_rust_module_path(re_item["crate_root"], segs, src_file_rel)
                 resolution = "resolved" if target_key else "unresolved"
             elif head in rust_crates:
-                target_key = resolve_rust_module_path(rust_crates[head], segs[1:] or ["lib"], src_file_rel)
+                target_key = resolve_rust_module_path(
+                    rust_crates[head], segs[1:] or ["lib"], src_file_rel
+                )
                 resolution = "resolved" if target_key else "unresolved"
             else:
                 resolution = "external"
         elif ekind == "implements" and "trait" in re_item:
             owners = rust_type_owners.get(re_item["trait"], [])
-            if len(owners) == 1:
-                target_key = owners[0]
-                resolution = "resolved"
-            elif len(owners) > 1:
-                # Prefer same crate
-                target_key = owners[0]
+            if owners:
+                src_crate = str(re_item.get("crate_root", ""))
+                same_crate = [
+                    o
+                    for o in owners
+                    if src_crate
+                    and (
+                        file_nodes[o]["path"].startswith(src_crate + "/")
+                        or file_nodes[o]["path"] == src_crate
+                    )
+                ]
+                target_key = same_crate[0] if same_crate else owners[0]
                 resolution = "resolved"
             else:
                 resolution = "external"
@@ -847,22 +1086,39 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
             mod = re_item["py_module"]
             lvl = re_item["py_level"]
             if lvl > 0:
-                cur_dir = posixpath.dirname(src_file_rel)
+                py_dir: str = posixpath.dirname(src_file_rel)
+                too_deep = False
                 for _ in range(lvl - 1):
-                    cur_dir = posixpath.dirname(cur_dir)
+                    if not py_dir:
+                        too_deep = True
+                        break
+                    py_dir = posixpath.dirname(py_dir)
                 sub = mod.replace(".", "/")
-                cands = []
-                if sub:
-                    cands.extend([f"{cur_dir}/{sub}.py", f"{cur_dir}/{sub}/__init__.py"])
-                else:
-                    for n in re_item.get("py_names", []):
-                        cands.extend([f"{cur_dir}/{n}.py", f"{cur_dir}/{n}/__init__.py"])
-                        if n == "_native" and "_native" in py_module_index:
-                            target_key = py_module_index["_native"]
-                            resolution = "resolved"
-                            break
+                py_cands: list[str] = []
+                if not too_deep:
+                    if sub:
+                        py_cands.extend(
+                            [
+                                posixpath.join(py_dir, f"{sub}.py"),
+                                posixpath.join(py_dir, sub, "__init__.py"),
+                            ]
+                        )
+                    else:
+                        py_name = str(re_item.get("py_name", ""))
+                        if py_name == "*":
+                            py_cands.append(posixpath.join(py_dir, "__init__.py"))
+                        elif py_name:
+                            py_cands.extend(
+                                [
+                                    posixpath.join(py_dir, f"{py_name}.py"),
+                                    posixpath.join(py_dir, py_name, "__init__.py"),
+                                ]
+                            )
+                            if py_name == "_native" and "_native" in py_module_index:
+                                target_key = py_module_index["_native"]
+                                resolution = "resolved"
                 if target_key is None:
-                    for c in cands:
+                    for c in py_cands:
                         cn = posixpath.normpath(c)
                         if cn in path_to_file_key:
                             target_key = path_to_file_key[cn]
@@ -900,7 +1156,14 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
             if spec.startswith("."):
                 cur_dir = posixpath.dirname(src_file_rel)
                 base = posixpath.normpath(posixpath.join(cur_dir, spec))
-                for cand in (base, base + ".js", base + ".mjs", base + ".ts", base + "/index.js", base + "/index.ts"):
+                for cand in (
+                    base,
+                    base + ".js",
+                    base + ".mjs",
+                    base + ".ts",
+                    base + "/index.js",
+                    base + "/index.ts",
+                ):
                     if cand in path_to_file_key:
                         target_key = path_to_file_key[cand]
                         resolution = "resolved"
@@ -926,52 +1189,45 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
             elif "py_module" in re_item:
                 display_text = text_ref.split(".")[0]
             elif "js_spec" in re_item and not text_ref.startswith("."):
-                display_text = text_ref.split("/")[0] if not text_ref.startswith("@") else "/".join(text_ref.split("/")[:2])
+                display_text = (
+                    text_ref.split("/")[0]
+                    if not text_ref.startswith("@")
+                    else "/".join(text_ref.split("/")[:2])
+                )
         edge_agg[(src, target_key or "", ekind, display_text, resolution, producer)] += 1
 
-    # Add Rust `uses_type` edges between Rust files where one file mentions an exported type of another
+    # Add Rust `uses_type` edges reusing bounded, comment/string-stripped Pass-2 file text
     if rust_type_owners:
         unique_types = {
             t: owners[0]
             for t, owners in rust_type_owners.items()
-            if len(owners) == 1 and len(t) >= 5 and t not in {"Error", "Result", "Config", "State", "Entry", "Value", "Index"}
+            if len(owners) == 1
+            and len(t) >= 5
+            and t not in {"Error", "Result", "Config", "State", "Entry", "Value", "Index"}
         }
         if unique_types:
             type_re = re.compile(r"\b(" + "|".join(re.escape(t) for t in unique_types) + r")\b")
-            for rel_path, fpath in discovered_files:
-                if not rel_path.endswith(".rs"):
-                    continue
-                fkey = path_to_file_key[rel_path]
-                try:
-                    txt = fpath.read_text(encoding="utf-8", errors="ignore")
-                except OSError:
-                    continue
+            for fkey, txt in rust_stripped_text.items():
                 hits = Counter(type_re.findall(txt))
                 for tname, cnt in hits.items():
                     owner_key = unique_types[tname]
                     if owner_key != fkey:
-                        edge_agg[(fkey, owner_key, "uses_type", tname, "resolved", "spike-rust")] += cnt
+                        edge_agg[
+                            (fkey, owner_key, "uses_type", tname, "resolved", "spike-rust")
+                        ] += cnt
 
     # Collapse multiple occurrences between the same (from, to, kind, resolution, producer)
     # into one aggregated edge carrying exact count and top sample symbol/import names.
     collapsed: dict[tuple[str, str, str, str, str], list[tuple[str, int]]] = defaultdict(list)
     for (src, tgt, ekind, text_ref, resolution, producer), count in sorted(edge_agg.items()):
         # Drop noisy stdlib externals; keep external third-party crates/packages
-        if resolution == "external" and text_ref in {
-            "std", "core", "alloc", "os", "sys", "re", "json", "pathlib", "typing",
-            "collections", "dataclasses", "functools", "itertools", "math", "time",
-            "subprocess", "tempfile", "shutil", "argparse", "io", "__future__",
-            "node:fs", "node:path", "node:child_process", "node:os", "node:url",
-            "node:crypto", "node:process", "unittest", "contextlib", "hashlib",
-            "datetime", "enum", "logging", "warnings", "inspect", "copy", "errno",
-            "stat", "signal", "threading", "concurrent", "queue", "struct", "csv",
-            "urllib", "http", "socket", "selectors", "platform", "glob", "fnmatch",
-            "textwrap", "string", "bisect", "heapq", "random", "statistics", "uuid",
-        }:
+        if resolution == "external" and text_ref in _STDLIB_EXTERNALS:
             continue
         if resolution == "external":
             # Keep external target name as part of the key so distinct external crates stay distinct
-            collapsed[(src, f"ext:{text_ref}", ekind, resolution, producer)].append((text_ref, count))
+            collapsed[(src, f"ext:{text_ref}", ekind, resolution, producer)].append(
+                (text_ref, count)
+            )
         else:
             collapsed[(src, tgt, ekind, resolution, producer)].append((text_ref, count))
 
@@ -996,9 +1252,7 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
         edges.append(rec)
 
     nodes = list(dir_nodes.values()) + list(file_nodes.values()) + entity_nodes
-    rev_hash = hashlib.sha256(
-        f"{root_label}:{len(nodes)}:{len(edges)}".encode("utf-8")
-    ).hexdigest()[:12]
+    rev_hash = hashlib.sha256(f"{root_label}:{len(nodes)}:{len(edges)}".encode()).hexdigest()[:12]
 
     return {
         "schema": "fdu.graph/1",
@@ -1019,9 +1273,15 @@ def extract_slice(root_dir: Path, root_label: str, include_entities: bool = True
         "nodes": nodes,
         "edges": edges,
         "summary": {
-            "complete": coverage_counts["unread"] == 0 and coverage_counts["capped"] == 0 and coverage_counts["unsupported"] == 0,
+            "complete": (
+                coverage_counts["unread"] == 0
+                and coverage_counts["capped"] == 0
+                and coverage_counts["unsupported"] == 0
+                and len(walk_errors) == 0
+            ),
             "nodes": len(nodes),
             "edges": len(edges),
+            "unreadable_dirs": len(walk_errors),
             "coverage": {
                 "complete_files": coverage_counts["complete"],
                 "inapplicable_files": coverage_counts["inapplicable"],
@@ -1040,33 +1300,58 @@ def extract_all(
     out_dir: Path = OUT_DIR,
 ) -> tuple[tuple[dict[str, Any], Path], tuple[dict[str, Any], Path]]:
     """Extract both Slice M (crates/) and Slice L (full repo) atomically."""
-    scripts_dir = str(REPO_ROOT / "scripts")
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    from atomic_write import write_text_atomic  # noqa: PLC0415
+    if not TYPE_CHECKING:
+        scripts_dir = str(REPO_ROOT / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from atomic_write import write_text_atomic
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
     crates_dir = repo_root / "crates"
-    slice_m = extract_slice(crates_dir if crates_dir.is_dir() else repo_root, "fdu-crates", include_entities=True)
+    slice_m = extract_slice(
+        crates_dir if crates_dir.is_dir() else repo_root, "fdu-crates", include_entities=True
+    )
     m_path = out_dir / "fdu-crates.graph.json"
-    write_text_atomic(m_path, json.dumps(slice_m, separators=(",", ":")), encoding="utf-8")
+    write_text_atomic(m_path, json.dumps(slice_m, separators=(",", ":")) + "\n", encoding="utf-8")
 
     # Include primary declarations in Slice L so symbol outlines work on both slices.
     slice_l = extract_slice(repo_root, "fdu-repo", include_entities=True)
     l_path = out_dir / "fdu-repo.graph.json"
-    write_text_atomic(l_path, json.dumps(slice_l, separators=(",", ":")), encoding="utf-8")
+    write_text_atomic(l_path, json.dumps(slice_l, separators=(",", ":")) + "\n", encoding="utf-8")
     return (slice_m, m_path), (slice_l, l_path)
 
 
-def main() -> int:
-    (slice_m, m_path), (slice_l, l_path) = extract_all()
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Extract fdu.graph/1 JSON fixtures for Slice M (crates/) and Slice L (full repo)."
+    )
+    parser.add_argument(
+        "--repo-root",
+        type=Path,
+        default=REPO_ROOT,
+        help="Repository root to extract.",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=OUT_DIR,
+        help="Output directory for extracted *.graph.json fixtures.",
+    )
+    args = parser.parse_args(argv)
+    (slice_m, m_path), (slice_l, l_path) = extract_all(
+        repo_root=args.repo_root,
+        out_dir=args.out,
+    )
 
     crates_sym_count = sum(1 for n in slice_m["nodes"] if n["kind"] == "entity")
     repo_sym_count = sum(1 for n in slice_l["nodes"] if n["kind"] == "entity")
     print(f"Symbols extracted: Slice M={crates_sym_count}, Slice L={repo_sym_count}")
 
-    for label, doc, path in (("Slice M (crates/)", slice_m, m_path), ("Slice L (full repo)", slice_l, l_path)):
+    for label, doc, path in (
+        ("Slice M (crates/)", slice_m, m_path),
+        ("Slice L (full repo)", slice_l, l_path),
+    ):
         kinds = Counter(n["kind"] for n in doc["nodes"])
         ekinds = Counter(e["kind"] for e in doc["edges"])
         res = Counter(e["resolution"] for e in doc["edges"])
