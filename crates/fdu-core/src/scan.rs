@@ -12911,7 +12911,8 @@ mod tests {
     /// inline detached walk (an index), and a serial reconciliation of a tree grown past
     /// the threshold since its index was taken, which hands the rest to waves. An index of
     /// a narrowed population walks serially on one worker, as it does outside the pool, and
-    /// is never promoted; nor is a walk at the threshold.
+    /// is never promoted; nor is a walk while roots are left to claim, or one at the
+    /// threshold.
     #[test]
     fn every_pooled_walk_past_its_threshold_is_promoted_and_answers_as_outside_the_pool() {
         use crate::roots_pool::{CallerWorkers, PROMOTE_ENTRIES, Pool};
@@ -12996,8 +12997,9 @@ mod tests {
         for (label, config, promotable, outside, inside) in &walks {
             let expected = outside(config).unwrap_or_else(|error| panic!("{label}: {error}"));
             stated.lock().expect("counts").clear();
-            // A pool of two roots, so this one is never alone and promotes on its entries.
-            let pool = Pool::new(2, CallerWorkers { scan: Some(3), analysis: 1 }, None);
+            // The pool's one root, claimed: no root is left to claim, so past the threshold
+            // the walk is promoted.
+            let pool = Pool::new(1, CallerWorkers { scan: Some(3), analysis: 1 }, None);
             let claimed = pool.claim().expect("a root");
             let answer = inside(config).unwrap_or_else(|error| panic!("{label}: {error}"));
             let promoted = crate::roots_pool::scan_threads(Some(1)) == Some(3);
@@ -13010,15 +13012,21 @@ mod tests {
             assert!(twice.is_empty(), "{label}: stated twice: {twice:?}");
         }
 
-        // At the threshold no walk is promoted.
+        // Nor is a walk past it while roots are left to claim, which the other workers take
+        // meanwhile, nor one at the threshold once none is.
+        let config = ScanConfig { threads: Some(1), ..ScanConfig::default() };
+        let pool = Pool::new(2, CallerWorkers { scan: Some(3), analysis: 1 }, None);
+        let claimed = pool.claim().expect("a root");
+        scan_into_index(dir.path(), &config).expect("a root left to claim");
+        assert_eq!(crate::roots_pool::scan_threads(Some(1)), Some(1), "not promoted");
+        drop(claimed);
         let at = tempfile::tempdir().expect("tempdir");
         for directory in 0..PROMOTE_ENTRIES / 32 {
             for file in 0..31 {
                 write_file(&at.path().join(format!("d{directory:04}/f{file:02}.txt")), b"file");
             }
         }
-        let config = ScanConfig { threads: Some(1), ..ScanConfig::default() };
-        let pool = Pool::new(2, CallerWorkers { scan: Some(3), analysis: 1 }, None);
+        let pool = Pool::new(1, CallerWorkers { scan: Some(3), analysis: 1 }, None);
         let claimed = pool.claim().expect("a root");
         let (_, report) = scan_into_index(at.path(), &config).expect("at the threshold");
         assert_eq!(report.entries, PROMOTE_ENTRIES);

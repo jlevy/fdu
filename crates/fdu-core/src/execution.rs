@@ -1287,7 +1287,8 @@ fn run_roots(
     let aliases = roots.aliases();
     let aliases = (!aliases.is_empty()).then_some(&aliases);
     let mut pool_workers = crate::scan::multi_root_worker_budget(delivery.workers.scan);
-    if request.request().basis.content.is_enabled() {
+    let analyzed = request.request().basis.content.is_enabled();
+    if analyzed {
         let analysis_budget = if delivery.workers.analysis == 0 {
             std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
         } else {
@@ -1295,7 +1296,14 @@ fn run_roots(
         };
         pool_workers = pool_workers.min(analysis_budget);
     }
-    let mut pooled = if !collect_scan_diagnostics && pool_workers > 1 && count >= pool_workers {
+    // A narrowed population is walked on one worker wherever it runs, on the caller's
+    // thread when the roots run in turn. On the pool, each thread's allocator keeps its own
+    // free memory beside the indexes it built, which raised peak memory by a tenth over 40
+    // roots of 1,200 entries; with analysis, the readers' threads are there either way.
+    let narrowed =
+        request.request().basis.scope.population != crate::query::IgnoredEntries::Include;
+    let poolable = !collect_scan_diagnostics && (analyzed || !narrowed);
+    let mut pooled = if poolable && pool_workers > 1 && count >= pool_workers {
         run_roots_pooled(request, delivery, inventory, progress, aliases, pool_workers)
     } else {
         Vec::new()
@@ -6017,6 +6025,7 @@ mod tests {
     // ---- the pool and its promotions -----------------------------------------------------
 
     use crate::roots_pool::{PROMOTE_BYTES, PROMOTE_CANDIDATES, PROMOTE_ENTRIES};
+    use std::sync::PoisonError;
 
     /// `files` empty files directly under `path`, which a walk lists in one directory.
     fn flat_root(path: &Path, files: u64) {
@@ -6187,10 +6196,11 @@ mod tests {
 
     /// A root whose snapshot was taken when it was small, and which has grown far past the
     /// threshold since, is promoted part-way through its reconciliation and answers, caches,
-    /// and performs as the sequential route has it.
+    /// and performs as the sequential route has it. As many roots as workers, so the pool is
+    /// in its tail from the start.
     #[test]
     fn a_root_grown_past_the_threshold_since_its_snapshot_answers_as_the_sequential_route() {
-        let (_base, roots) = sized_roots(&[40, 12, 12, 12, 12]);
+        let (_base, roots) = sized_roots(&[40, 12, 12, 12]);
         let fixture = analyzing(config(CachePolicy::Auto, None));
         let tree = Query { views: vec![ViewSpec::Tree], ..Query::default() };
         let (request, delivery) = roots_split(&roots, &fixture, &tree);
@@ -6309,7 +6319,8 @@ mod tests {
     fn progress_over_a_promoted_root_only_grows_and_names_the_root_being_walked() {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Mutex};
-        let (_base, roots) = sized_roots(&[12, 12, 12, 12, 12]);
+        // As many roots as workers, so none is left to claim and root 0 is promoted.
+        let (_base, roots) = sized_roots(&[12, 12, 12, 12]);
         // Root 0: past the threshold in its own listing, with directories the caller's
         // workers walk once it is promoted.
         let large = roots.first().path.clone();
@@ -6373,7 +6384,7 @@ mod tests {
         assert!(polls > 1);
         let seen = seen.lock().expect("seen");
         assert!(!seen.is_empty(), "the side directories were walked");
-        assert!(seen.iter().all(|root| *root == Some((0, 5))), "{seen:?}");
+        assert!(seen.iter().all(|root| *root == Some((0, 4))), "{seen:?}");
         let sum = PerformanceSummary::sum(&prepared.performance);
         let snapshot = progress.snapshot();
         assert_eq!(
@@ -6381,7 +6392,7 @@ mod tests {
             (sum.walked_files, sum.walked_bytes, sum.walked_allocated)
         );
         assert_eq!(snapshot.analysis, Some((sum.fresh_files, sum.fresh_files)));
-        assert_eq!(snapshot.root, Some((4, 5)));
+        assert_eq!(snapshot.root, Some((3, 4)));
         assert_eq!(snapshot.phase, crate::ProgressPhase::Summarizing);
     }
 
@@ -6444,13 +6455,10 @@ mod tests {
         let large = base.path().join("large");
         flat_root(&large, PROMOTE_ENTRIES + 1);
         sided_root(&large, 8);
-        let mut paths = vec![large];
-        for small in 0..3 {
-            let path = base.path().join(format!("small-{small}"));
-            flat_root(&path, 2);
-            paths.push(path);
-        }
-        let roots = Roots::resolve(&paths).expect("disjoint roots");
+        // As many roots as workers, so none is left to claim and the large root is promoted.
+        let small = base.path().join("small");
+        flat_root(&small, 2);
+        let roots = Roots::resolve(&[large, small]).expect("disjoint roots");
         let large = roots.first().path.clone();
         let (_hook, counts, meeting) = counting_rendezvous(&large);
         let cache = tempfile::tempdir().expect("cache dir");
@@ -6558,12 +6566,15 @@ mod tests {
             let most = most.load(Ordering::SeqCst);
             assert!(most <= workers, "{most} workers at once for a caller's {workers}");
             assert!(most >= 2, "the lookups overlapped: {most}");
-            let analyzed = crate::content::ANALYSIS_WORKERS.lock().expect("workers");
-            for root in &roots {
-                let ran = analyzed.get(&root.path).copied().expect("analyzed");
-                assert!(ran <= workers, "{}: {ran} analysis workers", root.path.display());
-            }
-            drop(analyzed);
+            let analyzed: Vec<Option<usize>> = {
+                let recorded =
+                    crate::content::ANALYSIS_WORKERS.lock().unwrap_or_else(PoisonError::into_inner);
+                roots.iter().map(|root| recorded.get(&root.path).copied()).collect()
+            };
+            assert!(
+                analyzed.iter().flatten().all(|&ran| ran <= workers),
+                "analysis workers {analyzed:?} for a caller's {workers}"
+            );
         }
     }
 
@@ -6617,9 +6628,9 @@ mod tests {
         }
     }
 
-    /// A root is analyzed with the caller's analysis workers when one worker should not
-    /// read its candidates: many of them, or few holding many bytes; and on its one worker
-    /// when it has few small ones.
+    /// In the pool's tail, a root is analyzed with the caller's analysis workers when one
+    /// worker should not read its candidates: many of them, or few holding many bytes; and
+    /// on its one worker when it has few small ones.
     #[test]
     fn analysis_of_many_or_large_files_is_promoted_and_of_few_small_ones_is_not() {
         let base = tempfile::tempdir().expect("tempdir");
@@ -6640,26 +6651,95 @@ mod tests {
         for file in 0..=PROMOTE_CANDIDATES {
             fs::write(many.join(format!("m{file:05}.rs")), b"fn many() {}\n").expect("many file");
         }
-        let mut paths = vec![few.clone(), large.clone(), many.clone()];
-        for small in 0..3 {
-            let small = path(&format!("d-small-{small}"));
-            fs::create_dir(&small).expect("small");
-            fs::write(small.join("s.rs"), b"fn small() {}\n").expect("small file");
-            paths.push(small);
+        let small = path("d-small");
+        fs::create_dir(&small).expect("small");
+        fs::write(small.join("s.rs"), b"fn small() {}\n").expect("small file");
+        // As many roots as workers, so none is left to claim once each has begun its walk,
+        // which the large root waits for before it analyzes anything.
+        let roots = Roots::resolve(&[few.clone(), large.clone(), many.clone(), small])
+            .expect("disjoint roots");
+        let begun: std::sync::Arc<[std::sync::atomic::AtomicBool; 3]> = std::sync::Arc::default();
+        let mut hooks = Vec::new();
+        for (flag, root) in [0, 2, 3].into_iter().enumerate() {
+            let begun = std::sync::Arc::clone(&begun);
+            hooks.push(crate::scan::install_child_metadata_hook(
+                &roots.as_slice()[root].path,
+                move |_| {
+                    begun[flag].store(true, std::sync::atomic::Ordering::SeqCst);
+                    None
+                },
+            ));
         }
-        let roots = Roots::resolve(&paths).expect("disjoint roots");
+        let wait = std::sync::Arc::clone(&begun);
+        hooks.push(crate::scan::install_child_metadata_hook(
+            &roots.as_slice()[1].path,
+            move |_| {
+                let started = std::time::Instant::now();
+                while !wait.iter().all(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+                    && started.elapsed() < std::time::Duration::from_secs(30)
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                None
+            },
+        ));
         let tree = Query { views: vec![ViewSpec::Tree], ..Query::default() };
         let (request, delivery) =
             roots_split(&roots, &analyzing(config(CachePolicy::Off, None)), &tree);
         let prepared = prepare_roots_report(&request, &pooled(&delivery)).expect("run");
         assert!(prepared.pending.join_all().is_empty());
-        let analyzed = crate::content::ANALYSIS_WORKERS.lock().expect("workers");
         let ran = |root: &Path| {
             let root = root.canonicalize().expect("canonical");
-            analyzed.get(&root).copied().unwrap_or_else(|| panic!("{} analyzed", root.display()))
+            let analyzed =
+                crate::content::ANALYSIS_WORKERS.lock().unwrap_or_else(PoisonError::into_inner);
+            analyzed.get(&root).copied()
         };
-        assert_eq!(ran(&large), 4, "few files holding many bytes");
-        assert_eq!(ran(&many), 4, "many files");
-        assert_eq!(ran(&few), 1, "few small files, beside roots still running");
+        let ran = [ran(&large), ran(&many), ran(&few)];
+        assert_eq!(ran, [Some(4), Some(4), Some(1)], "large, many, and few");
+    }
+    /// An analysis that begins on one worker while roots are left to claim is promoted as it
+    /// goes, once none is: root 1's walk waits until root 0's analysis has begun, so root
+    /// 2 is claimed only then, and root 0 then reads the rest with the caller's workers.
+    #[test]
+    fn an_analysis_begun_on_one_worker_is_promoted_once_the_pool_reaches_its_tail() {
+        let base = tempfile::tempdir().expect("tempdir");
+        let many = base.path().join("a-many");
+        fs::create_dir(&many).expect("many");
+        for file in 0..4 * PROMOTE_CANDIDATES {
+            fs::write(many.join(format!("m{file:05}.rs")), b"fn many() {}\n").expect("many file");
+        }
+        let (waiting, last) = (base.path().join("b-waiting"), base.path().join("c-last"));
+        for small in [&waiting, &last] {
+            fs::create_dir(small).expect("small");
+            fs::write(small.join("s.rs"), b"fn small() {}\n").expect("small file");
+        }
+        let roots = Roots::resolve(&[many, waiting, last]).expect("disjoint roots");
+        let many = roots.first().path.clone();
+        let begun = many.clone();
+        let _hook =
+            crate::scan::install_child_metadata_hook(&roots.as_slice()[1].path, move |_| {
+                let started = std::time::Instant::now();
+                while !crate::content::ANALYSIS_WORKERS
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .contains_key(&begun)
+                    && started.elapsed() < std::time::Duration::from_secs(30)
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                None
+            });
+        let tree = Query { views: vec![ViewSpec::Tree], ..Query::default() };
+        let (request, mut delivery) =
+            roots_split(&roots, &analyzing(config(CachePolicy::Off, None)), &tree);
+        delivery.workers = crate::query::Workers { scan: Some(2), analysis: 2 };
+        let prepared = prepare_roots_report(&request, &delivery).expect("run");
+        assert!(prepared.pending.join_all().is_empty());
+        let ran = crate::content::ANALYSIS_WORKERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&many)
+            .copied();
+        assert_eq!(ran, Some(2), "promoted part-way through");
     }
 }

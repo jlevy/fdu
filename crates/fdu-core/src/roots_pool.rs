@@ -4,19 +4,23 @@
 //! A report over at least as many roots as it has workers runs them on a pool of that
 //! many threads, each root on one thread with one scan worker and one analysis worker
 //! (`H222`): many small roots then share the machine instead of each starting a thread
-//! pool of its own. A root one worker should not finish alone is **promoted**: its walk,
-//! reconciliation, or analysis continues where it is, from the state it has, with the
-//! caller's own worker policy, the one it would have had walked alone. Nothing a pooled
-//! root has read is discarded or read again.
+//! pool of its own. While roots are left to claim, a worker that finishes one takes the
+//! next, so a large root on one worker leaves nobody idle. Once none is left, a worker
+//! that finishes has nothing to do, and a large root still running is **promoted**: its
+//! walk, reconciliation, or analysis continues where it is, from the state it has, with
+//! the caller's own worker policy, the one it would have had walked alone. Nothing a
+//! pooled root has read is discarded or read again.
 //!
 //! The pool never runs more workers than the caller's budget. Every pooled root holds a
 //! share of one [`Gate`] while it runs, and a promoted root gives its share up and takes
 //! the gate whole: it waits until no other root holds a share, runs with every worker
-//! while the other threads wait, and the pool resumes when it is done. A thread never
-//! upgrades a share it holds, and a waiting promotion stops new shares from being taken,
-//! so neither a promotion nor a share can starve. A guard returns whatever a root holds
-//! when the root ends, unwinding included, so a panic or failure in one root never
-//! leaves another waiting.
+//! while the other threads wait, and the pool resumes when it is done. Every other large
+//! root is promoted too, at its next step, so it waits beside the first rather than
+//! keeping it waiting on one worker, and the large roots then take every worker in turn.
+//! A thread never upgrades a share it holds, and a waiting promotion stops new shares from
+//! being taken, so neither a promotion nor a share can starve. A guard returns whatever a
+//! root holds when the root ends, unwinding included, so a panic or failure in one root
+//! never leaves another waiting.
 //!
 //! Which roots promote is operational only, as [`crate::ScanConfig::threads`] is: it
 //! decides how many workers carry on a walk, never what the walk observes. So it is no
@@ -31,26 +35,32 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-/// Entries a pooled root walks on its one worker, the root not counted, before a walk with
-/// directories still to read is promoted. A snapshot holding more is promoted before it is
-/// reconciled.
+/// Entries a pooled root walks on its one worker, the root not counted, before its walk is
+/// promoted once no root is left to claim, if it has directories still to read; a
+/// snapshot holding more is promoted before it is reconciled.
 ///
-/// Nothing is read twice, so the cost of the bound is only the part of a large root walked
-/// on one worker rather than all of them, while the other workers walk other roots; the
-/// gain is that a root of a few thousand entries finishes in the pool, with no thread pool
-/// of its own. Measured against v0.8.0 and the pool without promotion on a 4-CPU Linux
-/// host (`fdu-ngqy`; the shapes, sweep, and numbers are in the experiment ledger).
-pub(crate) const PROMOTE_ENTRIES: u64 = 4096;
+/// A promotion waits for the other roots running to finish or be promoted, with its own
+/// worker idle, so it is worth it only for a root with more to read than they have.
+/// Measured on a virtualized four-processor Linux host against v0.8.0, over 40 roots of
+/// 1,200 and of 6,000 entries, six uneven roots, the 24 top-level directories of a kernel
+/// tree, and 586 crates: 1,024, 2,048, and 4,096 were within the noise of each other; 2,048
+/// was never slower than v0.8.0, where 4,096 and 1,024 each were by 1 to 3% once, and
+/// 16,384 left the uneven roots 9% slower, a large root's tail running on one worker.
+pub(crate) const PROMOTE_ENTRIES: u64 = 2048;
 
-/// Candidates a pooled root analyzes on its one worker; more are analyzed with the
-/// caller's analysis workers.
+/// Candidates a pooled root analyzes on its one worker, once no root is left to claim;
+/// with more left to read, its analysis is promoted to the caller's analysis workers.
+///
+/// 256 and 1,024 measured alike; 4,096 with 64 MiB left six uneven roots 12% slower than
+/// v0.8.0.
 pub(crate) const PROMOTE_CANDIDATES: u64 = 1024;
 
-/// Bytes a pooled root's candidates may hold and still be analyzed on its one worker.
+/// Bytes a pooled root's candidates left to read may hold, once no root is left to claim,
+/// and still be analyzed on its one worker.
 ///
 /// Analysis costs per byte as well as per file, so a root of few large files is promoted
 /// on its bytes: 600 source files of 300 KB each took about twice as long on one worker
-/// as v0.8.0 took with all of them.
+/// as v0.8.0 took with all of them. 4 MiB and 16 MiB measured alike.
 pub(crate) const PROMOTE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The workers the caller asked for, which a promoted root runs with.
@@ -142,9 +152,6 @@ pub(crate) struct Pool {
     /// The lowest position whose run failed or found another root, after which no root is
     /// claimed, since the sequential route would never reach it.
     first_failure: AtomicUsize,
-    /// Threads that hold or are about to hold a claim, counted before they take a
-    /// position, so a root that reads one is alone only when no other can start.
-    running: AtomicUsize,
     caller: CallerWorkers,
     progress: Option<crate::Progress>,
 }
@@ -162,7 +169,6 @@ impl Pool {
             count,
             next: AtomicUsize::new(0),
             first_failure: AtomicUsize::new(usize::MAX),
-            running: AtomicUsize::new(0),
             caller,
             progress: progress.cloned(),
         })
@@ -174,10 +180,8 @@ impl Pool {
     /// The claim installs this thread's context for the root's run and holds a share of
     /// the gate until it drops.
     pub(crate) fn claim(self: &Arc<Self>) -> Option<Claimed> {
-        self.running.fetch_add(1, Ordering::SeqCst);
         let position = self.next.fetch_add(1, Ordering::SeqCst);
         if position >= self.count || position > self.first_failure.load(Ordering::SeqCst) {
-            self.running.fetch_sub(1, Ordering::SeqCst);
             return None;
         }
         self.gate.share();
@@ -197,12 +201,11 @@ impl Pool {
         self.first_failure.fetch_min(position, Ordering::SeqCst);
     }
 
-    /// Whether the root on this thread is the only one running, with no root left to claim:
-    /// the other workers are idle, so taking them all stops nobody.
-    fn alone(&self) -> bool {
+    /// Whether no root is left to claim, so a worker that finishes its root has nothing
+    /// else to do: the pool's tail, where a large root is worth every worker.
+    fn in_tail(&self) -> bool {
         let next = self.next.load(Ordering::SeqCst);
-        let exhausted = next >= self.count || next > self.first_failure.load(Ordering::SeqCst);
-        exhausted && self.running.load(Ordering::SeqCst) == 1
+        next >= self.count || next > self.first_failure.load(Ordering::SeqCst)
     }
 }
 
@@ -261,7 +264,6 @@ impl Drop for Claimed {
         if std::thread::panicking() {
             current.pool.fail_at(current.position);
         }
-        current.pool.running.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -276,36 +278,47 @@ pub(crate) fn may_promote() -> bool {
 /// Whether a pooled walk that has read `entries` and has directories left should be
 /// promoted ([`walk_wants_workers`]).
 pub(crate) fn walk_due(entries: u64) -> bool {
-    due(|pool| walk_wants_workers(entries, pool.alone()))
+    due(|pool| walk_wants_workers(entries, pool.in_tail()))
 }
 
 /// Promote this thread's pooled root before it reconciles a snapshot of `entries`, the
 /// root not counted, when one worker should not reconcile it ([`walk_wants_workers`]).
 pub(crate) fn promote_to_reconcile(entries: u64) {
-    if due(|pool| walk_wants_workers(entries, pool.alone())) {
+    if due(|pool| walk_wants_workers(entries, pool.in_tail())) {
         promote();
     }
 }
 
-/// Promote this thread's pooled root before it analyzes `candidates` files of `bytes`,
-/// when one worker should not analyze them ([`analysis_wants_workers`]).
+/// Promote this thread's pooled root while `candidates` files of `bytes` are left for its
+/// analysis to read, when one worker should not read them ([`analysis_wants_workers`]).
 pub(crate) fn promote_to_analyze(candidates: u64, bytes: u64) {
-    if due(|pool| analysis_wants_workers(candidates, bytes, pool.alone())) {
+    if due(|pool| analysis_wants_workers(candidates, bytes, pool.in_tail())) {
         promote();
     }
+}
+
+/// The analysis workers the caller asked for, while this thread's pooled root may still be
+/// promoted: how many an analysis pass may yet run, to size what it shares with them.
+pub(crate) fn promotable_analysis_workers() -> Option<usize> {
+    CURRENT.with(|current| {
+        current
+            .borrow()
+            .as_ref()
+            .filter(|current| current.hold == Hold::Share)
+            .map(|current| current.pool.caller.analysis)
+    })
 }
 
 /// Whether a walk or reconciliation of `entries` should have every worker: past
-/// [`PROMOTE_ENTRIES`], or `alone` in the pool, where the other workers are idle.
-const fn walk_wants_workers(entries: u64, alone: bool) -> bool {
-    entries > PROMOTE_ENTRIES || alone
+/// [`PROMOTE_ENTRIES`], in the pool's tail, where the other workers have nothing to do.
+const fn walk_wants_workers(entries: u64, tail: bool) -> bool {
+    tail && entries > PROMOTE_ENTRIES
 }
 
 /// Whether analysis of `candidates` files of `bytes` should have every worker: past
-/// [`PROMOTE_CANDIDATES`] or [`PROMOTE_BYTES`], or `alone` in the pool with more than one
-/// file to read.
-const fn analysis_wants_workers(candidates: u64, bytes: u64, alone: bool) -> bool {
-    candidates > PROMOTE_CANDIDATES || bytes > PROMOTE_BYTES || (alone && candidates > 1)
+/// [`PROMOTE_CANDIDATES`] or [`PROMOTE_BYTES`], in the pool's tail.
+const fn analysis_wants_workers(candidates: u64, bytes: u64, tail: bool) -> bool {
+    tail && (candidates > PROMOTE_CANDIDATES || bytes > PROMOTE_BYTES)
 }
 
 fn due(rule: impl FnOnce(&Pool) -> bool) -> bool {
@@ -464,40 +477,39 @@ mod tests {
         assert_eq!((state.shared, state.whole, state.waiting), (0, false, 0));
     }
 
-    /// The thresholds: a walk past [`PROMOTE_ENTRIES`] or alone, and an analysis past
-    /// either bound, or alone with more than one file, want every worker; nothing at a
-    /// bound does.
+    /// The thresholds: in the pool's tail, a walk past [`PROMOTE_ENTRIES`] and an analysis
+    /// past either bound want every worker; nothing at a bound does, and nothing does
+    /// while roots are left to claim.
     #[test]
     fn the_thresholds_decide_who_promotes() {
-        assert!(!walk_wants_workers(PROMOTE_ENTRIES, false));
-        assert!(walk_wants_workers(PROMOTE_ENTRIES + 1, false));
-        assert!(walk_wants_workers(1, true));
-        assert!(!analysis_wants_workers(PROMOTE_CANDIDATES, PROMOTE_BYTES, false));
-        assert!(analysis_wants_workers(PROMOTE_CANDIDATES + 1, 0, false));
-        assert!(analysis_wants_workers(1, PROMOTE_BYTES + 1, false));
-        assert!(!analysis_wants_workers(1, 1, true), "one file needs one worker");
-        assert!(analysis_wants_workers(2, 2, true));
+        assert!(!walk_wants_workers(PROMOTE_ENTRIES, true));
+        assert!(walk_wants_workers(PROMOTE_ENTRIES + 1, true));
+        assert!(!walk_wants_workers(u64::MAX, false));
+        assert!(!analysis_wants_workers(PROMOTE_CANDIDATES, PROMOTE_BYTES, true));
+        assert!(analysis_wants_workers(PROMOTE_CANDIDATES + 1, 0, true));
+        assert!(analysis_wants_workers(1, PROMOTE_BYTES + 1, true));
+        assert!(!analysis_wants_workers(u64::MAX, u64::MAX, false));
     }
 
-    /// A root is alone only once nothing is left to claim and no other root runs.
+    /// The tail begins once the last root is claimed, or once a root has failed and the
+    /// roots after it will never be.
     #[test]
-    fn a_root_is_alone_only_when_nothing_else_can_run() {
-        let pool = Pool::new(2, CALLER, None);
+    fn the_tail_begins_once_no_root_is_left_to_claim() {
+        let pool = Pool::new(3, CALLER, None);
         let first = pool.claim().expect("root 0");
-        assert!(!pool.alone(), "root 1 is still to claim");
+        assert!(!pool.in_tail(), "roots 1 and 2 are still to claim");
+        pool.fail_at(1);
         let second = std::thread::scope(|scope| {
             scope
                 .spawn(|| {
-                    let claimed = pool.claim().expect("root 1");
-                    let alone = pool.alone();
-                    drop(claimed);
-                    alone
+                    let claimed = pool.claim().expect("root 1, at the failure");
+                    (claimed.position(), pool.in_tail())
                 })
                 .join()
                 .expect("root 1")
         });
-        assert!(!second, "root 0 was running beside it");
-        assert!(pool.alone(), "root 1 is done and nothing is left");
+        assert_eq!(second, (1, true), "root 2 is after the failure");
+        assert!(pool.claim().is_none());
         drop(first);
     }
 }
