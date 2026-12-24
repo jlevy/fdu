@@ -75574,7 +75574,7 @@
   "warm-snapshot-load": "warm-metadata"
  },
  "prepared": "2026-12-24",
- "shipped_version": "0.8.0",
+ "shipped_version": "0.8.1",
  "standing_evidence": {
   "floor_scoreboards": [
    {
