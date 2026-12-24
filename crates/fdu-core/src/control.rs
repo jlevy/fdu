@@ -1176,12 +1176,20 @@ fn directory_cost(directory: &Path) -> usize {
 /// `a/b` as equal, so the ordered table holds them as one directory, and the byte-keyed
 /// index and the charge must too. Only a public caller or a damaged snapshot supplies
 /// another spelling than this one.
+#[cfg(unix)]
 fn canonical_spelling(directory: &Path) -> std::borrow::Cow<'_, Path> {
     if is_normal_relative(directory.as_os_str()) {
         std::borrow::Cow::Borrowed(directory)
     } else {
         std::borrow::Cow::Owned(directory.components().collect())
     }
+}
+
+/// Every spelling is kept: collecting a path's components here would also turn `/` into
+/// `\`, and the byte-keyed index is probed by the caller's own spelling.
+#[cfg(not(unix))]
+const fn canonical_spelling(directory: &Path) -> std::borrow::Cow<'_, Path> {
+    std::borrow::Cow::Borrowed(directory)
 }
 
 /// Charge for one distinct content: its exact bytes and parsed glob bytes, plus the
@@ -1504,6 +1512,7 @@ mod tests {
     /// One directory spelled two ways is one directory to the ordered table, so it is one
     /// key and one charge to the byte-keyed index too, and every form of the question gets
     /// the same answer.
+    #[cfg(unix)]
     #[test]
     fn a_directory_spelled_another_way_is_one_directory_in_both_indexes() {
         let mut table = ControlTable::default();
