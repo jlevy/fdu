@@ -35,8 +35,10 @@ and stability updates) are tagged and published; their
 [release notes](docs/project/release-notes/0.6.0.md) and
 [0.7.0 notes](docs/project/release-notes/0.7.0.md) record what changed.
 0.8.0 (Lean/Lake support, per-row metrics and type-mix rollups, per-unit content
-sidecars, and language-extensible 5-language code-structure graph extraction) is staged;
-its [release notes](docs/project/release-notes/0.8.0.md) summarize the release.
+sidecars, and language-extensible 5-language code-structure graph extraction) is tagged
+and published; its [release notes](docs/project/release-notes/0.8.0.md) summarize the
+release. 0.8.1, a performance patch release, is in preparation; its
+[release notes](docs/project/release-notes/0.8.1.md) hold the measurements.
 
 | Workstream | Owner | Remaining work / governing document |
 | --- | --- | --- |
