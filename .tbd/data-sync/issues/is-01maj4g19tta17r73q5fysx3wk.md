@@ -5,7 +5,7 @@ title: "Tier 2 Linux Cloud Execution: validate v0.8.0 -> post-Tier-1, refresh in
 kind: epic
 status: in_progress
 priority: 1
-version: 35
+version: 36
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
 delegate: claude-code@vm
 labels:
@@ -23,7 +23,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-23T19:01:53.079Z
-updated_at: 2026-12-24T16:58:13.210Z
+updated_at: 2026-12-24T17:33:15.977Z
 started_at: 2026-12-23T19:28:12.970Z
 ---
 Execute Performance Campaign 3 Tier 2 on a dedicated quiet Linux cloud instance (x86_64 or arm64, local ext4/xfs NVMe) following docs/project/guides/performance-tier-2-linux-handoff.md: Phase A paired validation (exp-249..exp-253), Phase B floor scoreboard (fdu-z2h6) + peer comparisons + Linux performance index (fdu-iwmq), Phase C Linux-only 1-hour blocks (H197/fdu-tzv3, H177, H170/fdu-lz25, conditional fdu-78q6, fdu-dmcv, fdu-pdne PGO), and Phase D public docs refresh (README.md#speed and docs/performance-measurements.md).
@@ -90,3 +90,7 @@ STATE 12:0x UTC: head 42f3ceb9 pushed (exp-249..257 recorded, subjects doc, H222
 14:2x UTC: macOS review posted (comment 8035391518): clean apart from small items; findings fdu-6hh2 (Windows spelling, already in v0.8.0) and fdu-6d97 (capped refresh, harmless) don't hold the merge. Mac agent plans Layers 10 (records exp-258..262) and 11 (fixes) on top. ONLY the user's decision on the slower shapes is left, then land #496-#506.
 16:55 UTC: ENTIRE STACK #496-#511 MERGED to main 68757707 at 16:40 UTC from the user's account (not by this session); tree equals reviewed #511 head c0022ecc6; main CI 21/21 green. NOW: Linux gate on main (gate-main.sh), then automount VM, then 0.8.1 draft prep (no tag/publish). Machine rebooted 16:40; asfdu proxy port updated.
 17:1x UTC: 0.8.1 draft PR #512 open (head 09858a35, version bump+notes+changelog). Review agent running; gate on main 68757707 running (by6thbbvz). NEXT: fix review findings, automount VM on main's gate binary, make check goldens for #512 after the gate, post results, then ask user for release go-ahead. Do not merge #512, tag or publish.
+17:03 UTC: #512 CI failure 'Performance evidence' (version in generated report) fixed and pushed.
+17:10 UTC: Review A on #512 answered at 0677215a; follow-up round requested.
+17:13 UTC: Review B answered at 8dd96054 (#512 head). Left: CI there, gate+automount on main, make check of #512's goldens (CI covers), user go-ahead.
+17:35 UTC: main gate PASSED at 68757707, automount 7/7; #512 CI 21/21 green at 8dd96054, reviews A+B answered. ONLY the user's release go-ahead is left. On go: mark ready, merge #512 (merge commit), then release checklist steps 2-5; tag/publish needs explicit go for 0.8.1.
