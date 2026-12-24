@@ -1,5 +1,10 @@
 # fdu Performance Architecture: Evidence From Forty-Seven Experiments
 
+> **Historical white paper (Campaign 1, exp-000–exp-047).** For the current CI-gated
+> standing across all campaigns and releases, see
+> [fdu Performance Progress](performance-progress.md) and
+> [the interactive evidence page](performance-evidence/index.html).
+
 **Date:** 2026-08-12 (updated 2026-08-14)
 
 **Status:** Technical white paper

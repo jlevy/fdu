@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import tempfile
 import time
@@ -27,6 +28,12 @@ from benchmarks.realtree import subjects as subjects_module
 
 DEFAULT_RESULTS = Path(tempfile.gettempdir()) / "fdu-realtree" / "results"
 DEFAULT_SCRATCH = Path(tempfile.gettempdir()) / "fdu-realtree" / "scratch"
+
+
+def _default_profiling_binary() -> Path:
+    target_dir = os.environ.get("CARGO_TARGET_DIR")
+    base = Path(target_dir) if target_dir else Path("target")
+    return base / "profiling" / "examples" / "perf_probe"
 
 
 def main(argv: Sequence[str]) -> int:
@@ -111,6 +118,12 @@ def main(argv: Sequence[str]) -> int:
         action="store_true",
         help="drop the OS page cache before every trial; needs root",
     )
+    run.add_argument(
+        "--extra-arg",
+        action="append",
+        default=[],
+        help="probe flag forwarded to every fdu-probe variant; use --extra-arg=--no-controls",
+    )
 
     profiled = subparsers.add_parser(
         "profile", help="attribute time to functions on a profiling build"
@@ -119,7 +132,7 @@ def main(argv: Sequence[str]) -> int:
     profiled.add_argument(
         "--binary",
         type=Path,
-        default=Path("target/profiling/examples/perf_probe"),
+        default=_default_profiling_binary(),
     )
     profiled.add_argument("--job", action="append", default=[], choices=sorted(measure.PROBE_JOBS))
     profiled.add_argument("--seconds", type=int, default=profile.DEFAULT_SAMPLE_SECONDS)
@@ -127,14 +140,14 @@ def main(argv: Sequence[str]) -> int:
     profiled.add_argument(
         "--counters",
         choices=("enabled", "disabled"),
-        default="enabled",
-        help="collect logical counters during sampling; disable when timers perturb stacks",
+        default="disabled",
+        help="collect logical counters during sampling (default: disabled to avoid stack perturbation)",
     )
     profiled.add_argument(
         "--oracle",
         choices=("enabled", "disabled"),
-        default="enabled",
-        help="run the probe oracle on every repeat or omit it for labelled attribution only",
+        default="disabled",
+        help="run the probe oracle on every repeat (default: disabled for clean attribution)",
     )
     profiled.add_argument(
         "--extra-arg",
@@ -212,7 +225,17 @@ def _measure(arguments: argparse.Namespace) -> int:
         artifact_sources = provenance.parse_artifact_sources(arguments.artifact_source)
     except provenance.ProvenanceError as error:
         raise SystemExit(f"cannot parse artifact sources: {error}") from error
-    variants = [_variant(item, kind="fdu-probe") for item in arguments.variant]
+    extra_probe_args = list(arguments.extra_arg)
+    variants = [
+        measure.Variant(
+            name=v.name,
+            path=v.path,
+            kind=v.kind,
+            notes=v.notes,
+            extra_args=[*v.extra_args, *extra_probe_args],
+        )
+        for v in (_variant(item, kind="fdu-probe") for item in arguments.variant)
+    ]
     references = [_variant(item, kind="reference") for item in arguments.reference]
     jobs = [
         measure.PROBE_JOBS[job] for job in (arguments.job or ["cold-scan-index", "warm-revalidate"])

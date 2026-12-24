@@ -1532,7 +1532,14 @@ fn main(py: Python<'_>) -> PyResult<u8> {
     // native Windows wide strings. Narrowing here to String would make the wheel's
     // console script reject paths the native Rust binary accepts.
     let args: Vec<OsString> = py.import("sys")?.getattr("argv")?.extract()?;
-    Ok(py.detach(move || fdu::run_process(args)))
+    Ok(py.detach(move || {
+        let measurement = fdu_core::counters::Measurement::from_env();
+        let exit = fdu::run_process(args);
+        if let Some(report) = measurement.finish() {
+            eprint!("{report}");
+        }
+        exit
+    }))
 }
 
 /// The sort key a spelling names, as the request model's grammar reads it.

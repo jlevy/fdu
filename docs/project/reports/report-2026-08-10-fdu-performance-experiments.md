@@ -8,12 +8,12 @@ measured numbers, and the Markdown body carries the reasoning a schema cannot ho
 This page rolls them up.
 For an experiment’s full per-job, per-metric detail, follow its link.
 
+For the live performance standing and release progression, see
+[the performance progress report](performance-progress.md) and
+[the charted evidence view](performance-evidence/index.html).
+
 How the numbers were produced, what each metric means, and the rule that decides whether
 a change is kept: [the performance loop guide](../guides/performance-loop.md).
-
-Absolute timings, every experiment’s paired effect with its interval, and why the two
-must not be divided into each other:
-[the performance evidence report](report-2026-08-20-fdu-performance-evidence.md).
 
 ## Latest Comparison Against the Original Baseline
 
@@ -66,7 +66,7 @@ without it, is in [the platform tuning guide](../guides/platform-tuning.md).
 
 | platform | host | cache state | experiments |
 | --- | --- | --- | ---: |
-| Darwin 25.5.0, apfs | bare-metal | warm-steady | 95 |
+| Darwin 25.5.0, apfs | bare-metal | warm-steady | 96 |
 | Darwin 25.5.0, apfs | unrecorded | warm-steady | 57 |
 | Linux 6.12.94+, ext4 | virtualized | warm-steady | 18 |
 | Linux 6.18.44-fc-v49, ext4 | virtualized | warm-steady | 16 |
@@ -75,6 +75,7 @@ without it, is in [the platform tuning guide](../guides/platform-tuning.md).
 | Linux 6.18.44-fc-v50, ext4 | virtualized | warm-steady | 7 |
 | Linux 6.18.5-fc-v20 | unrecorded | warm-steady | 7 |
 | Linux 6.18.44-fc-v21 | unrecorded | warm-steady | 2 |
+| Darwin 25.5.0, hfs | bare-metal | warm-steady | 1 |
 | Linux 6.18.44-fc-v22, ext4 | virtualized | warm-steady | 1 |
 | Linux 6.18.44-fc-v24, ext4 | virtualized | warm-steady | 1 |
 
@@ -307,6 +308,8 @@ dead end.
 | 234 | [macOS empty token sink comparison invalidated by reference fingerprint drift](#exp-234--macos-empty-token-sink-comparison-invalidated-by-reference-fingerprint-drift) | — | `default-tree-first` | — | ⛔ blocked |
 | 235 | [macOS empty token sink timing inconclusive on the re-registered tree](#exp-235--macos-empty-token-sink-timing-inconclusive-on-the-re-registered-tree) | — | `default-tree-first` | -0.5% | ⛔ blocked |
 | 236 | [macOS empty token sink blocked by CPU pressure on the stable corpus](#exp-236--macos-empty-token-sink-blocked-by-cpu-pressure-on-the-stable-corpus) | — | `default-tree-first` | -1.0% | ⛔ blocked |
+| 237 | [Campaign 3 v0.8.0 macOS baseline on rustup-toolchains (walk, snapshot, render, type-mix)](#exp-237--campaign-3-v080-macos-baseline-on-rustup-toolchains-walk-snapshot-render-type-mix) | — | `default-tree` | — | 📏 baseline |
+| 238 | [Campaign 3 v0.8.0 macOS baseline on fdu-v0.8.0-source (graph-extract, content, alternating units)](#exp-238--campaign-3-v080-macos-baseline-on-fdu-v080-source-graph-extract-content-alternating-units) | — | `graph-extract` | — | 📏 baseline |
 
 ## The experiments
 
@@ -7471,6 +7474,55 @@ This cell does not decide noninferiority.
 Full record:
 [`exp-236-macos-empty-token-sink-blocked-by-cpu-pressure-on-the-stable.md`](../experiments/exp-236-macos-empty-token-sink-blocked-by-cpu-pressure-on-the-stable.md)
 
+### exp-237 — Campaign 3 v0.8.0 macOS baseline on rustup-toolchains (walk, snapshot, render, type-mix)
+
+📏 baseline · 2026-12-23 · no hypothesis id · commit `110bdf253`
+
+**`default-tree`** (warm start) — measured
+
+| metric | value |
+| --- | ---: |
+| wall (ms) | 170.8 |
+| component (ms) | 153.8 |
+| cpu (ms) | 451.7 |
+| user (ms) | 39.9 |
+| system (ms) | 412.6 |
+| peak rss (MiB) | 13.2 |
+
+Other jobs, wall time: `cold-scan-index` 772 ms, `cold-snapshot-save` 759 ms,
+`render-json` 1082 ms, `render-long` 1206 ms, `render-paths` 2062 ms, `render-yaml` 1279
+ms, `row-measures-type-mix` 584 ms, `warm-snapshot-load` 622 ms.
+
+**Baseline:** Campaign 3 v0.8.0 M1 baseline across 9 metadata, snapshot, render, and
+type-mix jobs on 78k rustup-toolchains (uncontrolled).
+
+Full record:
+[`exp-237-campaign-3-v0-8-0-macos-baseline-on-rustup-toolchains-walk-s.md`](../experiments/exp-237-campaign-3-v0-8-0-macos-baseline-on-rustup-toolchains-walk-s.md)
+
+### exp-238 — Campaign 3 v0.8.0 macOS baseline on fdu-v0.8.0-source (graph-extract, content, alternating units)
+
+📏 baseline · 2026-12-23 · no hypothesis id · commit `110bdf253`
+
+**`graph-extract`** (cold start) — measured
+
+| metric | value |
+| --- | ---: |
+| wall (ms) | 1323.3 |
+| component (ms) | 1296.8 |
+| cpu (ms) | 982.8 |
+| user (ms) | 904.4 |
+| system (ms) | 82.7 |
+| peak rss (MiB) | 49.0 |
+
+Other jobs, wall time: `all-units-cache-hit` 19 ms, `code-sloc` 139 ms,
+`content-alternating-units` 21 ms, `content-basic` 102 ms, `graph-metadata` 16 ms.
+
+**Baseline:** Campaign 3 v0.8.0 M1 baseline across 6 code-structure graph, cold content,
+and warm alternating-unit jobs on reconstructible fdu-v0.8.0-source (uncontrolled).
+
+Full record:
+[`exp-238-campaign-3-v0-8-0-macos-baseline-on-fdu-v0-8-0-source-graph-.md`](../experiments/exp-238-campaign-3-v0-8-0-macos-baseline-on-fdu-v0-8-0-source-graph-.md)
+
 ## Absolute timings
 
 What each experiment’s primary job actually cost, in milliseconds, for the runs above.
@@ -7900,6 +7952,12 @@ state rather than a change.
 | --- | --- | --- | ---: | ---: | ---: | --- |
 | 048 | Reject prose collector gating for SLOC | `code-sloc` | 20.2 | 19.9 | +1.5% | ❌ rejected |
 
+### fdu-v0.8.0-source (1,567 entries) — Darwin 25.5.0, hfs, bare-metal, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 238 | Campaign 3 v0.8.0 macOS baseline on fdu-v0.8.0-source (graph-extract, content, alternating units) | `graph-extract` | 1,323.3 | — | — | 📏 baseline |
+
 ### h62-self-contained-901k (901,963 entries) — Darwin 25.5.0, apfs, unrecorded, warm-steady
 
 | # | experiment | job | before | after | change | verdict |
@@ -8013,6 +8071,12 @@ state rather than a change.
 | # | experiment | job | before | after | change | verdict |
 | --- | --- | --- | ---: | ---: | ---: | --- |
 | 105 | Post-0.1.0 uncontrolled baseline on the rustup store | `default-tree` | 149.8 | — | — | 📏 baseline |
+
+### rustup-toolchains (78,353 entries) — Darwin 25.5.0, apfs, bare-metal, warm-steady
+
+| # | experiment | job | before | after | change | verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| 237 | Campaign 3 v0.8.0 macOS baseline on rustup-toolchains (walk, snapshot, render, type-mix) | `default-tree` | 170.8 | — | — | 📏 baseline |
 
 ### selfhost-content (307 entries) — Darwin 25.5.0, apfs, unrecorded, warm-steady
 

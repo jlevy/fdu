@@ -1,0 +1,30 @@
+{
+  "schema": "fdu-performance-standing-evidence/1",
+  "floor_scoreboards": [
+    {
+      "id": "linux-tree-floor-2026-10-10",
+      "platform": "Linux x86_64",
+      "path": "docs/project/reports/scoreboard-2026-10-10-linux-tree-floor.json",
+      "report": "docs/project/reports/scoreboard-2026-10-10-linux-tree-floor.md",
+      "version": "0.5.0-dev"
+    }
+  ],
+  "peer_comparisons": [
+    {
+      "id": "macos-default-tree-2026-09-28",
+      "platform": "macOS arm64",
+      "workload": "default tree & summary",
+      "version": "pre-0.2.0 (a5c0ab46)",
+      "path": "docs/project/reports/fdu-live-tool-comparison-result-2026-09-28.json",
+      "report": "docs/project/reports/report-2026-09-26-fdu-live-tool-comparison.md"
+    },
+    {
+      "id": "linux-default-tree-2026-09-29",
+      "platform": "Linux x86_64",
+      "workload": "default tree",
+      "version": "pre-0.3.0 (ebc06c78)",
+      "path": "docs/project/reports/fdu-linux-tool-comparison-result-2026-09-29-default-tree.json.gz",
+      "report": "docs/project/reports/report-2026-09-27-fdu-linux-tool-comparison.md"
+    }
+  ]
+}

@@ -1,5 +1,10 @@
 # fdu Performance Evidence
 
+> **Historical snapshot (frozen at exp-223 / 2026-11-22).** For the current CI-gated
+> standing across all experiments and releases, see
+> [fdu Performance Progress](performance-progress.md) and
+> [the interactive evidence page](performance-evidence/index.html).
+
 **Revised:** 2026-11-22, covering exp-000 through exp-223 and the performance index’s
 history cells timed 2026-10-05 and 2026-10-06, which end at 0.3.0. 0.4.0, 0.5.0, and
 0.6.0 have shipped since; [What Ships Where](#what-ships-where) says which of them has a

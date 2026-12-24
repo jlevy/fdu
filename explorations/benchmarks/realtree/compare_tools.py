@@ -746,10 +746,10 @@ def run(
             raise ComparisonError(
                 "held-out release evidence requires a claim-grade installation attestation"
             )
-        scope_reasons = provenance.apple_silicon_apfs_scope_reasons(provenance_document)
+        scope_reasons = provenance.held_out_scope_reasons(provenance_document)
         if scope_reasons:
             raise ComparisonError(
-                "held-out Apple Silicon/APFS scope is not established: " + "; ".join(scope_reasons)
+                "held-out claim scope is not established: " + "; ".join(scope_reasons)
             )
     cache_evidence = _warm_cache_evidence(warmups)
     names = [tool.name for tool in competitors]

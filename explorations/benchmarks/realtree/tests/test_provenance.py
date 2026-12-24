@@ -425,6 +425,38 @@ class ProvenanceTests(unittest.TestCase):
 
         self.assertEqual(device, "/dev/disk3s5")
 
+    def test_held_out_scope_reasons_supports_linux_and_delegates_darwin(self) -> None:
+        linux_doc = {
+            "host": {"system": "Linux", "arch": "x86_64"},
+            "filesystem": {"type": "ext4"},
+            "collectors": {"process_rusage": {"supported": True}},
+        }
+        self.assertEqual(provenance.held_out_scope_reasons(linux_doc), [])
+        bad_linux = {
+            "host": {"system": "Linux", "arch": ""},
+            "filesystem": {"type": ""},
+            "collectors": {"process_rusage": {"supported": False}},
+        }
+        self.assertEqual(len(provenance.held_out_scope_reasons(bad_linux)), 3)
+        none_fs_linux = {
+            "host": {"system": "Linux", "arch": "x86_64"},
+            "filesystem": {"type": None},
+            "collectors": {"process_rusage": {"supported": True}},
+        }
+        self.assertEqual(
+            provenance.held_out_scope_reasons(none_fs_linux),
+            ["subject filesystem type is unavailable"],
+        )
+        darwin_doc = {
+            "host": self.host,
+            "filesystem": self.filesystem,
+            "collectors": self.collectors,
+        }
+        self.assertEqual(provenance.held_out_scope_reasons(darwin_doc), [])
+        self.assertEqual(
+            len(provenance.held_out_scope_reasons({"host": {"system": "FreeBSD"}})), 1
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

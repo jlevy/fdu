@@ -37,5 +37,13 @@
     "text-prose": "documents",
     "warm-revalidate": "warm-metadata",
     "warm-snapshot-load": "warm-metadata"
+  },
+  "unindexed_jobs": {
+    "content-alternating-units": "0.8.0 format-9 alternating-unit sidecar benchmark (queued for index v2)",
+    "graph-extract": "0.8.0 multi-language code-structure graph extraction (queued for index v2)",
+    "graph-metadata": "0.8.0 metadata-only path graph extraction (queued for index v2)",
+    "render-long": "flat long-format streaming benchmark (queued for index v2)",
+    "render-paths": "flat paths-format streaming benchmark (queued for index v2)",
+    "row-measures-type-mix": "0.8.0 metadata-only --type-mix directory rollups (queued for index v2)"
   }
 }

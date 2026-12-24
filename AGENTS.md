@@ -364,19 +364,20 @@ this repository’s, whose own jobs carry them.
 ## Performance Work
 
 To run one more iteration, start at
-[the runbook’s Current Pickup](docs/project/guides/performance-loop-runbook.md#current-pickup-2026-09-30).
+[the runbook’s Current Pickup](docs/project/guides/performance-loop-runbook.md#current-pickup).
 The rules that decide whether a speed change is kept are in
 [fdu-design-principles.md](docs/project/architecture/fdu-design-principles.md); the
-current strategy—what to work on next, with floor-anchored priorities and per-tier
-termination criteria—is
+current authoritative, CI-gated summary of fdu’s performance progress and standing is
+[the performance progress report](docs/project/reports/performance-progress.md); the
+earlier floor-anchored strategy is
 [the campaign-2 plan](docs/project/specs/active/plan-2026-08-23-fdu-performance-campaign-2.md);
 the measured denominator behind it is
 [the metadata-walk floor report](docs/project/reports/report-2026-08-23-metadata-walk-floor.md);
 the protocol is [the performance loop](docs/project/guides/performance-loop.md), every
 verdict is in
 [the experiment ledger](docs/project/reports/report-2026-08-10-fdu-performance-experiments.md),
-the charted view across all of them—absolute milliseconds as well as paired effects—is
-[the performance evidence report](docs/project/reports/report-2026-08-20-fdu-performance-evidence.md),
+the interactive charted view across all of them—absolute milliseconds as well as paired
+effects—is [the evidence page](docs/project/reports/performance-evidence/index.html),
 and which regime each shipped tuning constant was measured in is in
 [the platform tuning guide](docs/project/guides/platform-tuning.md).
 

@@ -58046,6 +58046,1638 @@
    "subject": "1cea5d343bff:1533:c832fc0915c9",
    "title": "macOS empty token sink blocked by CPU pressure on the stable corpus",
    "trials": 20
+  },
+  {
+   "anchored": false,
+   "candidate": "none; Campaign 3 M1 baseline",
+   "change_pct": null,
+   "commit": "110bdf253",
+   "compares": false,
+   "complexity": {
+    "lines_changed": 0,
+    "new_dependencies": [],
+    "new_failure_modes": [],
+    "new_unsafe_blocks": 0,
+    "notes": ""
+   },
+   "control": "v0.8.0 @ 016c41dde (probe 110bdf253)",
+   "date": "2026-12-23",
+   "decision": "baseline",
+   "entries": 78353,
+   "family": "macOS:36ce9b22af9a",
+   "hypotheses": [],
+   "id": "exp-237",
+   "interleaved": true,
+   "jobs": [
+    {
+     "invalid_samples": 0,
+     "job": "cold-scan-index",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 141005687.5,
+        "control": 141005687.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 665964500,
+        "control": 665964500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 28532736,
+        "control": 28532736
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 460392500,
+        "control": 460392500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 202906500,
+        "control": 202906500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 772363063,
+        "control": 772363063
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 9857.479139279925,
+      "control": 9857.479139279925
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "cold-snapshot-save",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 42590521,
+        "control": 42590521
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 666566000,
+        "control": 666566000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 37519360,
+        "control": 37519360
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 455135500,
+        "control": 455135500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 210515000,
+        "control": 210515000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 758813041.5,
+        "control": 758813041.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 9684.543559276608,
+      "control": 9684.543559276608
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "default-tree",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 153828854,
+        "control": 153828854
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 451729500,
+        "control": 451729500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 13860864,
+        "control": 13860864
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 412570500,
+        "control": 412570500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 39871500,
+        "control": 39871500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 170841145.5,
+        "control": 170841145.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 2180.4033731956656,
+      "control": 2180.4033731956656
+     },
+     "start_state": "warm"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "render-json",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 282710583,
+        "control": 282710583
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 1167734000,
+        "control": 1167734000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 138862592,
+        "control": 138862592
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 534509500,
+        "control": 534509500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 633835500,
+        "control": 633835500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 1082355104.5,
+        "control": 1082355104.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 13813.831053054764,
+      "control": 13813.831053054764
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "render-long",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 412609271,
+        "control": 412609271
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 1242518500,
+        "control": 1242518500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 138690560,
+        "control": 138690560
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 549615500,
+        "control": 549615500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 695372500,
+        "control": 695372500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 1206015625,
+        "control": 1206015625
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 15392.079754444629,
+      "control": 15392.079754444629
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "render-paths",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 653201187.5,
+        "control": 653201187.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 1161029000,
+        "control": 1161029000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 138608640,
+        "control": 138608640
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 473446000,
+        "control": 473446000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 683481000,
+        "control": 683481000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 2061589208.5,
+        "control": 2061589208.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 26311.55422893827,
+      "control": 26311.55422893827
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "render-yaml",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 347258062.5,
+        "control": 347258062.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 1161293500,
+        "control": 1161293500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 139395072,
+        "control": 139395072
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 511948000,
+        "control": 511948000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 653603000,
+        "control": 653603000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 1278792833.5,
+        "control": 1278792833.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 16320.917303740764,
+      "control": 16320.917303740764
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "row-measures-type-mix",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 146244042,
+        "control": 146244042
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 833599000,
+        "control": 833599000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 55918592,
+        "control": 55918592
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 512920500,
+        "control": 512920500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 321312000,
+        "control": 321312000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 584050812.5,
+        "control": 584050812.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 7454.096365167894,
+      "control": 7454.096365167894
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "warm-snapshot-load",
+     "metrics": {
+      "blocked_ns": {
+       "absolute": {
+        "candidate": 395910438,
+        "control": 395910438
+       },
+       "metric": "blocked_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "component_ns": {
+       "absolute": {
+        "candidate": 75915812,
+        "control": 75915812
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 225770500,
+        "control": 225770500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 32423936,
+        "control": 32423936
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 9530000,
+        "control": 9530000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 216577500,
+        "control": 216577500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 621680938,
+        "control": 621680938
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 7934.360369098822,
+      "control": 7934.360369098822
+     },
+     "start_state": "warm"
+    }
+   ],
+   "kept": "control",
+   "number": 237,
+   "path": "exp-237-campaign-3-v0-8-0-macos-baseline-on-rustup-toolchains-walk-s.md",
+   "platform": "macOS",
+   "primary_job": "default-tree",
+   "primary_metric": "wall_ns",
+   "reason": "Campaign 3 v0.8.0 M1 baseline across 9 metadata, snapshot, render, and type-mix jobs on 78k rustup-toolchains (uncontrolled)",
+   "reference_tools": [],
+   "run_artifact": "docs/project/experiments/evidence/exp-237/run.json.gz",
+   "subject": "36ce9b22af9a:78353:c22aa6aa23c5",
+   "title": "Campaign 3 v0.8.0 macOS baseline on rustup-toolchains (walk, snapshot, render, type-mix)",
+   "trials": 12
+  },
+  {
+   "anchored": false,
+   "candidate": "none; Campaign 3 M1 baseline",
+   "change_pct": null,
+   "commit": "110bdf253",
+   "compares": false,
+   "complexity": {
+    "lines_changed": 0,
+    "new_dependencies": [],
+    "new_failure_modes": [],
+    "new_unsafe_blocks": 0,
+    "notes": ""
+   },
+   "control": "v0.8.0 @ 016c41dde (probe 110bdf253)",
+   "date": "2026-12-23",
+   "decision": "baseline",
+   "entries": 1567,
+   "family": "macOS:87fd3b3fef37",
+   "hypotheses": [],
+   "id": "exp-238",
+   "interleaved": true,
+   "jobs": [
+    {
+     "invalid_samples": 0,
+     "job": "all-units-cache-hit",
+     "metrics": {
+      "blocked_ns": {
+       "absolute": {
+        "candidate": 6723146,
+        "control": 6723146
+       },
+       "metric": "blocked_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "component_ns": {
+       "absolute": {
+        "candidate": 5694021,
+        "control": 5694021
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 12331500,
+        "control": 12331500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 7045120,
+        "control": 7045120
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 3027000,
+        "control": 3027000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 9140000,
+        "control": 9140000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 19380917,
+        "control": 19380917
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 12368.166560306317,
+      "control": 12368.166560306317
+     },
+     "start_state": "warm"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "code-sloc",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 117126875,
+        "control": 117126875
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 391939500,
+        "control": 391939500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 10665984,
+        "control": 10665984
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 107092500,
+        "control": 107092500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 285879000,
+        "control": 285879000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 139425291.5,
+        "control": 139425291.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 88975.93586470964,
+      "control": 88975.93586470964
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "content-alternating-units",
+     "metrics": {
+      "blocked_ns": {
+       "absolute": {
+        "candidate": 5218292,
+        "control": 5218292
+       },
+       "metric": "blocked_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "component_ns": {
+       "absolute": {
+        "candidate": 10642437.5,
+        "control": 10642437.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 16831500,
+        "control": 16831500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 9486336,
+        "control": 9486336
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 3313500,
+        "control": 3313500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 13681500,
+        "control": 13681500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 21491354.5,
+        "control": 21491354.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 13714.967772814294,
+      "control": 13714.967772814294
+     },
+     "start_state": "warm"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "content-basic",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 80742583,
+        "control": 80742583
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 263976500,
+        "control": 263976500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 10493952,
+        "control": 10493952
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 91851000,
+        "control": 91851000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 169075500,
+        "control": 169075500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 101699770.5,
+        "control": 101699770.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 64900.93841735801,
+      "control": 64900.93841735801
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "graph-extract",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 1296761021,
+        "control": 1296761021
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 982774000,
+        "control": 982774000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 51380224,
+        "control": 51380224
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 82702000,
+        "control": 82702000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 904429000,
+        "control": 904429000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 1323348542,
+        "control": 1323348542
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 844510.8755583918,
+      "control": 844510.8755583918
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "graph-metadata",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 2321812.5,
+        "control": 2321812.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 25704000,
+        "control": 25704000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 5120000,
+        "control": 5120000
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 19212500,
+        "control": 19212500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 6479500,
+        "control": 6479500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 15745396,
+        "control": 15745396
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": 0,
+        "ci95_high_pct": null,
+        "ci95_low_pct": null,
+        "evidence": "unmeasured",
+        "pairs": 0,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 10048.11486917677,
+      "control": 10048.11486917677
+     },
+     "start_state": "cold"
+    }
+   ],
+   "kept": "control",
+   "number": 238,
+   "path": "exp-238-campaign-3-v0-8-0-macos-baseline-on-fdu-v0-8-0-source-graph-.md",
+   "platform": "macOS",
+   "primary_job": "graph-extract",
+   "primary_metric": "wall_ns",
+   "reason": "Campaign 3 v0.8.0 M1 baseline across 6 code-structure graph, cold content, and warm alternating-unit jobs on reconstructible fdu-v0.8.0-source (uncontrolled)",
+   "reference_tools": [],
+   "run_artifact": "docs/project/experiments/evidence/exp-238/run.json.gz",
+   "subject": "87fd3b3fef37:1567:dd62292bee6f",
+   "title": "Campaign 3 v0.8.0 macOS baseline on fdu-v0.8.0-source (graph-extract, content, alternating units)",
+   "trials": 12
   }
  ],
  "history": [
@@ -62105,7 +63737,302 @@
   "warm-revalidate": "warm-metadata",
   "warm-snapshot-load": "warm-metadata"
  },
- "prepared": "2026-11-22",
+ "prepared": "2026-12-23",
+ "shipped_version": "0.8.0",
+ "standing_evidence": {
+  "floor_scoreboards": [
+   {
+    "commit": "843bf2ab",
+    "host_regime": "uncontrolled",
+    "id": "linux-tree-floor-2026-10-10",
+    "platform": "Linux x86_64",
+    "report": "docs/project/reports/scoreboard-2026-10-10-linux-tree-floor.md",
+    "subjects": [
+     {
+      "entries": 79957,
+      "label": "node-modules-dense",
+      "parfloor_stat_ms": 97.26,
+      "tiers": {
+       "aggregate": {
+        "peak_rss_mib": 25.9,
+        "wall_ms": 110.75,
+        "x_floor": 1.139
+       },
+       "index": {
+        "peak_rss_mib": 31.3,
+        "wall_ms": 130.97,
+        "x_floor": 1.347
+       },
+       "tree": {
+        "peak_rss_mib": 25.9,
+        "wall_ms": 119.31,
+        "x_floor": 1.227
+       }
+      }
+     },
+     {
+      "entries": 92474,
+      "label": "linux-v6.12",
+      "parfloor_stat_ms": 91.58,
+      "tiers": {
+       "aggregate": {
+        "peak_rss_mib": 25.9,
+        "wall_ms": 103.53,
+        "x_floor": 1.131
+       },
+       "index": {
+        "peak_rss_mib": 31.3,
+        "wall_ms": 128.21,
+        "x_floor": 1.4
+       },
+       "tree": {
+        "peak_rss_mib": 25.9,
+        "wall_ms": 115.8,
+        "x_floor": 1.264
+       }
+      }
+     },
+     {
+      "entries": 1000001,
+      "label": "linux-balanced-1m",
+      "parfloor_stat_ms": 1133.08,
+      "tiers": {
+       "aggregate": {
+        "peak_rss_mib": 25.9,
+        "wall_ms": 1104.35,
+        "x_floor": 0.975
+       },
+       "index": {
+        "peak_rss_mib": 305.7,
+        "wall_ms": 1416.42,
+        "x_floor": 1.25
+       },
+       "tree": {
+        "peak_rss_mib": 68.3,
+        "wall_ms": 1371.19,
+        "x_floor": 1.21
+       }
+      }
+     }
+    ],
+    "trials": 30,
+    "version": "0.5.0-dev"
+   }
+  ],
+  "peer_comparisons": [
+   {
+    "host_regime": "uncontrolled",
+    "id": "macos-default-tree-2026-09-28",
+    "platform": "macOS arm64",
+    "report": "docs/project/reports/report-2026-09-26-fdu-live-tool-comparison.md",
+    "rows": [
+     {
+      "change_pct": 801.346,
+      "ci95_change_pct": [
+       777.581,
+       839.39
+      ],
+      "fdu_ms": 6101.570729,
+      "pairs": 12,
+      "tool": "bsd-du",
+      "tool_ms": 55617.3849375
+     },
+     {
+      "change_pct": 41.879,
+      "ci95_change_pct": [
+       33.891,
+       48.136
+      ],
+      "fdu_ms": 6712.120583,
+      "pairs": 12,
+      "tool": "diskus",
+      "tool_ms": 9271.924354
+     },
+     {
+      "change_pct": 60.794,
+      "ci95_change_pct": [
+       49.135,
+       65.031
+      ],
+      "fdu_ms": 6899.362437,
+      "pairs": 12,
+      "tool": "dua",
+      "tool_ms": 10369.079146
+     },
+     {
+      "change_pct": 8.511,
+      "ci95_change_pct": [
+       3.696,
+       13.57
+      ],
+      "fdu_ms": 6206.0554585,
+      "pairs": 12,
+      "tool": "dumac",
+      "tool_ms": 6912.8456875
+     },
+     {
+      "change_pct": 57.237,
+      "ci95_change_pct": [
+       51.822,
+       86.174
+      ],
+      "fdu_ms": 6582.0401875,
+      "pairs": 12,
+      "tool": "dust",
+      "tool_ms": 11031.6945835
+     },
+     {
+      "change_pct": 66.972,
+      "ci95_change_pct": [
+       55.266,
+       74.137
+      ],
+      "fdu_ms": 6173.411312,
+      "pairs": 12,
+      "tool": "gdu",
+      "tool_ms": 10519.1421665
+     },
+     {
+      "change_pct": 959.865,
+      "ci95_change_pct": [
+       907.621,
+       1000.744
+      ],
+      "fdu_ms": 6387.3057085,
+      "pairs": 12,
+      "tool": "gnu-du",
+      "tool_ms": 68028.2254165
+     },
+     {
+      "change_pct": 967.502,
+      "ci95_change_pct": [
+       918.748,
+       994.739
+      ],
+      "fdu_ms": 6320.8966875,
+      "pairs": 12,
+      "tool": "ncdu",
+      "tool_ms": 67265.2362085
+     },
+     {
+      "change_pct": 49.346,
+      "ci95_change_pct": [
+       41.252,
+       51.662
+      ],
+      "fdu_ms": 6352.439771,
+      "pairs": 12,
+      "tool": "pdu",
+      "tool_ms": 9151.091729
+     }
+    ],
+    "tree_label": "balanced-1m",
+    "trials": 12,
+    "version": "pre-0.2.0 (a5c0ab46)",
+    "workload": "default tree & summary"
+   },
+   {
+    "host_regime": "quiet",
+    "id": "linux-default-tree-2026-09-29",
+    "platform": "Linux x86_64",
+    "report": "docs/project/reports/report-2026-09-27-fdu-linux-tool-comparison.md",
+    "rows": [
+     {
+      "change_pct": 7.242,
+      "ci95_change_pct": [
+       5.391,
+       9.929
+      ],
+      "fdu_ms": 1085.840177,
+      "pairs": 12,
+      "tool": "diskus",
+      "tool_ms": 1162.05729
+     },
+     {
+      "change_pct": 233.959,
+      "ci95_change_pct": [
+       221.842,
+       240.604
+      ],
+      "fdu_ms": 1085.0620375,
+      "pairs": 12,
+      "tool": "dua",
+      "tool_ms": 3652.9179715
+     },
+     {
+      "change_pct": 61.781,
+      "ci95_change_pct": [
+       55.569,
+       65.921
+      ],
+      "fdu_ms": 1089.2392065,
+      "pairs": 12,
+      "tool": "dust",
+      "tool_ms": 1754.2893225
+     },
+     {
+      "change_pct": 157.713,
+      "ci95_change_pct": [
+       151.34,
+       163.841
+      ],
+      "fdu_ms": 1091.3939115,
+      "pairs": 12,
+      "tool": "gdu",
+      "tool_ms": 2805.897838
+     },
+     {
+      "change_pct": 160.151,
+      "ci95_change_pct": [
+       157.184,
+       164.575
+      ],
+      "fdu_ms": 1084.560753,
+      "pairs": 12,
+      "tool": "gnu-du",
+      "tool_ms": 2845.3980285
+     },
+     {
+      "change_pct": 174.445,
+      "ci95_change_pct": [
+       167.762,
+       179.32
+      ],
+      "fdu_ms": 1109.629463,
+      "pairs": 12,
+      "tool": "ncdu",
+      "tool_ms": 3004.17533
+     },
+     {
+      "change_pct": -2.528,
+      "ci95_change_pct": [
+       -4.027,
+       -1.409
+      ],
+      "fdu_ms": 1087.091079,
+      "pairs": 12,
+      "tool": "pdu",
+      "tool_ms": 1060.645335
+     },
+     {
+      "change_pct": 3.616,
+      "ci95_change_pct": [
+       2.498,
+       5.207
+      ],
+      "fdu_ms": 1105.302404,
+      "pairs": 12,
+      "tool": "pdu-default",
+      "tool_ms": 1134.895639
+     }
+    ],
+    "tree_label": "linux-balanced-1m",
+    "trials": 12,
+    "version": "pre-0.3.0 (ebc06c78)",
+    "workload": "default tree"
+   }
+  ]
+ },
  "subjects": [
   {
    "apparent_bytes": 1726062376,
@@ -63341,25 +65268,61 @@
    "os_cache": "warm-steady",
    "platform": "Linux",
    "synthetic": false
+  },
+  {
+   "apparent_bytes": 5615849687,
+   "directories": 3527,
+   "entries": 78353,
+   "experiments": [
+    "exp-237"
+   ],
+   "files": 74826,
+   "filesystem": "apfs",
+   "host_cpu": "Apple M1 Pro",
+   "key": "36ce9b22af9a:78353:c22aa6aa23c5",
+   "labels": [
+    "rustup-toolchains"
+   ],
+   "os_cache": "warm-steady",
+   "platform": "macOS",
+   "synthetic": false
+  },
+  {
+   "apparent_bytes": 45456113,
+   "directories": 231,
+   "entries": 1567,
+   "experiments": [
+    "exp-238"
+   ],
+   "files": 1336,
+   "filesystem": "hfs",
+   "host_cpu": "Apple M1 Pro",
+   "key": "87fd3b3fef37:1567:dd62292bee6f",
+   "labels": [
+    "fdu-v0.8.0-source"
+   ],
+   "os_cache": "warm-steady",
+   "platform": "macOS",
+   "synthetic": false
   }
  ],
  "totals": {
   "accepted_lines_changed": 29394,
   "decisions": {
    "accepted": 113,
-   "baseline": 17,
+   "baseline": 19,
    "blocked": 5,
    "in-progress": 4,
    "rejected": 76,
    "superseded": 7
   },
-  "experiments": 222,
+  "experiments": 224,
   "first_date": "2026-08-10",
   "hypotheses": 147,
-  "last_date": "2026-12-04",
+  "last_date": "2026-12-23",
   "platforms": {
    "Linux": 70,
-   "macOS": 152
+   "macOS": 154
   }
  },
  "version": "fdu.performance.timeline/1"

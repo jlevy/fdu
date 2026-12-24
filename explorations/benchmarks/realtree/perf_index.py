@@ -48,7 +48,9 @@ def load_suite(path: Path = SUITE_PATH) -> Dict[str, Any]:
     """
     suite = json.loads(path.read_text(encoding="utf-8"))
     jobs_path = path.parent / Path(suite.get("jobs") or "index-jobs.json").name
-    suite["job_components"] = json.loads(jobs_path.read_text(encoding="utf-8"))["job_components"]
+    jobs_doc = json.loads(jobs_path.read_text(encoding="utf-8"))
+    suite["job_components"] = jobs_doc["job_components"]
+    suite["unindexed_jobs"] = dict(jobs_doc.get("unindexed_jobs") or {})
     total = sum(component["weight"] for component in suite["components"])
     if abs(total - 1.0) > 1e-9:
         raise ValueError(f"{path}: component weights sum to {total}, not 1")
@@ -56,6 +58,14 @@ def load_suite(path: Path = SUITE_PATH) -> Dict[str, Any]:
     for job, component in suite["job_components"].items():
         if component not in known:
             raise ValueError(f"{path}: job {job!r} maps to unknown component {component!r}")
+    overlap = sorted(set(suite["job_components"]) & set(suite["unindexed_jobs"]))
+    if overlap:
+        raise ValueError(
+            f"{jobs_path}: job(s) {', '.join(overlap)} appear in both job_components and unindexed_jobs"
+        )
+    for job, rationale in suite["unindexed_jobs"].items():
+        if not isinstance(rationale, str) or not rationale.strip():
+            raise ValueError(f"{jobs_path}: unindexed job {job!r} must carry a non-empty rationale")
     return suite
 
 
@@ -71,8 +81,9 @@ def recorded_jobs(experiments: Iterable[Mapping[str, Any]]) -> List[str]:
 
 
 def unmapped_jobs(experiments: Iterable[Mapping[str, Any]], suite: Mapping[str, Any]) -> List[str]:
-    """Jobs the loop has measured that no scored component covers."""
-    return [job for job in recorded_jobs(experiments) if job not in suite["job_components"]]
+    """Jobs the loop has measured that neither a scored component nor unindexed_jobs covers."""
+    covered = set(suite["job_components"]) | set(suite.get("unindexed_jobs") or {})
+    return [job for job in recorded_jobs(experiments) if job not in covered]
 
 
 def _component_ratio(item: Mapping[str, Any], reference: str) -> Optional[Dict[str, float]]:

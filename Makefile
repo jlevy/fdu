@@ -76,7 +76,7 @@ TARGET_OWNER_TARGETS := build release rust-test reference-model opened-root-gold
 
 $(TARGET_OWNER_TARGETS): target-owner
 
-.PHONY: help target-owner target-owner-check build release test rust-test reference-model warnings-policy test-golden opened-root-golden opened-root-golden-lint opened-root-golden-update golden-invocations golden-observability demo-check demo portability parity-venv test-parity parity-check parity-update test-path-independence path-independence path-independence-full path-independence-record content-selfcheck yaml-selfcheck performance-probe test-performance golden-update check uv-version permission-bits supply-chain rust-module-names admission-sites atomic-writes fix fmt fmt-check clippy docs docs-format docs-format-check lib-only audit npm-audit python-check test-code-analysis-differential python-concurrency python-smoke python-sdist-smoke wheel-python release-test test-terminal release-rehearse semver-check release-stability release-preflight release-candidate release-body release-verify-tag release-demo release-published release-announced release-cleanup release-audit clean cli perf-help verify-beads
+.PHONY: help target-owner target-owner-check build release test rust-test reference-model warnings-policy test-golden opened-root-golden opened-root-golden-lint opened-root-golden-update golden-invocations golden-observability demo-check demo portability parity-venv test-parity parity-check parity-update test-path-independence path-independence path-independence-full path-independence-record content-selfcheck yaml-selfcheck performance-probe test-performance golden-update check uv-version permission-bits supply-chain rust-module-names admission-sites atomic-writes fix fmt fmt-check clippy docs docs-format docs-format-check lib-only audit npm-audit python-check test-code-analysis-differential python-concurrency python-smoke python-sdist-smoke wheel-python release-test test-terminal release-rehearse semver-check release-stability release-preflight release-candidate release-body release-verify-tag release-demo release-published release-announced release-cleanup release-audit clean cli verify-beads
 
 help:
 	@echo "make build      Debug build of the core library and CLI, all features"
@@ -721,21 +721,27 @@ PERF_RUN := $(PERF_UV) python -m benchmarks.realtree
 
 .PHONY: perf-floor perf-probe-release perf-probe-profiling perf-baseline perf-profile perf-compare perf-content-profile perf-content-compare perf-compare-tools perf-record perf-store perf-subjects perf-subjects-check perf-test perf-ledger perf-ledger-check perf-report perf-report-check perf-schema perf-schema-check perf-evidence-check
 
+# Build features for the real-tree probe. Defaults to `--no-default-features` to match
+# library consumers; pass `PERF_PROBE_FEATURES="--features structure"` for `graph-extract`.
+PERF_PROBE_FEATURES ?= --no-default-features
+
 perf-probe-release:
-	$(CARGO) build --locked --release -p fdu-core --example perf_probe --no-default-features
+	$(CARGO) build --locked --release -p fdu-core --example perf_probe $(PERF_PROBE_FEATURES)
 
 perf-probe-profiling:
-	$(CARGO) build --locked --profile profiling -p fdu-core --example perf_probe --no-default-features
+	$(CARGO) build --locked --profile profiling -p fdu-core --example perf_probe $(PERF_PROBE_FEATURES)
 
 # Record what the tree looks like now, so later runs can prove they measured the same one.
 perf-baseline:
 	$(PERF_RUN) baseline --root $(PERF_TREE) --label $(PERF_LABEL) \
 		--output $(PERF_BASELINE)
 
+PERF_PROFILE_DIAGNOSTICS ?= disabled
 # Where does the time go? Attribution only; never a timing claim.
 perf-profile: perf-probe-profiling
 	$(PERF_RUN) profile --root $(PERF_TREE) --binary $(PERF_PROFILING) \
 		--job cold-scan-index --job warm-revalidate --label $(or $(NAME),latest) \
+		--counters $(PERF_PROFILE_DIAGNOSTICS) --oracle $(PERF_PROFILE_DIAGNOSTICS) \
 		--scratch $(PERF_SCRATCH) \
 		--output $(PERF_RESULTS)/profile-$(or $(NAME),latest).json
 
@@ -743,11 +749,20 @@ perf-content-profile: perf-probe-profiling
 	$(PERF_RUN) profile --root $(PERF_TREE) --binary $(PERF_PROFILING) \
 		--job content-basic --job content-cache-hit --job code-sloc \
 		--job code-sloc-cache-hit --job text-prose --job markdown-prose \
-		--job document-cache-hit --job content-query \
-		--label $(or $(NAME),content-latest)
+		--job document-cache-hit --job all-units-cache-hit --job content-query \
+		--counters $(PERF_PROFILE_DIAGNOSTICS) --oracle $(PERF_PROFILE_DIAGNOSTICS) \
+		--label $(or $(NAME),content-latest) \
+		--scratch $(PERF_SCRATCH) \
+		--output $(PERF_RESULTS)/profile-$(or $(NAME),content-latest).json
 
 # Is the candidate faster than the control? Set CONTROL to a saved reference binary.
 CONTROL ?= $(PERF_RELEASE)
+# Optional extra flags forwarded to every fdu-probe variant (e.g. PERF_PROBE_ARGS=--no-controls).
+PERF_PROBE_ARGS ?=
+PERF_PROBE_EXTRA_ARGS = $(foreach arg,$(PERF_PROBE_ARGS),--extra-arg=$(arg))
+# Optional third-party reference tool (e.g. PERF_REFERENCE=dust=/opt/homebrew/bin/dust).
+PERF_REFERENCE ?=
+PERF_REFERENCE_ARGS = $(if $(PERF_REFERENCE),--reference $(PERF_REFERENCE),)
 # JOBS selects the jobs for one round; the default is the metadata set. An experiment
 # whose hypothesis names one tier should measure that tier's job and the jobs its
 # mechanism could move, not all six: every extra job is wall time the subject spends
@@ -760,7 +775,8 @@ perf-compare: perf-probe-release
 	$(PERF_RUN) measure --root $(PERF_TREE) --label $(PERF_LABEL) \
 		--variant "control=$(CONTROL)" \
 		--variant "candidate=$(PERF_RELEASE)" \
-		--reference dust=$(shell command -v dust 2>/dev/null || echo /usr/bin/du) \
+		$(PERF_REFERENCE_ARGS) \
+		$(PERF_PROBE_EXTRA_ARGS) \
 		$(PERF_JOB_ARGS) \
 		--trials $(or $(TRIALS),12) \
 		--scratch $(PERF_SCRATCH) --output-dir $(PERF_RESULTS) \
@@ -770,13 +786,15 @@ perf-compare: perf-probe-release
 # JOBS selects the jobs for one content round, exactly as it does for `perf-compare`;
 # the default is the whole content set.
 PERF_CONTENT_DEFAULT_JOBS := content-basic content-cache-hit code-sloc \
-	code-sloc-cache-hit text-prose markdown-prose document-cache-hit content-query
+	code-sloc-cache-hit text-prose markdown-prose document-cache-hit \
+	all-units-cache-hit content-query
 PERF_CONTENT_JOB_ARGS = $(foreach job,$(or $(JOBS),$(PERF_CONTENT_DEFAULT_JOBS)),--job $(job))
 
 perf-content-compare: perf-probe-release
 	$(PERF_RUN) measure --root $(PERF_TREE) --label $(PERF_LABEL) \
 		--variant "control=$(CONTROL)" \
 		--variant "candidate=$(PERF_RELEASE)" \
+		$(PERF_PROBE_EXTRA_ARGS) \
 		$(PERF_CONTENT_JOB_ARGS) \
 		--trials $(or $(TRIALS),12) \
 		--scratch $(PERF_SCRATCH) --output-dir $(PERF_RESULTS) \
@@ -896,24 +914,35 @@ perf-ledger:
 # page from the projection without touching the record. Committing the projection means a
 # reviewer can diff what the page is claiming, not only how it looks.
 PERF_REPORT_DIR := docs/project/reports/performance-evidence
+PERF_PROGRESS_REPORT := docs/project/reports/performance-progress.md
 
-# PREPARED stamps the one date the page prints. Omit it and the existing date is kept,
-# so regenerating after an artifact change does not silently redate the report.
+# PREPARED stamps the one date the page prints. Omit it and the existing date is kept
+# (advancing automatically to the latest committed experiment date when newer).
 perf-report:
 	$(PERF_UV) --group dev python -m benchmarks.realtree.timeline \
 		--out $(PERF_REPORT_DIR)/timeline.json \
 		$(if $(PREPARED),--prepared $(PREPARED),)
 	$(PERF_UV) --group dev python -m benchmarks.realtree.report_html \
 		--data $(PERF_REPORT_DIR)/timeline.json --out $(PERF_REPORT_DIR)/index.html
+	$(PERF_UV) --group dev python -m benchmarks.realtree.report_md \
+		--data $(PERF_REPORT_DIR)/timeline.json --out $(PERF_PROGRESS_REPORT)
+	$(FLOWMARK) --auto $(PERF_PROGRESS_REPORT) >/dev/null
 
-# Both committed files are claims about the artifacts, and nothing stops a person editing
-# an experiment and forgetting to regenerate. The page would then keep asserting the old
-# numbers with the record's authority behind it, which is worse than having no page.
+# All three committed views are claims about the artifacts; the gate re-derives and compares.
 perf-report-check:
 	$(PERF_UV) --group dev python -m benchmarks.realtree.timeline \
 		--out $(PERF_REPORT_DIR)/timeline.json --check
 	$(PERF_UV) --group dev python -m benchmarks.realtree.report_html \
 		--data $(PERF_REPORT_DIR)/timeline.json --out $(PERF_REPORT_DIR)/index.html --check
+	@scratch=$$(mktemp -d "$${TMPDIR:-/tmp}/fdu-progress.XXXXXX") && trap 'rm -rf "$$scratch"' EXIT && \
+		$(PERF_UV) --group dev python -m benchmarks.realtree.report_md \
+			--data $(PERF_REPORT_DIR)/timeline.json --out "$$scratch/progress.md" && \
+		$(FLOWMARK) --auto "$$scratch/progress.md" >/dev/null && \
+		if ! diff -u "$(PERF_PROGRESS_REPORT)" "$$scratch/progress.md"; then \
+			echo "$(PERF_PROGRESS_REPORT) is stale: the artifacts no longer produce it." >&2; \
+			echo "Run \`make perf-report\` and commit the result." >&2; \
+			exit 1; \
+		fi
 
 # The ledger is the file people actually read, and it was the one generated view with no
 # drift gate: `perf-report-check` covers the projection and the page, and AGENTS.md
@@ -951,19 +980,11 @@ perf-schema:
 		--out docs/project/experiments/experiment.schema.yaml \
 		--contract fdu.performance:Experiment/v1) && \
 		printf '%s\n' "$$output" | $(SCHEMA_QUIET)
-	@output=$$(PYTHONPATH=explorations $(SOFTSCHEMA) compile benchmarks.realtree.native_experiment:NativeComponentExperiment \
-		--out docs/project/experiments/native-component-experiment.schema.yaml \
-		--contract fdu.performance:NativeComponentExperiment/v1) && \
-		printf '%s\n' "$$output" | $(SCHEMA_QUIET)
 
 perf-schema-check:
 	@output=$$(PYTHONPATH=explorations $(SOFTSCHEMA) compile benchmarks.realtree.experiment:Experiment \
 		--out docs/project/experiments/experiment.schema.yaml \
 		--contract fdu.performance:Experiment/v1 --check) && \
-		printf '%s\n' "$$output" | $(SCHEMA_QUIET)
-	@output=$$(PYTHONPATH=explorations $(SOFTSCHEMA) compile benchmarks.realtree.native_experiment:NativeComponentExperiment \
-		--out docs/project/experiments/native-component-experiment.schema.yaml \
-		--contract fdu.performance:NativeComponentExperiment/v1 --check) && \
 		printf '%s\n' "$$output" | $(SCHEMA_QUIET)
 
 clean:
