@@ -758,11 +758,12 @@ fn graph_export(arguments: &Arguments, include_structure: bool) -> ProbeResult<P
             .write_graph(&options, fdu_core::graph::GraphEncoding::JsonLines, &mut writer)
             .map_err(|error| ProbeError(format!("graph export failed: {error}")))?;
         let cov = outcome.coverage;
-        let errs = cov
-            .parse_error_files
-            .saturating_add(cov.io_error_files)
-            .saturating_add(cov.capped_files)
-            .saturating_add(cov.unsupported_files);
+        // Only operational I/O failures belong in `summary.errors` / `summary.complete`,
+        // matching `content_analysis`: real source trees routinely contain syntax-error test
+        // fixtures, non-UTF-8 files, or files above per-file caps. Every coverage counter
+        // (admitted, inapplicable, unsupported, capped, parse_err, io_err, entities,
+        // relations) remains hashed into `content_digest` so cross-variant oracles still
+        // verify exact parity.
         let record = format!(
             "fdu-graph-structure-v1\0admitted={}\0inapplicable={}\0unsupported={}\0capped={}\0parse_err={}\0io_err={}\0entities={}\0relations={}",
             cov.admitted_files,
@@ -776,8 +777,10 @@ fn graph_export(arguments: &Arguments, include_structure: bool) -> ProbeResult<P
         );
         black_box(&outcome);
         (
-            outcome.status.is_complete(),
-            errs,
+            outcome.status.inventory_complete
+                && outcome.status.controls_complete
+                && cov.io_error_files == 0,
+            cov.io_error_files,
             cov.admitted_files,
             cov.entities.saturating_add(cov.relations),
             record,

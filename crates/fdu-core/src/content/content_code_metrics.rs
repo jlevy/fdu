@@ -367,7 +367,7 @@ enum State {
 
 /// SWAR 8-byte-at-a-time scan for the first `\n` (`0x0A`) or `\r` (`0x0D`) byte.
 #[inline]
-fn find_line_break(bytes: &[u8]) -> Option<usize> {
+pub(crate) fn find_line_break(bytes: &[u8]) -> Option<usize> {
     const LO: u64 = 0x0101_0101_0101_0101;
     const HI: u64 = 0x8080_8080_8080_8080;
     const LF: u64 = 0x0a0a_0a0a_0a0a_0a0a;

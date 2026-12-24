@@ -61086,6 +61086,490 @@
    "subject": "be903b596cf8:32526:a9e16cdc6671",
    "title": "Block 2 (H206-H208): worker-local 80 KiB scratch, binary early exit, SWAR BasicAccumulator & CodeMachine",
    "trials": 12
+  },
+  {
+   "anchored": false,
+   "candidate": "Block 3 parallel sliding-window graph export + recycled parsers + read_verified_source_into (dd7b440ba)",
+   "change_pct": -76.636,
+   "commit": "dd7b440ba",
+   "compares": true,
+   "complexity": {
+    "lines_changed": 1438,
+    "new_dependencies": [],
+    "new_failure_modes": [],
+    "new_unsafe_blocks": 0,
+    "notes": "1438 lines changed in engine commit dd7b440ba (plus 15 lines in probe fix d0ae84431); zero new deps, zero unsafe"
+   },
+   "control": "Block 2 engine + graph-extract operational-error probe fix (d0ae84431)",
+   "date": "2026-12-23",
+   "decision": "accepted",
+   "entries": 1567,
+   "family": "macOS:87fd3b3fef37",
+   "hypotheses": [
+    "H209",
+    "H210",
+    "H211"
+   ],
+   "id": "exp-241",
+   "interleaved": true,
+   "jobs": [
+    {
+     "invalid_samples": 0,
+     "job": "graph-extract",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 185724146,
+        "control": 846383104.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -78.004,
+        "ci95_high_pct": -77.356,
+        "ci95_low_pct": -78.675,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 1046454000,
+        "control": 875255500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 19.402,
+        "ci95_high_pct": 20.743,
+        "ci95_low_pct": 18.942,
+        "evidence": "regressed",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 138174464,
+        "control": 51101696
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 168.797,
+        "ci95_high_pct": 175.211,
+        "ci95_low_pct": 165.885,
+        "evidence": "regressed",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 100760000,
+        "control": 71525000
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 42.801,
+        "ci95_high_pct": 47.324,
+        "ci95_low_pct": 33.244,
+        "evidence": "regressed",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 946318500,
+        "control": 803682500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 17.54,
+        "ci95_high_pct": 18.313,
+        "ci95_low_pct": 16.982,
+        "evidence": "regressed",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 201879687.5,
+        "control": 861204353.5
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -76.636,
+        "ci95_high_pct": -75.848,
+        "ci95_low_pct": -77.151,
+        "evidence": "improved",
+        "pairs": 12,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 128831.96394384174,
+      "control": 549587.9728781111
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "graph-metadata",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 1819917,
+        "control": 1813062.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 0.079,
+        "ci95_high_pct": 1.294,
+        "ci95_low_pct": -0.435,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 40396000,
+        "control": 40366500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": -0.415,
+        "ci95_high_pct": 2.268,
+        "ci95_low_pct": -4.324,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 5586944,
+        "control": 5562368
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 0.293,
+        "ci95_high_pct": 1.636,
+        "ci95_low_pct": -0.295,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 31152500,
+        "control": 31077500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -1.481,
+        "ci95_high_pct": 3.882,
+        "ci95_low_pct": -5.108,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 9043500,
+        "control": 9048500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": -1.375,
+        "ci95_high_pct": 0.557,
+        "ci95_low_pct": -3.257,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 15371167,
+        "control": 15468354
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -1.304,
+        "ci95_high_pct": 2.757,
+        "ci95_low_pct": -2.973,
+        "evidence": "unclear",
+        "pairs": 12,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 9809.296107211232,
+      "control": 9871.317166560306
+     },
+     "start_state": "cold"
+    }
+   ],
+   "kept": "candidate",
+   "number": 241,
+   "path": "exp-241-block-3-h209-h211-parallel-sliding-window-graph-extraction-r.md",
+   "platform": "macOS",
+   "primary_job": "graph-extract",
+   "primary_metric": "wall_ns",
+   "reason": "graph-extract wall -76.64% [-77.15%, -75.85%] (861.2 -> 201.9 ms, 4.27x; component -78.00%, 4.56x) with exact canonical parity and noninferior graph-metadata (-1.30%); 8-worker concurrency increases peak RSS 48.7 -> 131.8 MiB (+168.8%); zero new deps or unsafe",
+   "reference_tools": [],
+   "run_artifact": "docs/project/experiments/runs/exp-241/run.json.gz",
+   "subject": "87fd3b3fef37:1567:dd62292bee6f",
+   "title": "Block 3 (H209-H211): parallel sliding-window graph extraction, recycled 2 MiB Rust workers, resettable oxc allocators, and direct verified source reads (fdu-v0.8.0-source)",
+   "trials": 12
+  },
+  {
+   "anchored": false,
+   "candidate": "Block 3 parallel sliding-window graph export + recycled parsers + read_verified_source_into (dd7b440ba)",
+   "change_pct": -73.09,
+   "commit": "dd7b440ba",
+   "compares": true,
+   "complexity": {
+    "lines_changed": 1438,
+    "new_dependencies": [],
+    "new_failure_modes": [],
+    "new_unsafe_blocks": 0,
+    "notes": "Scale validation of commit dd7b440ba on 32,526 entries / 16,724 source files; 2 MiB Rust helper recycling caps RSS at 508.7 MiB (down >540 MiB from 16 MiB unrecycled prototype)"
+   },
+   "control": "Block 2 engine + graph-extract operational-error probe fix (d0ae84431)",
+   "date": "2026-12-23",
+   "decision": "accepted",
+   "entries": 32526,
+   "family": "macOS:be903b596cf8",
+   "hypotheses": [
+    "H209",
+    "H210",
+    "H211"
+   ],
+   "id": "exp-242",
+   "interleaved": true,
+   "jobs": [
+    {
+     "invalid_samples": 0,
+     "job": "graph-extract",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 8717142375,
+        "control": 32080760708
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": -73.571,
+        "ci95_high_pct": -72.12,
+        "ci95_low_pct": -79.553,
+        "evidence": "improved",
+        "pairs": 6,
+        "significant": true
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 31989277000,
+        "control": 31678609500
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 1.033,
+        "ci95_high_pct": 1.779,
+        "ci95_low_pct": -6.486,
+        "evidence": "unclear",
+        "pairs": 6,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 533430272,
+        "control": 340738048
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": 55.958,
+        "ci95_high_pct": 67.458,
+        "ci95_low_pct": 50.198,
+        "evidence": "regressed",
+        "pairs": 6,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 2617988500,
+        "control": 2778777500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": -7.206,
+        "ci95_high_pct": 0.447,
+        "ci95_low_pct": -33.471,
+        "evidence": "unclear",
+        "pairs": 6,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 29351878000,
+        "control": 28842151000
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 1.767,
+        "ci95_high_pct": 2.078,
+        "ci95_low_pct": -2.983,
+        "evidence": "unclear",
+        "pairs": 6,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 8943967228.5,
+        "control": 32316174354
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -73.09,
+        "ci95_high_pct": -71.594,
+        "ci95_low_pct": -79.12,
+        "evidence": "improved",
+        "pairs": 6,
+        "significant": true
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 274979.0084394023,
+      "control": 993548.9870872532
+     },
+     "start_state": "cold"
+    },
+    {
+     "invalid_samples": 0,
+     "job": "graph-metadata",
+     "metrics": {
+      "component_ns": {
+       "absolute": {
+        "candidate": 46653541.5,
+        "control": 46260145.5
+       },
+       "metric": "component_ns",
+       "paired": {
+        "change_pct": 1.069,
+        "ci95_high_pct": 4.837,
+        "ci95_low_pct": -1.03,
+        "evidence": "unclear",
+        "pairs": 6,
+        "significant": false
+       }
+      },
+      "cpu_ns": {
+       "absolute": {
+        "candidate": 807643500,
+        "control": 779655000
+       },
+       "metric": "cpu_ns",
+       "paired": {
+        "change_pct": 1.756,
+        "ci95_high_pct": 15.055,
+        "ci95_low_pct": -5.879,
+        "evidence": "unclear",
+        "pairs": 6,
+        "significant": false
+       }
+      },
+      "peak_rss_bytes": {
+       "absolute": {
+        "candidate": 17825792,
+        "control": 17891328
+       },
+       "metric": "peak_rss_bytes",
+       "paired": {
+        "change_pct": -0.594,
+        "ci95_high_pct": 1.062,
+        "ci95_low_pct": -1.282,
+        "evidence": "unclear",
+        "pairs": 6,
+        "significant": false
+       }
+      },
+      "system_cpu_ns": {
+       "absolute": {
+        "candidate": 654958000,
+        "control": 631342500
+       },
+       "metric": "system_cpu_ns",
+       "paired": {
+        "change_pct": 1.625,
+        "ci95_high_pct": 17.965,
+        "ci95_low_pct": -7.301,
+        "evidence": "unclear",
+        "pairs": 6,
+        "significant": false
+       }
+      },
+      "user_cpu_ns": {
+       "absolute": {
+        "candidate": 152685500,
+        "control": 148312500
+       },
+       "metric": "user_cpu_ns",
+       "paired": {
+        "change_pct": 3.185,
+        "ci95_high_pct": 5.234,
+        "ci95_low_pct": -0.934,
+        "evidence": "unclear",
+        "pairs": 6,
+        "significant": false
+       }
+      },
+      "wall_ns": {
+       "absolute": {
+        "candidate": 237921875,
+        "control": 242319396
+       },
+       "metric": "wall_ns",
+       "paired": {
+        "change_pct": -2.616,
+        "ci95_high_pct": 8.083,
+        "ci95_low_pct": -7.508,
+        "evidence": "unclear",
+        "pairs": 6,
+        "significant": false
+       }
+      }
+     },
+     "per_entry_ns": {
+      "candidate": 7314.821219947119,
+      "control": 7450.0213982660025
+     },
+     "start_state": "cold"
+    }
+   ],
+   "kept": "candidate",
+   "number": 242,
+   "path": "exp-242-block-3-h209-h211-large-scale-16-724-file-graph-extraction-v.md",
+   "platform": "macOS",
+   "primary_job": "graph-extract",
+   "primary_metric": "wall_ns",
+   "reason": "16,724-source-file graph-extract wall -73.09% [-79.12%, -71.59%] (32,316 -> 8,944 ms, 3.61x; component -73.57%, 3.68x), total CPU flat (+1.03% noninferior), minor page faults -39.33% [-42.01%, -37.51%], peak RSS bounded at 508.7 MiB (+55.96% vs 325.0 MiB single-threaded); exact bit-for-bit coverage and digest parity across all 28 samples",
+   "reference_tools": [],
+   "run_artifact": "docs/project/experiments/runs/exp-242/run.json.gz",
+   "subject": "be903b596cf8:32526:a9e16cdc6671",
+   "title": "Block 3 (H209-H211): large-scale 16,724-file graph extraction validation (cargo-registry-src-frozen)",
+   "trials": 6
   }
  ],
  "history": [
@@ -66338,6 +66822,44 @@
    "synthetic": false
   },
   {
+   "apparent_bytes": 45456113,
+   "directories": 231,
+   "entries": 1567,
+   "experiments": [
+    "exp-238",
+    "exp-241"
+   ],
+   "files": 1336,
+   "filesystem": "hfs",
+   "host_cpu": "Apple M1 Pro",
+   "key": "87fd3b3fef37:1567:dd62292bee6f",
+   "labels": [
+    "fdu-v0.8.0-source"
+   ],
+   "os_cache": "warm-steady",
+   "platform": "macOS",
+   "synthetic": false
+  },
+  {
+   "apparent_bytes": 469795244,
+   "directories": 4993,
+   "entries": 32526,
+   "experiments": [
+    "exp-240",
+    "exp-242"
+   ],
+   "files": 27533,
+   "filesystem": "hfs",
+   "host_cpu": "Apple M1 Pro",
+   "key": "be903b596cf8:32526:a9e16cdc6671",
+   "labels": [
+    "cargo-registry-src-frozen"
+   ],
+   "os_cache": "warm-steady",
+   "platform": "macOS",
+   "synthetic": false
+  },
+  {
    "apparent_bytes": 2170167344,
    "directories": 14701,
    "entries": 120135,
@@ -66696,61 +67218,25 @@
    "os_cache": "warm-steady",
    "platform": "Linux",
    "synthetic": false
-  },
-  {
-   "apparent_bytes": 45456113,
-   "directories": 231,
-   "entries": 1567,
-   "experiments": [
-    "exp-238"
-   ],
-   "files": 1336,
-   "filesystem": "hfs",
-   "host_cpu": "Apple M1 Pro",
-   "key": "87fd3b3fef37:1567:dd62292bee6f",
-   "labels": [
-    "fdu-v0.8.0-source"
-   ],
-   "os_cache": "warm-steady",
-   "platform": "macOS",
-   "synthetic": false
-  },
-  {
-   "apparent_bytes": 469795244,
-   "directories": 4993,
-   "entries": 32526,
-   "experiments": [
-    "exp-240"
-   ],
-   "files": 27533,
-   "filesystem": "hfs",
-   "host_cpu": "Apple M1 Pro",
-   "key": "be903b596cf8:32526:a9e16cdc6671",
-   "labels": [
-    "cargo-registry-src-frozen"
-   ],
-   "os_cache": "warm-steady",
-   "platform": "macOS",
-   "synthetic": false
   }
  ],
  "totals": {
-  "accepted_lines_changed": 30834,
+  "accepted_lines_changed": 33710,
   "decisions": {
-   "accepted": 115,
+   "accepted": 117,
    "baseline": 19,
    "blocked": 5,
    "in-progress": 4,
    "rejected": 76,
    "superseded": 7
   },
-  "experiments": 226,
+  "experiments": 228,
   "first_date": "2026-08-10",
-  "hypotheses": 153,
+  "hypotheses": 156,
   "last_date": "2026-12-23",
   "platforms": {
    "Linux": 70,
-   "macOS": 156
+   "macOS": 158
   }
  },
  "version": "fdu.performance.timeline/1"

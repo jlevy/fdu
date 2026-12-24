@@ -23,6 +23,32 @@ use super::{
     enforce_per_file_limits,
 };
 
+/// Maximum retained `oxc` arena capacity between files on a worker thread.
+const MAX_RETAINED_OXC_ARENA_BYTES: usize = 4 * 1024 * 1024;
+
+/// Reusable per-worker `oxc` arena for JS/JSX/TS/TSX batch graph extraction.
+#[derive(Default)]
+pub(crate) struct JsTsWorker {
+    allocator: Allocator,
+}
+
+impl JsTsWorker {
+    pub(crate) fn extract(
+        &mut self,
+        language: StructureLanguage,
+        source: &[u8],
+        limits: &ExtractionLimits,
+    ) -> FileOutcome {
+        let outcome = extract_with_allocator(&mut self.allocator, language, source, limits);
+        if self.allocator.capacity() > MAX_RETAINED_OXC_ARENA_BYTES {
+            self.allocator = Allocator::default();
+        } else {
+            self.allocator.reset();
+        }
+        outcome
+    }
+}
+
 /// Pure-Rust JS/JSX/TS/TSX declaration and relation extractor backed by `oxc_parser`.
 pub(super) struct JsTsExtractor;
 
@@ -50,47 +76,56 @@ impl StructureExtractor for JsTsExtractor {
         source: &[u8],
         limits: &ExtractionLimits,
     ) -> FileOutcome {
-        let Some(source_type) = source_type_for(language) else {
-            return FileOutcome::Inapplicable;
-        };
-        if source.len() > limits.max_file_bytes {
-            return FileOutcome::Capped(format!(
-                "file is {} bytes, exceeding max_file_bytes ({})",
-                source.len(),
-                limits.max_file_bytes
-            ));
-        }
-        if u32::try_from(source.len()).is_err() {
-            return FileOutcome::Capped("source exceeds 4 GiB parser byte-offset limit".to_owned());
-        }
-        let text = match decode_utf8(source) {
-            Ok(text) => text,
-            Err(outcome) => return outcome,
-        };
-        if let Err(capped) = check_recursion_preflight(source, language) {
-            return capped;
-        }
-
-        let ts_error = {
-            let allocator = Allocator::default();
-            let parsed = Parser::new(&allocator, text, source_type).parse();
-            if !parsed.fatal_error && parsed.diagnostics.is_empty() {
-                return extract_from_program(language, source, text, &parsed.program, limits);
-            }
-            parsed.diagnostics.first().map_or_else(|| "parse error".to_owned(), ToString::to_string)
-        };
-        if language == StructureLanguage::TypeScript {
-            // Valid `.d.ts`/`.d.mts`/`.d.cts` files allow ambient exports without
-            // redundant `declare` keywords; retry once under `SourceType::d_ts()`
-            // after dropping the first arena.
-            let dts_allocator = Allocator::default();
-            let dts_parsed = Parser::new(&dts_allocator, text, SourceType::d_ts()).parse();
-            if !dts_parsed.fatal_error && dts_parsed.diagnostics.is_empty() {
-                return extract_from_program(language, source, text, &dts_parsed.program, limits);
-            }
-        }
-        FileOutcome::ParseError(ts_error)
+        let mut allocator = Allocator::default();
+        extract_with_allocator(&mut allocator, language, source, limits)
     }
+}
+
+fn extract_with_allocator(
+    allocator: &mut Allocator,
+    language: StructureLanguage,
+    source: &[u8],
+    limits: &ExtractionLimits,
+) -> FileOutcome {
+    let Some(source_type) = source_type_for(language) else {
+        return FileOutcome::Inapplicable;
+    };
+    if source.len() > limits.max_file_bytes {
+        return FileOutcome::Capped(format!(
+            "file is {} bytes, exceeding max_file_bytes ({})",
+            source.len(),
+            limits.max_file_bytes
+        ));
+    }
+    if u32::try_from(source.len()).is_err() {
+        return FileOutcome::Capped("source exceeds 4 GiB parser byte-offset limit".to_owned());
+    }
+    let text = match decode_utf8(source) {
+        Ok(text) => text,
+        Err(outcome) => return outcome,
+    };
+    if let Err(capped) = check_recursion_preflight(source, language) {
+        return capped;
+    }
+
+    let ts_error = {
+        let parsed = Parser::new(allocator, text, source_type).parse();
+        if !parsed.fatal_error && parsed.diagnostics.is_empty() {
+            return extract_from_program(language, source, text, &parsed.program, limits);
+        }
+        parsed.diagnostics.first().map_or_else(|| "parse error".to_owned(), ToString::to_string)
+    };
+    if language == StructureLanguage::TypeScript {
+        // Valid `.d.ts`/`.d.mts`/`.d.cts` files allow ambient exports without
+        // redundant `declare` keywords; retry once under `SourceType::d_ts()`
+        // after resetting the arena.
+        allocator.reset();
+        let dts_parsed = Parser::new(allocator, text, SourceType::d_ts()).parse();
+        if !dts_parsed.fatal_error && dts_parsed.diagnostics.is_empty() {
+            return extract_from_program(language, source, text, &dts_parsed.program, limits);
+        }
+    }
+    FileOutcome::ParseError(ts_error)
 }
 
 fn extract_from_program(

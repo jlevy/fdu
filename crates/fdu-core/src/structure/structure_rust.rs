@@ -1,5 +1,7 @@
 //! Rust code-structure extractor (`syn`).
 
+use std::sync::mpsc;
+
 use proc_macro2::Span;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
@@ -10,6 +12,144 @@ use super::{
     StructureLanguage, StructureRelation, check_recursion_preflight, decode_utf8,
     enforce_per_file_limits,
 };
+
+/// Recycle a worker's 8 MiB Rust parser helper thread once it has parsed this many source
+/// bytes so `proc-macro2`'s thread-local `SOURCE_MAP` (which retains source text and line
+/// tables for every parsed file until thread exit) stays tightly bounded per worker (~2 MiB)
+/// while still amortizing thread creation ~100× across typical Rust crates.
+const RUST_SOURCE_MAP_RECYCLE_BYTES: usize = 2 * 1024 * 1024;
+
+struct RustParseJob {
+    language: StructureLanguage,
+    source: Vec<u8>,
+    limits: ExtractionLimits,
+}
+
+/// Per-worker recycled 8 MiB Rust parser thread used by batch graph export.
+///
+/// Always executes `syn::parse_file` on a short-lived recycled helper thread (never on the
+/// caller thread or a long-lived pool worker), keeping `proc-macro2`'s thread-local
+/// `SOURCE_MAP` bounded to [`RUST_SOURCE_MAP_RECYCLE_BYTES`] per worker and torn down
+/// completely on recycle and [`Drop`].
+#[derive(Default)]
+pub(crate) struct RustParserWorker {
+    tx: Option<mpsc::SyncSender<RustParseJob>>,
+    rx: Option<mpsc::Receiver<(FileOutcome, Vec<u8>)>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+    parsed_bytes: usize,
+}
+
+impl RustParserWorker {
+    fn teardown(&mut self) {
+        drop(self.tx.take());
+        drop(self.rx.take());
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        self.parsed_bytes = 0;
+    }
+
+    fn ensure_thread(&mut self, incoming_bytes: usize) -> Result<(), FileOutcome> {
+        let projected = self.parsed_bytes.saturating_add(incoming_bytes);
+        let fits_budget = self.parsed_bytes == 0
+            || (projected <= RUST_SOURCE_MAP_RECYCLE_BYTES && u32::try_from(projected).is_ok());
+        if self.tx.is_some() && fits_budget {
+            return Ok(());
+        }
+        self.teardown();
+        let (job_tx, job_rx) = mpsc::sync_channel::<RustParseJob>(1);
+        let (res_tx, res_rx) = mpsc::sync_channel::<(FileOutcome, Vec<u8>)>(1);
+        let handle = std::thread::Builder::new()
+            .name("fdu-rust-parse-worker".to_owned())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || {
+                while let Ok(job) = job_rx.recv() {
+                    let outcome = match std::str::from_utf8(&job.source) {
+                        Ok(text) => extract_rust_on_isolated_thread(
+                            job.language,
+                            &job.source,
+                            text,
+                            &job.limits,
+                        ),
+                        Err(err) => FileOutcome::Unsupported(format!(
+                            "non-UTF-8 source at byte {}",
+                            err.valid_up_to()
+                        )),
+                    };
+                    if res_tx.send((outcome, job.source)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|err| {
+                FileOutcome::IoError(format!("failed to spawn rust parser thread: {err}"))
+            })?;
+        self.tx = Some(job_tx);
+        self.rx = Some(res_rx);
+        self.handle = Some(handle);
+        self.parsed_bytes = 0;
+        Ok(())
+    }
+
+    pub(crate) fn extract_owned(
+        &mut self,
+        language: StructureLanguage,
+        source_buf: &mut Vec<u8>,
+        limits: &ExtractionLimits,
+    ) -> FileOutcome {
+        if language != StructureLanguage::Rust {
+            return FileOutcome::Inapplicable;
+        }
+        if source_buf.len() > limits.max_file_bytes {
+            return FileOutcome::Capped(format!(
+                "file has {} bytes, exceeding max_file_bytes ({})",
+                source_buf.len(),
+                limits.max_file_bytes
+            ));
+        }
+        if u32::try_from(source_buf.len()).is_err() {
+            return FileOutcome::Capped("source exceeds 4 GiB parser byte-offset limit".to_owned());
+        }
+        if let Err(outcome) = decode_utf8(source_buf) {
+            return outcome;
+        }
+        if let Err(capped) = check_recursion_preflight(source_buf, language) {
+            return capped;
+        }
+        let byte_len = source_buf.len();
+        if let Err(outcome) = self.ensure_thread(byte_len) {
+            return outcome;
+        }
+        let owned = std::mem::take(source_buf);
+        let Some(tx) = self.tx.as_ref() else {
+            *source_buf = owned;
+            return FileOutcome::IoError("rust parser worker channel missing".to_owned());
+        };
+        if tx.send(RustParseJob { language, source: owned, limits: *limits }).is_err() {
+            self.teardown();
+            return FileOutcome::ParseError("rust parser thread panicked".to_owned());
+        }
+        if let Some(Ok((outcome, returned))) = self.rx.as_ref().map(mpsc::Receiver::recv) {
+            *source_buf = returned;
+            self.parsed_bytes = self.parsed_bytes.saturating_add(byte_len);
+            if self.parsed_bytes >= RUST_SOURCE_MAP_RECYCLE_BYTES {
+                // Free oversized `proc-macro2` `SOURCE_MAP` immediately rather than idling
+                // across subsequent non-Rust files.
+                self.teardown();
+            }
+            outcome
+        } else {
+            self.teardown();
+            FileOutcome::ParseError("rust parser thread panicked".to_owned())
+        }
+    }
+}
+
+impl Drop for RustParserWorker {
+    fn drop(&mut self) {
+        self.teardown();
+    }
+}
 
 /// Pure-Rust declaration and import extractor for Rust backed by `syn`.
 pub(super) struct RustExtractor;
@@ -1326,5 +1466,41 @@ use ::core::mem::size_of;
             &ExtractionLimits::default(),
         );
         assert!(matches!(outcome, FileOutcome::Capped(_)), "got {outcome:?}");
+    }
+
+    #[test]
+    fn worker_reuses_and_recycles_parser_thread_matching_fresh_extraction() {
+        let mut worker = super::RustParserWorker::default();
+        let limits = ExtractionLimits::default();
+        let mut buf = Vec::new();
+
+        for i in 0..8 {
+            if i == 4 {
+                // Force thread teardown and respawn on the next call to exercise recycling.
+                worker.parsed_bytes = super::RUST_SOURCE_MAP_RECYCLE_BYTES;
+            }
+            let src = format!("use std::fmt;\npub fn item_{i}() -> usize {{ {i} }}\n");
+            buf.clear();
+            buf.extend_from_slice(src.as_bytes());
+            let worker_outcome = worker.extract_owned(StructureLanguage::Rust, &mut buf, &limits);
+            let fresh_outcome =
+                RustExtractor.extract(StructureLanguage::Rust, src.as_bytes(), &limits);
+            assert_eq!(worker_outcome, fresh_outcome, "mismatch at iter {i}");
+            assert!(!buf.is_empty(), "worker must return source buffer for reuse");
+        }
+
+        // Syntax error leaves the recycled worker usable for subsequent valid files.
+        buf.clear();
+        buf.extend_from_slice(b"fn broken( {");
+        let err = worker.extract_owned(StructureLanguage::Rust, &mut buf, &limits);
+        assert!(matches!(err, FileOutcome::ParseError(_)));
+
+        buf.clear();
+        buf.extend_from_slice(b"pub fn after_error() {}\n");
+        let ok = worker.extract_owned(StructureLanguage::Rust, &mut buf, &limits);
+        assert_eq!(
+            ok,
+            RustExtractor.extract(StructureLanguage::Rust, b"pub fn after_error() {}\n", &limits)
+        );
     }
 }

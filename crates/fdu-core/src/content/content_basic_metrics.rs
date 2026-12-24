@@ -4,7 +4,7 @@ use super::MetricValues;
 
 /// SWAR 8-byte-at-a-time NUL scan (zero dependencies, safe Rust).
 #[inline]
-fn has_nul_byte(bytes: &[u8]) -> bool {
+pub(crate) fn has_nul_byte(bytes: &[u8]) -> bool {
     const LO: u64 = 0x0101_0101_0101_0101;
     const HI: u64 = 0x8080_8080_8080_8080;
     let (chunks, remainder) = bytes.as_chunks::<8>();

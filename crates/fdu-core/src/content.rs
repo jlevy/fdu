@@ -25,8 +25,9 @@ mod content_unit_sets_tests;
 
 pub use content_analysis::{AnalysisReport, AnalyzerCoverage, analyze_index};
 pub(crate) use content_analysis::{
-    MARKDOWN_EXACT_BYTES, VerifiedSourceRefusal, analyze_index_observed, read_verified_source,
+    MARKDOWN_EXACT_BYTES, VerifiedSourceRefusal, analyze_index_observed, read_verified_source_into,
 };
+pub(crate) use content_basic_metrics::has_nul_byte;
 pub use content_basic_metrics::{BasicAccumulator, TextAdmission};
 pub use content_cache::{
     ContentCacheLoad, content_cache_path, load_content_cache, save_content_cache,
@@ -36,6 +37,7 @@ pub(crate) use content_cache::{
     save_content_units, sidecar_prologue_observed,
 };
 pub use content_code_metrics::CodeAccumulator;
+pub(crate) use content_code_metrics::find_line_break;
 pub(crate) use content_index::ContentTierState;
 pub use content_index::{AnalyzerTally, ContentIndex, ContentRollUp, MetricTally};
 pub(crate) use content_model::{
