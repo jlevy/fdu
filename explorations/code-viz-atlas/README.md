@@ -59,8 +59,11 @@ exploration follows the seven invariants recorded in
 3. **Immediate Visibility:** A live file-type distribution bar, Retina-legible miniature
    headings, inline landmark declaration names, and whole-repo accounting surface real
    information immediately at rest.
-4. **Stable Anchoring:** Tooltips anchor strictly to items or compact enclosing regions
-   with `0.00 px` pointer jiggle.
+4. **Calm 2-Slot Stage Docking and Safe-Triangle Reachability:** Preview cards park in
+   one calm plate corner (`tooltip_dock.js`) with `0.00 px` movement while sweeping
+   sibling items, zero border repulsion, and a safe-triangle hover corridor so moving
+   across intervening marks onto the tooltip always reaches its expandable VizDoc
+   thumbnail.
 5. **Identity-Preserving Hover and Restrained Motion:** Hover focus scales larger and
    deepens or lifts the mark’s own hue (`hoverFill`) without swapping natural colors to
    blue, paired with `150–180 ms` transitions.

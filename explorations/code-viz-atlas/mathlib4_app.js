@@ -411,10 +411,12 @@
   }
 
   // =========================================================================
-  // GLOBAL 5-TIER POINTER-EXCLUSION ANCHORED TOOLTIP ENGINE + VIZDOC THUMB
-  // Invariant: Tooltip box NEVER covers the mouse pointer (POINTER_CLEAR=14px)
-  // and stays rock-steady (0.00px jiggle) while hovering inside the same item!
+  // CALM 2-SLOT STAGE DOCK + SAFE-TRIANGLE CORRIDOR TOOLTIP ENGINE + VIZDOC THUMB
+  // Uses shared TooltipDock: holds 100% still inside a calm plate corner while
+  // scanning items, never repels when approached, and freezes focus across
+  // intervening items inside the safe corridor so thumbnails are always clickable.
   // =========================================================================
+  const TD = global.TooltipDock;
   const hoverPanel = document.getElementById("hover-panel");
   const htTitle = document.getElementById("ht-title");
   const htPath = document.getElementById("ht-path");
@@ -424,101 +426,18 @@
   const hoverThumbCap = document.getElementById("hover-thumb-cap");
 
   let hoverHideTimer = null;
-  let hoverAnchorKey = null;
+  let activeHitKey = null;
+  let activeDockSlot = null;
+  let lastHoverPos = null;
   let hoverActiveFile = null;
+  let hoverPanelHovered = false;
   const POINTER_CLEAR = 14;
+  const VP_MARGIN = 12;
+  const corridorGuard = TD ? TD.createCorridorGuard({ dwellMs: 220 }) : null;
 
-  function overlapsPoint(left, top, w, h, px, py, pad) {
-    return px >= left - pad && px <= left + w + pad && py >= top - pad && py <= top + h + pad;
-  }
-
-  function placeAnchoredTooltip(tip, stageRect, ptrX, ptrY) {
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const rectNow = hoverPanel.getBoundingClientRect();
-    const pw = Math.min(vw - 20, Math.max(220, Math.ceil(rectNow.width || hoverPanel.offsetWidth || 340)));
-    const ph = Math.min(vh - 20, Math.max(80, Math.ceil(rectNow.height || hoverPanel.offsetHeight || 200)));
-    const gap = 14;
-
-    const toVp = (r) =>
-      r
-        ? {
-            x: stageRect.left + r.x,
-            y: stageRect.top + r.y,
-            w: Math.max(4, r.w || 4),
-            h: Math.max(4, r.h || 4),
-          }
-        : null;
-
-    const anc = toVp(tip.anchor);
-    const enc = toVp(tip.enclosing);
-
-    // Tier 0: Explicit opposite-margin dock (e.g. M6 Concentric Wheel left/right margins)
-    if (tip.dock && typeof tip.dock === "object") {
-      const side = tip.dock.side === "left" ? "left" : "right";
-      const dockX =
-        side === "left"
-          ? Math.max(10, stageRect.left + 12)
-          : Math.min(vw - pw - 10, stageRect.right - pw - 12);
-      const dockY = Math.max(10, Math.min(vh - ph - 10, stageRect.top + (tip.dock.y || 24)));
-      if (!overlapsPoint(dockX, dockY, pw, ph, ptrX, ptrY, POINTER_CLEAR)) {
-        return { x: dockX, y: dockY };
-      }
-    }
-
-    const candidates = [];
-    const pushAround = (box) => {
-      if (!box) return;
-      candidates.push({ x: box.x + box.w + gap, y: box.y });
-      candidates.push({ x: box.x - pw - gap, y: box.y });
-      candidates.push({ x: box.x, y: box.y + box.h + gap });
-      candidates.push({ x: box.x, y: box.y - ph - gap });
-    };
-
-    // Tier 1: Compact enclosing box
-    if (enc && enc.w <= vw * 0.45 && enc.h <= vh * 0.55) {
-      pushAround(enc);
-    }
-    // Tier 2: Item anchor box
-    pushAround(anc);
-
-    // Tier 3: Opposite viewport / stage corners
-    const onLeft = ptrX < vw * 0.5;
-    const onTop = ptrY < vh * 0.5;
-    candidates.push({ x: onLeft ? vw - pw - 10 : 10, y: onTop ? 10 : vh - ph - 10 });
-    candidates.push({ x: onLeft ? vw - pw - 10 : 10, y: onTop ? vh - ph - 10 : 10 });
-    candidates.push({ x: onLeft ? 10 : vw - pw - 10, y: onTop ? vh - ph - 10 : 10 });
-    candidates.push({ x: onLeft ? 10 : vw - pw - 10, y: onTop ? 10 : vh - ph - 10 });
-
-    // Tier 4: Direct pointer-offset quadrants (right, left, below, above pointer)
-    candidates.push({ x: ptrX + POINTER_CLEAR + 4, y: Math.max(10, Math.min(vh - ph - 10, ptrY - ph * 0.4)) });
-    candidates.push({ x: ptrX - pw - POINTER_CLEAR - 4, y: Math.max(10, Math.min(vh - ph - 10, ptrY - ph * 0.4)) });
-    candidates.push({ x: Math.max(10, Math.min(vw - pw - 10, ptrX - pw * 0.5)), y: ptrY + POINTER_CLEAR + 4 });
-    candidates.push({ x: Math.max(10, Math.min(vw - pw - 10, ptrX - pw * 0.5)), y: ptrY - ph - POINTER_CLEAR - 4 });
-
-    for (const c of candidates) {
-      const x = Math.max(10, Math.min(vw - pw - 10, c.x));
-      const y = Math.max(10, Math.min(vh - ph - 10, c.y));
-      if (!overlapsPoint(x, y, pw, ph, ptrX, ptrY, POINTER_CLEAR)) {
-        return { x, y };
-      }
-    }
-
-    // Tier 5: Strict 0px clearance fallback across all 4 viewport corners (guaranteed disjoint whenever pw<vw or ph<vh)
-    const corners = [
-      { x: vw - pw - 8, y: 8 },
-      { x: 8, y: 8 },
-      { x: vw - pw - 8, y: vh - ph - 8 },
-      { x: 8, y: vh - ph - 8 },
-    ];
-    for (const c of corners) {
-      const x = Math.max(8, Math.min(vw - pw - 8, c.x));
-      const y = Math.max(8, Math.min(vh - ph - 8, c.y));
-      if (!overlapsPoint(x, y, pw, ph, ptrX, ptrY, 2)) {
-        return { x, y };
-      }
-    }
-    return { x: onLeft ? Math.max(8, vw - pw - 8) : 8, y: onTop ? Math.max(8, vh - ph - 8) : 8 };
+  function getHoverPanelRect() {
+    if (!hoverPanel || !hoverPanel.classList.contains("is-vis")) return null;
+    return hoverPanel.getBoundingClientRect();
   }
 
   function renderHoverVizDocThumb(fileIdx) {
@@ -576,15 +495,35 @@
     });
   }
 
+  function shouldFreezeHoverCorridor(ptr, onDwellBreak) {
+    if (!corridorGuard || !hoverPanel || !hoverPanel.classList.contains("is-vis") || hoverPanelHovered) return false;
+    const pRect = getHoverPanelRect();
+    if (!pRect) return false;
+    if (corridorGuard.shouldFreeze(ptr, pRect)) {
+      if (hoverHideTimer) { clearTimeout(hoverHideTimer); hoverHideTimer = null; }
+      corridorGuard.scheduleDwellBreak(() => {
+        if (!hoverPanelHovered && typeof onDwellBreak === "function") onDwellBreak();
+      });
+      return true;
+    }
+    return false;
+  }
+
   function showTooltip(hit, stageRect, ptrX, ptrY, plateId) {
-    if (!hoverPanel || !hit) return;
+    if (!hoverPanel || !hit || hoverPanelHovered) return;
     const tipObj = hit.tip || hit;
     if (hoverHideTimer) {
       clearTimeout(hoverHideTimer);
       hoverHideTimer = null;
     }
-    const aKey = `${plateId}|${hit.dock ? hit.dock.id : ""}|${hit.id != null ? hit.id : tipObj.title}`;
-    const sameAnchor = aKey === hoverAnchorKey && hoverPanel.classList.contains("is-vis");
+    const ptr = { x: ptrX, y: ptrY };
+    const hitKey = `${plateId}|${hit.id != null ? hit.id : tipObj.title}`;
+
+    // Staying on the active item: refresh safe-corridor origin and hold 100% still (ZERO repulsion!)
+    if (hitKey === activeHitKey && hoverPanel.classList.contains("is-vis")) {
+      if (corridorGuard) corridorGuard.noteOnActiveItem(ptr, getHoverPanelRect());
+      return;
+    }
 
     htTitle.textContent = tipObj.title || "";
     if (htPath) {
@@ -598,46 +537,85 @@
       hoverActiveFile = null;
     }
 
-    if (!sameAnchor) {
-      hoverAnchorKey = aKey;
+    const wasVis = hoverPanel.classList.contains("is-vis");
+    const panelW = Math.min(window.innerWidth - 20, Math.max(220, Math.ceil(hoverPanel.offsetWidth || 340)));
+    const panelH = Math.min(window.innerHeight - 20, Math.max(80, Math.ceil(hoverPanel.offsetHeight || 200)));
+    const preferredSide = hit.dock && (hit.dock.side === "left" || hit.dock.side === "right") ? hit.dock.side : null;
+
+    const placed = TD
+      ? TD.computeDockSlot({
+          stageRect,
+          panelW,
+          panelH,
+          pointer: ptr,
+          viewport: { w: window.innerWidth, h: window.innerHeight },
+          preferredSide,
+          currentSlot: wasVis ? activeDockSlot : null,
+          plateId,
+          vpMargin: VP_MARGIN,
+          pointerClear: POINTER_CLEAR,
+        })
+      : { x: VP_MARGIN, y: VP_MARGIN, side: "right", vert: "top", slotKey: `${plateId}:right:top`, plateId, moved: true };
+
+    activeHitKey = hitKey;
+    activeDockSlot = placed;
+    hoverPanel.dataset.hitId = hitKey;
+    hoverPanel.dataset.anchorKey = placed.slotKey;
+
+    const posChanged = !lastHoverPos || lastHoverPos.x !== placed.x || lastHoverPos.y !== placed.y;
+    lastHoverPos = { x: placed.x, y: placed.y };
+
+    if (!wasVis) {
+      hoverPanel.classList.add("is-snap");
+      hoverPanel.style.transform = `translate3d(${placed.x}px, ${placed.y}px, 0)`;
+      void hoverPanel.offsetWidth;
+      hoverPanel.classList.remove("is-snap");
       hoverPanel.classList.add("is-vis");
-      const pos = placeAnchoredTooltip(hit, stageRect, ptrX, ptrY);
-      hoverPanel.style.left = `${Math.round(pos.x)}px`;
-      hoverPanel.style.top = `${Math.round(pos.y)}px`;
-    } else {
-      // Keep exact 0.00px jiggle unless pointer entered the already-placed tooltip box
-      const rect = hoverPanel.getBoundingClientRect();
-      if (overlapsPoint(rect.left, rect.top, rect.width, rect.height, ptrX, ptrY, 4)) {
-        const pos = placeAnchoredTooltip(hit, stageRect, ptrX, ptrY);
-        hoverPanel.style.left = `${Math.round(pos.x)}px`;
-        hoverPanel.style.top = `${Math.round(pos.y)}px`;
-      }
+    } else if (posChanged) {
+      hoverPanel.style.transform = `translate3d(${placed.x}px, ${placed.y}px, 0)`;
+    }
+
+    if (corridorGuard) {
+      corridorGuard.noteOnActiveItem(ptr, {
+        left: placed.x,
+        top: placed.y,
+        right: placed.x + panelW,
+        bottom: placed.y + panelH,
+      });
     }
   }
 
   function scheduleHideTooltip() {
+    if (hoverPanelHovered) return;
     if (hoverHideTimer) clearTimeout(hoverHideTimer);
     hoverHideTimer = setTimeout(() => {
-      hoverPanel.classList.remove("is-vis");
-      hoverAnchorKey = null;
-    }, 240);
+      hoverHideTimer = null;
+      if (!hoverPanelHovered) hideTooltipNow();
+    }, 260);
   }
 
   function hideTooltipNow() {
     if (hoverHideTimer) clearTimeout(hoverHideTimer);
     hoverHideTimer = null;
+    if (corridorGuard) corridorGuard.reset();
+    hoverPanelHovered = false;
     if (hoverPanel) hoverPanel.classList.remove("is-vis");
-    hoverAnchorKey = null;
+    activeHitKey = null;
+    activeDockSlot = null;
+    lastHoverPos = null;
   }
 
   if (hoverPanel) {
     hoverPanel.addEventListener("mouseenter", () => {
+      hoverPanelHovered = true;
+      if (corridorGuard) corridorGuard.cancelDwell();
       if (hoverHideTimer) {
         clearTimeout(hoverHideTimer);
         hoverHideTimer = null;
       }
     });
     hoverPanel.addEventListener("mouseleave", () => {
+      hoverPanelHovered = false;
       scheduleHideTooltip();
     });
   }
@@ -1155,59 +1133,83 @@
         return;
       }
       if (!lastApi || typeof lastApi.hitTest !== "function") return;
+      if (hoverPanelHovered) return;
       const { mx, my, stageRect } = toModel(ev);
       const hit = lastApi.hitTest(mx, my);
-      const prevHov = state.hoverId;
-      const prevSer = state.hoverSeries;
-      const prevBkt = state.hoverBucket;
-      if (hit) {
-        canvas.style.cursor = "pointer";
-        state.hoverId = hit.id != null ? hit.id : null;
-        if (plate.id === "living_river") {
-          state.hoverSeries = hit.seriesIdx != null ? hit.seriesIdx : null;
-          state.hoverBucket = hit.bucketIdx != null ? hit.bucketIdx : -1;
+      const ptr = { x: ev.clientX, y: ev.clientY };
+      const nextKey = hit ? `${plate.id}|${hit.id != null ? hit.id : (hit.tip && hit.tip.title) || ""}` : null;
+
+      const applyHit = (h, p) => {
+        const prevHov = state.hoverId;
+        const prevSer = state.hoverSeries;
+        const prevBkt = state.hoverBucket;
+        if (h) {
+          canvas.style.cursor = "pointer";
+          state.hoverId = h.id != null ? h.id : null;
+          if (plate.id === "living_river") {
+            state.hoverSeries = h.seriesIdx != null ? h.seriesIdx : null;
+            state.hoverBucket = h.bucketIdx != null ? h.bucketIdx : -1;
+          }
+          const scaledTip = { ...h };
+          if (h.anchor) {
+            scaledTip.anchor = {
+              x: h.anchor.x * zoom + panX,
+              y: h.anchor.y * zoom + panY,
+              w: (h.anchor.w || 4) * zoom,
+              h: (h.anchor.h || 4) * zoom,
+            };
+          }
+          if (h.enclosing) {
+            scaledTip.enclosing = {
+              x: h.enclosing.x * zoom + panX,
+              y: h.enclosing.y * zoom + panY,
+              w: (h.enclosing.w || 4) * zoom,
+              h: (h.enclosing.h || 4) * zoom,
+            };
+          }
+          showTooltip(scaledTip, stageRect, p.x, p.y, plate.id);
+        } else {
+          canvas.style.cursor = zoom > 1 ? "grab" : "default";
+          state.hoverId = null;
+          if (plate.id === "living_river") {
+            state.hoverSeries = null;
+            state.hoverBucket = -1;
+          }
+          scheduleHideTooltip();
         }
-        // Transform hit anchor/enclosing into stage coordinates when zoomed
-        const scaledTip = { ...hit };
-        if (hit.anchor) {
-          scaledTip.anchor = {
-            x: hit.anchor.x * zoom + panX,
-            y: hit.anchor.y * zoom + panY,
-            w: (hit.anchor.w || 4) * zoom,
-            h: (hit.anchor.h || 4) * zoom,
-          };
+        if (prevHov !== state.hoverId || prevSer !== state.hoverSeries || prevBkt !== state.hoverBucket) {
+          scheduleDraw();
         }
-        if (hit.enclosing) {
-          scaledTip.enclosing = {
-            x: hit.enclosing.x * zoom + panX,
-            y: hit.enclosing.y * zoom + panY,
-            w: (hit.enclosing.w || 4) * zoom,
-            h: (hit.enclosing.h || 4) * zoom,
-          };
-        }
-        showTooltip(scaledTip, stageRect, ev.clientX, ev.clientY, plate.id);
-      } else {
-        canvas.style.cursor = zoom > 1 ? "grab" : "default";
-        state.hoverId = null;
-        if (plate.id === "living_river") {
-          state.hoverSeries = null;
-          state.hoverBucket = -1;
-        }
-        scheduleHideTooltip();
+      };
+
+      // Staying over the active item: refresh safe-corridor origin and hold 100% still!
+      if (nextKey && nextKey === activeHitKey && hoverPanel && hoverPanel.classList.contains("is-vis")) {
+        showTooltip(hit, stageRect, ptr.x, ptr.y, plate.id);
+        return;
       }
-      if (prevHov !== state.hoverId || prevSer !== state.hoverSeries || prevBkt !== state.hoverBucket) {
-        scheduleDraw();
+
+      // Moving inside the Safe-Triangle Corridor toward #hover-panel: freeze focus across
+      // intervening items/gaps so the user can always reach and click the VizDoc preview!
+      if (shouldFreezeHoverCorridor(ptr, () => applyHit(hit, ptr))) {
+        return;
       }
+
+      applyHit(hit, ptr);
     }
 
     function onMouseLeave() {
-      if (state.hoverId != null || state.hoverSeries != null) {
-        state.hoverId = null;
-        state.hoverSeries = null;
-        state.hoverBucket = -1;
-        scheduleDraw();
-      }
+      if (hoverPanelHovered) return;
       scheduleHideTooltip();
+      setTimeout(() => {
+        if (!hoverPanelHovered && (!hoverPanel || !hoverPanel.classList.contains("is-vis"))) {
+          if (state.hoverId != null || state.hoverSeries != null) {
+            state.hoverId = null;
+            state.hoverSeries = null;
+            state.hoverBucket = -1;
+            scheduleDraw();
+          }
+        }
+      }, 280);
     }
 
     function onMouseDown(ev) {

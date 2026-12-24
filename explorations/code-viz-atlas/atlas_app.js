@@ -1401,17 +1401,24 @@
     const hoverZoomBtn = document.getElementById("ht-zoom-btn");
     const hoverUnpinBtn = document.getElementById("ht-unpin-btn");
 
-    const ANCHOR_GAP = 10;
-    const VP_MARGIN = 10;
+    const TD = global.TooltipDock;
+    const VP_MARGIN = 12;
     const POINTER_CLEAR = 14;
     let lastThumbKey = null;
     let activeHitKey = null;
     let activeAnchorKey = null;
+    let activeDockSlot = null;
     let currentHoverFileIdx = null;
     let panelHovered = false;
     let hoverPinned = false;
     let lastPos = null;
     let hideTimer = null;
+    const corridorGuard = TD ? TD.createCorridorGuard({ dwellMs: 220 }) : null;
+
+    function getPanelRect() {
+      if (!hoverPanel || !hoverPanel.classList.contains("is-vis")) return null;
+      return hoverPanel.getBoundingClientRect();
+    }
 
     function setHoverPinned(val) {
       hoverPinned = !!val;
@@ -1419,15 +1426,17 @@
       if (hoverThumbCta) {
         hoverThumbCta.textContent = hoverPinned ? "Click thumbnail to expand full doc" : "Click thumbnail to read";
       }
+      if (hoverPinned && corridorGuard) corridorGuard.reset();
     }
 
     hoverPanel.addEventListener("mouseenter", () => {
       panelHovered = true;
+      if (corridorGuard) corridorGuard.cancelDwell();
       if (hideTimer != null) { clearTimeout(hideTimer); hideTimer = null; }
     });
     hoverPanel.addEventListener("mouseleave", () => {
       panelHovered = false;
-      if (!hoverPinned) scheduleHideHover(150);
+      if (!hoverPinned) scheduleHideHover(180);
     });
 
     function expandFromThumbnail() {
@@ -1446,200 +1455,15 @@
     if (hoverZoomBtn) hoverZoomBtn.addEventListener("click", expandFromThumbnail);
     if (hoverUnpinBtn) hoverUnpinBtn.addEventListener("click", () => hideHoverNow());
 
-    function rectOverlapsPointer(x, y, panelW, panelH, pointer, clearPx) {
-      if (!pointer) return false;
-      const pad = clearPx == null ? POINTER_CLEAR : clearPx;
-      return (
-        pointer.x >= x - pad &&
-        pointer.x <= x + panelW + pad &&
-        pointer.y >= y - pad &&
-        pointer.y <= y + panelH + pad
-      );
-    }
-
-    function computeAnchoredCoords(hit, canvasRect, panelW, panelH, pointer) {
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const itemLocal = hit.anchor || { x: canvasRect.width * 0.5, y: canvasRect.height * 0.5, w: 12, h: 12 };
-      const encLocal = hit.enclosing || null;
-
-      // Decide whether to anchor to the enclosing box (if compact so it stays rock-solid
-      // across sibling items and never covers that region) or to the item itself.
-      const useCompactEnc =
-        encLocal &&
-        encLocal.w > 0 &&
-        encLocal.h > 0 &&
-        encLocal.w <= 430 &&
-        encLocal.h <= 520 &&
-        encLocal.w * encLocal.h <= canvasRect.width * canvasRect.height * 0.42;
-
-      const useStripEnc =
-        !useCompactEnc &&
-        encLocal &&
-        encLocal.w > 430 &&
-        encLocal.h > 0 &&
-        encLocal.h <= 160;
-
-      const toScreen = (r) => ({
-        left: canvasRect.left + r.x,
-        top: canvasRect.top + r.y,
-        right: canvasRect.left + r.x + r.w,
-        bottom: canvasRect.top + r.y + r.h,
-        width: r.w,
-        height: r.h,
-      });
-
-      const clampX = (x) => Math.round(Math.max(VP_MARGIN, Math.min(x, Math.max(VP_MARGIN, vw - panelW - VP_MARGIN))));
-      const clampY = (y) => Math.round(Math.max(VP_MARGIN, Math.min(y, Math.max(VP_MARGIN, vh - panelH - VP_MARGIN))));
-      const overlapsPtr = (x, y, pad) => rectOverlapsPointer(x, y, panelW, panelH, pointer, pad);
-      const overlapArea = (x, y, r) => {
-        const ox = Math.max(0, Math.min(x + panelW, r.right) - Math.max(x, r.left));
-        const oy = Math.max(0, Math.min(y + panelH, r.bottom) - Math.max(y, r.top));
-        return ox * oy;
-      };
-
-      const itemBox = toScreen(itemLocal);
-      const itemCx = itemBox.left + itemBox.width / 2;
-      const itemCy = itemBox.top + itemBox.height / 2;
-
-      // Tier 0: Explicit plate margin dock (used by centered radial diagrams like iTOL Mandala
-      // so hovering any ring keeps the tooltip rock-solid outside the opposite side of the disc).
-      if (hit.dock && hit.dock.side) {
-        const dockX =
-          hit.dock.side === "left"
-            ? clampX(canvasRect.left + 12)
-            : clampX(canvasRect.right - 12 - panelW);
-        const prefY = clampY(canvasRect.top + (hit.dock.y != null ? hit.dock.y : 24));
-        const dockCandidates = [
-          { x: dockX, y: prefY, key: `dock:${hit.dock.id}` },
-          { x: dockX, y: clampY(vh - panelH - VP_MARGIN), key: `dock:${hit.dock.id}:bot` },
-          { x: dockX, y: VP_MARGIN, key: `dock:${hit.dock.id}:top` },
-        ];
-        for (const c of dockCandidates) {
-          if (!overlapsPtr(c.x, c.y)) {
-            return { x: Math.round(c.x), y: Math.round(c.y), anchorKey: c.key };
-          }
-        }
-      }
-
-      // Tier 1: Compact enclosing box — strictly outside all 4 sides, never clamping back over it.
-      if (useCompactEnc) {
-        const box = toScreen(encLocal);
-        const encCandidates = [];
-        if (box.right + ANCHOR_GAP + panelW <= vw - VP_MARGIN) {
-          encCandidates.push({ x: box.right + ANCHOR_GAP, y: clampY(box.top) });
-        }
-        if (box.left - ANCHOR_GAP - panelW >= VP_MARGIN) {
-          encCandidates.push({ x: box.left - ANCHOR_GAP - panelW, y: clampY(box.top) });
-        }
-        if (box.bottom + ANCHOR_GAP + panelH <= vh - VP_MARGIN) {
-          encCandidates.push({ x: clampX(box.left + (box.width - panelW) / 2), y: box.bottom + ANCHOR_GAP });
-        }
-        if (box.top - ANCHOR_GAP - panelH >= VP_MARGIN) {
-          encCandidates.push({ x: clampX(box.left + (box.width - panelW) / 2), y: box.top - ANCHOR_GAP - panelH });
-        }
-        for (const c of encCandidates) {
-          if (!overlapsPtr(c.x, c.y)) {
-            return { x: Math.round(c.x), y: Math.round(c.y), anchorKey: `enc:${encLocal.id}` };
-          }
-        }
-        // None of the 4 outside sides fit cleanly -> fall through to Tier 3 (direct item anchor)
-        // instead of clamping back on top of the enclosing box and pointer!
-      }
-
-      // Tier 2: Horizontal strip enclosing box — strictly below or above, never clamping onto strip.
-      if (useStripEnc) {
-        const strip = toScreen(encLocal);
-        const x = clampX(itemCx - panelW / 2);
-        const stripCandidates = [];
-        if (strip.bottom + ANCHOR_GAP + panelH <= vh - VP_MARGIN) {
-          stripCandidates.push({ x, y: strip.bottom + ANCHOR_GAP });
-        }
-        if (strip.top - ANCHOR_GAP - panelH >= VP_MARGIN) {
-          stripCandidates.push({ x, y: strip.top - ANCHOR_GAP - panelH });
-        }
-        for (const c of stripCandidates) {
-          if (!overlapsPtr(c.x, c.y)) {
-            return { x: Math.round(c.x), y: Math.round(c.y), anchorKey: `item:${hit.id}` };
-          }
-        }
-        // Strip is in the vertical middle with insufficient height above/below -> fall through to Tier 3!
-      }
-
-      // Tier 3: Direct item anchor — strictly outside the item's bounds (prefer right, left, below, above).
-      const pad = ANCHOR_GAP + 2;
-      const itemCandidates = [];
-      const addRight = () => {
-        if (itemBox.right + pad + panelW <= vw - VP_MARGIN) {
-          itemCandidates.push({ x: itemBox.right + pad, y: clampY(itemCy - panelH / 2) });
-        }
-      };
-      const addLeft = () => {
-        if (itemBox.left - pad - panelW >= VP_MARGIN) {
-          itemCandidates.push({ x: itemBox.left - pad - panelW, y: clampY(itemCy - panelH / 2) });
-        }
-      };
-      if (hit.preferSide === "left") {
-        addLeft();
-        addRight();
-      } else {
-        addRight();
-        addLeft();
-      }
-      if (itemBox.bottom + pad + panelH <= vh - VP_MARGIN) {
-        itemCandidates.push({ x: clampX(itemCx - panelW / 2), y: itemBox.bottom + pad });
-      }
-      if (itemBox.top - pad - panelH >= VP_MARGIN) {
-        itemCandidates.push({ x: clampX(itemCx - panelW / 2), y: itemBox.top - pad - panelH });
-      }
-      for (const c of itemCandidates) {
-        if (!overlapsPtr(c.x, c.y)) {
-          return { x: Math.round(c.x), y: Math.round(c.y), anchorKey: `item:${hit.id}` };
-        }
-      }
-
-      // Tier 4: Deterministic viewport-edge fallback — guarantees zero pointer overlap on narrow viewports
-      // while remaining completely stationary for 1-2px micro-movements inside the same item.
-      const edgeRightX = clampX(vw - panelW - VP_MARGIN);
-      const edgeLeftX = VP_MARGIN;
-      const edgeBotY = clampY(vh - panelH - VP_MARGIN);
-      const edgeTopY = VP_MARGIN;
-      const midY = clampY(itemCy - panelH / 2);
-      const midX = clampX(itemCx - panelW / 2);
-      const fallbacks = [
-        { x: edgeRightX, y: midY },
-        { x: edgeLeftX, y: midY },
-        { x: midX, y: edgeBotY },
-        { x: midX, y: edgeTopY },
-        { x: edgeRightX, y: edgeTopY },
-        { x: edgeRightX, y: edgeBotY },
-        { x: edgeLeftX, y: edgeTopY },
-        { x: edgeLeftX, y: edgeBotY },
-      ];
-      for (const clearPad of [POINTER_CLEAR, 4, 0]) {
-        const clear = fallbacks.filter((c) => !overlapsPtr(c.x, c.y, clearPad));
-        if (clear.length > 0) {
-          clear.sort((a, b) => {
-            const oa = overlapArea(a.x, a.y, itemBox);
-            const ob = overlapArea(b.x, b.y, itemBox);
-            if (oa !== ob) return oa - ob;
-            const da = Math.hypot(a.x + panelW / 2 - itemCx, a.y + panelH / 2 - itemCy);
-            const db = Math.hypot(b.x + panelW / 2 - itemCx, b.y + panelH / 2 - itemCy);
-            return da - db;
-          });
-          return { x: Math.round(clear[0].x), y: Math.round(clear[0].y), anchorKey: `item:${hit.id}` };
-        }
-      }
-      return { x: Math.round(edgeRightX), y: Math.round(midY), anchorKey: `item:${hit.id}` };
-    }
-
     function hideHoverNow() {
       if (hideTimer != null) { clearTimeout(hideTimer); hideTimer = null; }
+      if (corridorGuard) corridorGuard.reset();
       panelHovered = false;
       setHoverPinned(false);
       hoverPanel.classList.remove("is-vis");
       activeHitKey = null;
       activeAnchorKey = null;
+      activeDockSlot = null;
       currentHoverFileIdx = null;
       lastThumbKey = null;
       lastPos = null;
@@ -1656,9 +1480,23 @@
       }, delayMs || 260);
     }
 
+    function shouldFreezeHoverCorridor(ptr, onDwellBreak) {
+      if (!corridorGuard || !hoverPanel.classList.contains("is-vis") || hoverPinned || panelHovered) return false;
+      const pRect = getPanelRect();
+      if (!pRect) return false;
+      if (corridorGuard.shouldFreeze(ptr, pRect)) {
+        if (hideTimer != null) { clearTimeout(hideTimer); hideTimer = null; }
+        corridorGuard.scheduleDwellBreak(() => {
+          if (!panelHovered && !hoverPinned && typeof onDwellBreak === "function") onDwellBreak();
+        });
+        return true;
+      }
+      return false;
+    }
+
     function showHover(hit, canvas, plateId, forceUpdate, pointer) {
       if (readerOpen) return;
-      if (hoverPinned && !forceUpdate) return;
+      if ((hoverPinned || panelHovered) && !forceUpdate) return;
       if (!hit || !hit.tip || !canvas) {
         scheduleHideHover(260);
         return;
@@ -1666,14 +1504,10 @@
       if (hideTimer != null) { clearTimeout(hideTimer); hideTimer = null; }
 
       const hitKey = `${plateId}:${hit.id}`;
-      // Exact same hovered item: hold completely still (0.00px jiggle!) unless
-      // an edge fallback ever fell under the current pointer.
-      if (hitKey === activeHitKey && hoverPanel.classList.contains("is-vis")) {
-        const curW = hoverPanel.offsetWidth || 380;
-        const curH = hoverPanel.offsetHeight || 200;
-        if (!lastPos || !rectOverlapsPointer(lastPos.x, lastPos.y, curW, curH, pointer, 6)) {
-          return;
-        }
+      // Staying on the active item: update safe-corridor origin and hold 100% still (ZERO repulsion!)
+      if (hitKey === activeHitKey && hoverPanel.classList.contains("is-vis") && !forceUpdate) {
+        if (corridorGuard && pointer) corridorGuard.noteOnActiveItem(pointer, getPanelRect());
+        return;
       }
 
       const ds = DATASETS[activeDsKey];
@@ -1714,39 +1548,53 @@
       const panelW = hoverPanel.offsetWidth || 380;
       const panelH = hoverPanel.offsetHeight || 200;
       const canvasRect = canvas.getBoundingClientRect();
-      const placed = computeAnchoredCoords(hit, canvasRect, panelW, panelH, pointer);
-      const fullAnchorKey = `${plateId}:${placed.anchorKey}`;
+      const preferredSide = hit.dock && (hit.dock.side === "left" || hit.dock.side === "right")
+        ? hit.dock.side
+        : (hit.preferSide === "left" || hit.preferSide === "right" ? hit.preferSide : null);
+
+      const placed = TD
+        ? TD.computeDockSlot({
+            stageRect: canvasRect,
+            panelW,
+            panelH,
+            pointer,
+            viewport: { w: window.innerWidth, h: window.innerHeight },
+            preferredSide,
+            currentSlot: wasVis ? activeDockSlot : null,
+            plateId,
+            vpMargin: VP_MARGIN,
+            pointerClear: POINTER_CLEAR,
+          })
+        : { x: VP_MARGIN, y: VP_MARGIN, side: "right", vert: "top", slotKey: `${plateId}:right:top`, plateId, moved: true };
 
       activeHitKey = hitKey;
+      activeAnchorKey = placed.slotKey;
+      activeDockSlot = placed;
       hoverPanel.dataset.hitId = hitKey;
-      hoverPanel.dataset.anchorKey = fullAnchorKey;
+      hoverPanel.dataset.anchorKey = placed.slotKey;
 
-      // If staying within the SAME compact enclosing or dock anchor while already visible,
-      // keep exact screen position locked (0px jiggle!) as long as it stays clear of the pointer.
-      if (wasVis && fullAnchorKey === activeAnchorKey && lastPos) {
-        const clampedY = Math.round(Math.max(VP_MARGIN, Math.min(lastPos.y, Math.max(VP_MARGIN, window.innerHeight - panelH - VP_MARGIN))));
-        if (!rectOverlapsPointer(lastPos.x, clampedY, panelW, panelH, pointer)) {
-          if (clampedY !== lastPos.y) {
-            lastPos = { x: lastPos.x, y: clampedY };
-            hoverPanel.style.transform = `translate3d(${lastPos.x}px, ${lastPos.y}px, 0)`;
-          }
-          return;
-        }
-      }
-
-      activeAnchorKey = fullAnchorKey;
+      const posChanged = !lastPos || lastPos.x !== placed.x || lastPos.y !== placed.y;
       lastPos = { x: placed.x, y: placed.y };
 
       if (!wasVis) {
-        // Snap onto initial anchor immediately without flying in from (0, 0), then fade cleanly!
+        // Snap onto initial calm dock corner without flying in from (0, 0), then fade cleanly!
         hoverPanel.classList.add("is-snap");
         hoverPanel.style.transform = `translate3d(${placed.x}px, ${placed.y}px, 0)`;
-        void hoverPanel.offsetWidth; // commit initial transform before fade-in
+        void hoverPanel.offsetWidth;
         hoverPanel.classList.remove("is-snap");
         hoverPanel.classList.add("is-vis");
-      } else {
-        // Glide cleanly from previous anchor to new anchor via CSS transform transition!
+      } else if (posChanged) {
+        // Calm single-slot glide only when pointer genuinely collides with the docked card!
         hoverPanel.style.transform = `translate3d(${placed.x}px, ${placed.y}px, 0)`;
+      }
+
+      if (corridorGuard && pointer) {
+        corridorGuard.noteOnActiveItem(pointer, {
+          left: placed.x,
+          top: placed.y,
+          right: placed.x + panelW,
+          bottom: placed.y + panelH,
+        });
       }
     }
 
@@ -2043,24 +1891,43 @@
 
         const ptr = { x: ev.clientX, y: ev.clientY };
 
-        // Enforce strict zero-jiggle: if still over the exact same hit, do NOTHING!
+        const applyHitHover = (nextHit, nextPtr) => {
+          const nid = nextHit ? nextHit.id : null;
+          const nidx = nextHit && nextHit.idx != null ? nextHit.idx : null;
+          st.hoverId = nid;
+          st.hoverIdx = nidx;
+          draw({ animate: true, duration: 150 });
+          showHover(projectHitToViewport(nextHit), canvas, plateId, false, nextPtr);
+        };
+
+        // Staying over the active item: refresh safe-corridor origin and hold 100% still!
         if (nextId === st.hoverId && nextIdx === st.hoverIdx) {
           if (hit) showHover(projectHitToViewport(hit), canvas, plateId, false, ptr);
           return;
         }
-        st.hoverId = nextId;
-        st.hoverIdx = nextIdx;
-        draw({ animate: true, duration: 150 });
-        showHover(projectHitToViewport(hit), canvas, plateId, false, ptr);
+
+        // Moving inside the Safe-Triangle Corridor toward #hover-panel: freeze active item & tooltip
+        // across intervening items/gaps so the user can always reach and click the VizDoc preview!
+        if (shouldFreezeHoverCorridor(ptr, () => applyHitHover(hit, ptr))) {
+          return;
+        }
+
+        applyHitHover(hit, ptr);
       });
 
       canvas.addEventListener("mouseleave", () => {
-        if (st.hoverId != null || st.hoverIdx != null) {
-          st.hoverId = null;
-          st.hoverIdx = null;
-          draw({ animate: true, duration: 150 });
-        }
-        showHover(null, canvas, plateId);
+        if (hoverPinned || panelHovered) return;
+        scheduleHideHover(260);
+        // Keep active mark highlighted during the brief crossing onto #hover-panel; clear if it actually hides
+        setTimeout(() => {
+          if (!panelHovered && !hoverPinned && !hoverPanel.classList.contains("is-vis")) {
+            if (st.hoverId != null || st.hoverIdx != null) {
+              st.hoverId = null;
+              st.hoverIdx = null;
+              draw({ animate: true, duration: 150 });
+            }
+          }
+        }, 280);
       });
 
       canvas.addEventListener("click", (ev) => {

@@ -272,6 +272,7 @@ def build_mathlib4_atlas(
 
     js_files = [
         "vizdoc.js",
+        "tooltip_dock.js",
         "code_river.js",
         "mathlib4_views_a.js",
         "mathlib4_views_b.js",

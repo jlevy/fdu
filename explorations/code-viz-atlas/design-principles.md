@@ -75,28 +75,33 @@ to Principle 2 (**Prominence Is Proportional**):
   Account for every active file—including zero-edge docs and data—through structured
   strips, lagoons, or satellite halos.
 
-## 4. Stable Item and Enclosing-Region Anchoring
+## 4. Calm 2-Slot Stage Docking and Safe-Triangle Reachability
 
-Borrowed from `metabrowser`’s “A Tooltip Holds Still” invariant:
+Extended from `metabrowser`’s “A Tooltip Holds Still” invariant for rich interactive
+VizDoc preview cards on dense canvases (`tooltip_dock.js`):
 
-- **Never anchor tooltips to raw mouse coordinates.** Small 1–2 px pointer movements
-  inside an item must produce `0.00 px` tooltip movement.
-- **Anchor to Compact Enclosing Regions:** When hovering inside a reasonably sized
-  enclosing box (a System Bay, Subsystem X-Ray Card, IC Package, or Enclave), dock the
-  tooltip stably outside that container so sweeping across sibling items updates the
-  preview in place without jiggling or obscuring the region under inspection.
-  For centered radial diagrams (such as the iTOL radial tree), dock stably in the
-  opposite outer margin outside the rings so inner chords and hovered wedges remain
-  unobstructed.
-- **Pointer-Exclusion Invariant:** A tooltip must never appear under the mouse pointer.
-  Pass pointer coordinates solely as a forbidden-overlap check (never as an anchor
-  position): if an enclosing box or horizontal strip cannot place the tooltip cleanly
-  outside both the region and the pointer within the viewport, fall back to direct item
-  anchoring or a fixed opposite viewport-edge dock rather than clamping inward onto the
-  cursor.
-- **Interactive Hover Bridge:** Keep anchored tooltips reachable (`pointer-events: auto`
-  with a short departure grace window) so the reader can glide onto the docked tooltip
-  to zoom its thumbnail or follow dependency links.
+- **Never track raw mouse coordinates or re-anchor per tiny item.** Small 1–2 px pointer
+  movements inside an item, and sweeps across sibling rows, bars, cells, or stream
+  slices on the same side of a plate, produce `0.00 px` tooltip movement.
+- **Calm 2-Slot Stage Dock with Sticky-Slot Hysteresis:** Each plate parks its floating
+  preview card in one calm visible corner of the stage (top-right when hovering left
+  items, top-left when hovering right items, falling back to bottom corners on narrow
+  viewports when top corners would cover an upper-center pointer).
+  Once visible on a plate, the card holds completely still in that slot and glides once
+  via GPU `transform` (`180 ms`) only when the pointer leaves the corridor and hovers a
+  new item that actually collides with the docked card.
+- **Zero Magnetic Repulsion:** Pointer-exclusion (`14 px` clearance) applies only on
+  initial reveal and on genuine colliding-item slot flips—never while staying on the
+  active item or approaching the tooltip border to hover or click it.
+- **Safe-Triangle Hover Corridor (`safePolygon`):** Moving from the active item toward
+  the docked tooltip inside the trapezoid corridor spanning the origin (`±14 px` buffer)
+  to the tooltip’s silhouette corners (`+16 px` halo) freezes focus and canvas
+  highlights across intervening items so you can always glide onto the tooltip and click
+  its VizDoc thumbnail.
+  Moving perpendicular or away from the tooltip, or pausing motionless on a new item for
+  `> 220 ms`, releases the lock cleanly.
+- **Click-to-Pin and Direct Drill:** Clicking the thumbnail opens the full Reader
+  immediately; pinning (`atlas_app.js`) or `Esc` gives explicit manual control.
 
 ## 5. Restrained Motion and Identity-Preserving Hover
 

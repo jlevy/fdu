@@ -39,6 +39,22 @@ class TestMathlib4Atlas(unittest.TestCase):
         assert m is not None
         self.assertGreaterEqual(int(m.group(1)), 6)
 
+    def test_tooltip_dock_contract_suite(self) -> None:
+        node = shutil.which("node")
+        self.assertIsNotNone(node, "node must be installed to run test_tooltip_dock.mjs")
+        assert node is not None
+        res = subprocess.run(
+            [node, "--test", str(HERE / "test_tooltip_dock.mjs")],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, f"test_tooltip_dock.mjs failed:\n{res.stdout}\n{res.stderr}")
+        m = re.search(r"pass\s+(\d+)", res.stdout)
+        self.assertIsNotNone(m, f"Expected pass count in node --test output:\n{res.stdout}")
+        assert m is not None
+        self.assertGreaterEqual(int(m.group(1)), 5)
+
     def test_extract_and_build_synthetic_mathlib4_repo_with_security_guards(self) -> None:
         with tempfile.TemporaryDirectory(prefix="fdu-mathlib4-test-") as tmp:
             tmp_root = Path(tmp)
