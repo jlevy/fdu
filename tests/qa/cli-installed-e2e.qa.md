@@ -33,30 +33,32 @@ Library steps are time-boxed and must stay bounded.
 
 * * *
 
-## Current Status (Last Update 2026-12-15)
+## Current Status (Last Update 2026-12-24)
 
-The automated 0.8.0 stability pass ran on commit
-`d580ec93c9fa81cc705735321f45ef3ebf95540f` (tree
-`3d12386817d5d035a7b9cc26f348082b48ca708c`) on a bare-metal Apple Silicon Mac, macOS
-26.5.2, APFS (with an external scratch volume for the build target and `uv` package
-cache), as an unprivileged user.
-The `fdu-0.8.0-cp312-abi3-macosx_11_0_arm64.whl` rehearsal wheel reported `fdu 0.8.0`.
+The automated 0.8.1 stability pass ran on commit
+`49e64a57c12e572ed531d774304876e55bc1837b` (tree
+`029e009679b4cc92f87a0df9247581e2f5ffc4a2`) on a bare-metal Apple Silicon Mac, macOS
+26.5.2, APFS (with an external scratch volume for the build target and release work
+directory), as an unprivileged user.
+The `fdu-0.8.1-cp312-abi3-macosx_11_0_arm64.whl` rehearsal wheel reported `fdu 0.8.1`.
 The
-[stability report](../../docs/project/reports/report-2026-12-15-release-0.8.0-stability-pass.md)
+[stability report](../../docs/project/reports/report-2026-12-24-release-0.8.1-stability-pass.md)
 records the fixtures, four build gates, installed-wheel checks, and correctness results.
 
 | Phase | Status | Notes |
 | --- | --- | --- |
-| Phase 1: Setup | ✅ Passed | `fdu --version` printed `fdu 0.8.0`, from `fdu-0.8.0-cp312-abi3-macosx_11_0_arm64.whl` |
+| Phase 1: Setup | ✅ Passed | `fdu --version` printed `fdu 0.8.1`, from `fdu-0.8.1-cp312-abi3-macosx_11_0_arm64.whl` |
 | Phase 2: Small-tree views | ✅ Passed | 22 checks: 22 ok |
-| Phase 3: Cache × analyze | ✅ Passed | 16 checks: 15 ok, 1 warn (`on-lines-2`: `on-lines-1` was already 100% warm via per-unit sidecars after `on-code-1`, `0.090s` vs `0.090s`) |
+| Phase 3: Cache × analyze | ✅ Passed | 16 checks: 16 ok |
 | Phase 4: Medium tree | ✅ Passed | 9 checks: 9 ok |
 | Phase 5: Bounded large tree | ✅ Passed | 2 checks: 2 ok |
 | Phase 6: Terminal Progress | ⏳ Pending | The installed wheel passed all 38 pseudo-terminal checks and all three terminal tests on macOS. A person watching a window and Windows Terminal verification remain pending. |
 | Phase 7: Peer agreement | ✅ Passed | du (GNU coreutils) 9.9, Dust 1.2.4, pdu 0.24.0, dua 2.41.1, diskus 0.9.0. Self-test: 13 readings agree exactly; 0 failed. Real trees (`fdu checkout`, `Cargo registry sources`): 26 of 26 readings agree exactly, 0 `UNEXPLAINED`. |
-| Phase 8: Results | ✅ Passed | 49 checks: 48 ok, 1 warn, 0 fail |
+| Phase 8: Results | ✅ Passed | 49 checks: 49 ok, 0 warn, 0 fail |
 
 Earlier records: the
+[0.8.0 macOS report](../../docs/project/reports/report-2026-12-15-release-0.8.0-stability-pass.md),
+the
 [earlier 0.8.0 RC report](../../docs/project/reports/report-2026-12-09-release-0.8.0-stability-pass.md),
 the
 [0.7.0 macOS report](../../docs/project/reports/report-2026-12-01-release-0.7.0-stability-pass.md),

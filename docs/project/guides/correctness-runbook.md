@@ -218,10 +218,10 @@ dataless files that a read can materialize—is tracked separately as `fdu-q098`
 
 ### Last Recorded Run
 
-The 0.8.0 stability pass on 2026-12-15 tested commit
-`d580ec93c9fa81cc705735321f45ef3ebf95540f` (tree
-`3d12386817d5d035a7b9cc26f348082b48ca708c`). The verified
-`fdu-0.8.0-cp312-abi3-macosx_11_0_arm64.whl` rehearsal wheel reported `fdu 0.8.0`. The
+The 0.8.1 stability pass on 2026-12-24 tested commit
+`49e64a57c12e572ed531d774304876e55bc1837b` (tree
+`029e009679b4cc92f87a0df9247581e2f5ffc4a2`). The verified
+`fdu-0.8.1-cp312-abi3-macosx_11_0_arm64.whl` rehearsal wheel reported `fdu 0.8.1`. The
 host was a bare-metal Apple Silicon Mac running macOS 26.5.2 on APFS. All runs were
 unprivileged and each case used a fresh cache directory.
 
@@ -245,10 +245,11 @@ Each pass was checked by breaking it:
   `PARTIAL-STORED`.
 
 The
-[0.8.0 stability report](../reports/report-2026-12-15-release-0.8.0-stability-pass.md)
-records each case (earlier 0.8.0 RC pass:
-[2026-12-09 report](../reports/report-2026-12-09-release-0.8.0-stability-pass.md); prior
-macOS release pass:
+[0.8.1 stability report](../reports/report-2026-12-24-release-0.8.1-stability-pass.md)
+records each case (prior macOS release passes:
+[0.8.0 report](../reports/report-2026-12-15-release-0.8.0-stability-pass.md),
+[earlier 0.8.0 RC report](../reports/report-2026-12-09-release-0.8.0-stability-pass.md),
+and
 [0.7.0 stability report](../reports/report-2026-12-01-release-0.7.0-stability-pass.md)).
 
 ### Previous Run: 0.6.0 Release on Linux
