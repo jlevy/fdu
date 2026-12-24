@@ -5,7 +5,7 @@ title: "Tier 2 Linux Cloud Execution: validate v0.8.0 -> post-Tier-1, refresh in
 kind: epic
 status: in_progress
 priority: 1
-version: 27
+version: 29
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
 delegate: claude-code@vm
 labels:
@@ -23,7 +23,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-23T19:01:53.079Z
-updated_at: 2026-12-24T08:52:15.850Z
+updated_at: 2026-12-24T11:42:08.717Z
 started_at: 2026-12-23T19:28:12.970Z
 ---
 Execute Performance Campaign 3 Tier 2 on a dedicated quiet Linux cloud instance (x86_64 or arm64, local ext4/xfs NVMe) following docs/project/guides/performance-tier-2-linux-handoff.md: Phase A paired validation (exp-249..exp-253), Phase B floor scoreboard (fdu-z2h6) + peer comparisons + Linux performance index (fdu-iwmq), Phase C Linux-only 1-hour blocks (H197/fdu-tzv3, H177, H170/fdu-lz25, conditional fdu-78q6, fdu-dmcv, fdu-pdne PGO), and Phase D public docs refresh (README.md#speed and docs/performance-measurements.md).
@@ -74,3 +74,13 @@ STATE 04:39 UTC: review C done (C1 deadlock, C2 fixed; pushed a93345cc; disposit
 Mac handoff draft: /tmp/claude-0/s/837534218412/scratchpad/macos-review.md (fill @HEAD@, post on #506 once Linux results are in)
 DECISION 2026-12-24: in-place promotion (merged at ad979161; round 2 on local branch wip/roots-promote at 4be7c359) still leaves 1.03-1.09x wall and up to 1.65x summary RSS on large listings, and is ~700 lines of concurrency. Replacing it with a simple bounded design on wip/roots-simple (from 820f5fb3): pool only when there are many roots; a pooled attempt that passes a small cap, checked inside a listing, stops and that root takes the v0.8.0 sequential route; stop pooling when attempts mostly fail; cap analysis by bytes. Last resort: no pool at all.
 STATE 2026-12-24 09:0x UTC: simple bounded pool PUSHED at 62531fb4 (pool only >=8 roots per worker, 256 entries, 1 MiB analysis). Dispositions for B posted. RUNNING: full gate at 62531fb4 (scratchpad gate-new.sh, status in /var/tmp/fdu-gate/<sha>/extra/status) and review D (agent, /var/tmp/wt-review). NEXT: automount VM with the test binary from the gate target; fix review D findings; if code changes, rerun affected gate steps at the final head; then move /var/tmp/fdu-tier2/wt-tier2 to the final head, nominate uneven-roots, quiet Phase A alone (add 4x50k summary RSS and 40x1100/mail summary rechecks); then ledger, PR body, Mac handoff (macos-review.md: its "What changed" list still says large roots carry on in place; update).
+STATE 09:25 UTC: head is 05443a2c (capped walk stops within a claim; order-independent test); CI there 21/21 green. The gate running is at 62531fb4 (early signal); repeat it at the final head after review D.
+MAINTAINER DECISIONS (2026-12-24, in conversation): speed is valued very highly; a speedup is worth memory that fits easily in a modern machine; do not optimize memory for its own sake. So: graph extraction at ~88 MB on fdu-source (v0.8.0 44) is ACCEPTED, stop asking. Merge condition (b) memory reads as "fits a typical laptop easily", still reported in full.
+Review D's D1 (pool holds all kept roots beside a large walk, about +2 to +3 MB at 400 roots): ACCEPTED under that rule. A fix in rounds was built and measured and dropped: it cut cold code analysis of 586 crates from 0.63x to 0.74x of v0.8.0. Patch kept at scratchpad/rounds-dropped.patch.
+Gate at 62531fb4 was stopped early, superseded. Next: push D3 test + D4 notes, dispositions D, short review E, final gate, quiet Phase A, Mac handoff.
+ASKED BY MAINTAINER: does it run efficiently on very large codebases and small machines? Measure graph extraction at 4x crates (/var/tmp/r4fx/big, 26M lines) and with 2 CPUs.
+STATE 2026-12-24 (after round 4): pushed head 3f3bb646 (engine = 05443a2c, plus D3 test and D4 notes). Dispositions D posted (8029477621). QUIET PHASE A RUNNING: run-phase-a.sh as fdu, exp-249..257 (256 = 1M tree, 257 = graph on crates), status in /var/tmp/fdu-tier2/results/phase-a.status, wt-tier2 at 0aa5f776 (local commit, subjects document; bring it to the session branch). NOTHING ELSE MAY RUN meanwhile. After it: `python3 -I round4.py 25` quietly and the deep-nesting recheck; then gate at the head (regenerate gate-new.sh with the new head), semver, automount VM, short review E, evidence commit, Mac handoff.
+Large scale (indicative): graph 64,000 .rs files, 26M lines: v0.8.0 119 s 414 MB; head 36 s 494 MB, 2 CPUs 53 s 421 MB. Kernel --analyze code 6.1-7.5 s to 4.2-4.8 s, 2 CPUs 11 to 8.2 s, about 102 MB.
+QUIET PHASE A DONE 11:27 UTC, 9/9 valid, results/run-exp-249..257.{json,md}. No wall regression in any job; render-json component +11% is the probe's counting writer (real CLI json/jsonl/yaml 14-20% faster, jsonreal.py). Quiet shapes in quiet30.txt: 1 tiny+31x286 wall 1.06 [1.02,1.10], 4 tiny+28x286 1.04, alternating cpu 1.20-1.24 wall 0.97; deep d400 code 1.04, d800 1.13. Accept and report these. NEXT: record exp-249..257 (perf-store, perf-record, ledger, report), merge subjects commit 0aa5f776, push, gate, review E, automount, #506 body, Mac handoff.
+STATE 12:0x UTC: head 42f3ceb9 pushed (exp-249..257 recorded, subjects doc, H222 quiet numbers). FINAL GATE RUNNING there (gate-final.sh, status in /var/tmp/fdu-gate/42f3ceb9.../extra/status). Review E asked of agent ac42b6fcc2f5649b0 (review-E.md, posts itself). Bead fdu-wmim = deep nesting. After: automount VM with the gate's volumes_automount binary, #506 body, gate comment, Mac handoff (macos-review.md).
+11:42 UTC: #506 body rewritten with full Linux+macOS results, Mac handoff posted (8031695529), user asked to start it. Waiting: gate-final (pass started 11:41), review E, CI at 42f3ceb9. Then automount VM, gate comment, tick #506 status.
