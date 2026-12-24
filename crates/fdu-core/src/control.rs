@@ -506,7 +506,7 @@ impl ControlTable {
         let Some(content) = self.by_directory.remove(directory) else {
             return false;
         };
-        self.by_directory_bytes.remove(directory.as_os_str());
+        self.by_directory_bytes.remove(canonical_spelling(directory).as_os_str());
         let holdings = self.shared.get_mut(&content.identity).expect("a retained content is held");
         let position = holdings
             .iter()
@@ -547,9 +547,10 @@ impl ControlTable {
         };
         self.retained_cost += directory_cost(directory);
         self.source_bytes += content.bytes.len();
+        let directory = canonical_spelling(directory).into_owned();
         self.byte_keys_normal &= is_normal_relative(directory.as_os_str());
         self.by_directory_bytes.insert(directory.as_os_str().to_os_string(), Arc::clone(&content));
-        self.by_directory.insert(directory.to_path_buf(), content);
+        self.by_directory.insert(directory, content);
     }
 
     /// Matcher view for one retained path.
@@ -1164,9 +1165,23 @@ fn identity(bytes: &[u8]) -> ControlIdentity {
     ControlIdentity { bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX), fingerprint }
 }
 
-/// Charge for one directory's key and identity, whatever content it holds.
+/// Charge for one directory's key and identity, whatever content it holds and however the
+/// caller spells it.
 fn directory_cost(directory: &Path) -> usize {
-    CONTROL_SOURCE_OVERHEAD.saturating_add(directory.as_os_str().as_encoded_bytes().len())
+    let key = canonical_spelling(directory);
+    CONTROL_SOURCE_OVERHEAD.saturating_add(key.as_os_str().as_encoded_bytes().len())
+}
+
+/// The one spelling the table keys `directory` by. `Path` compares `a//b`, `a/./b`, and
+/// `a/b` as equal, so the ordered table holds them as one directory, and the byte-keyed
+/// index and the charge must too. Only a public caller or a damaged snapshot supplies
+/// another spelling than this one.
+fn canonical_spelling(directory: &Path) -> std::borrow::Cow<'_, Path> {
+    if is_normal_relative(directory.as_os_str()) {
+        std::borrow::Cow::Borrowed(directory)
+    } else {
+        std::borrow::Cow::Owned(directory.components().collect())
+    }
 }
 
 /// Charge for one distinct content: its exact bytes and parsed glob bytes, plus the
@@ -1484,6 +1499,28 @@ mod tests {
         odd.upsert(Path::new("./d/.gitignore"), b"*.log\n".to_vec()).expect("public spelling");
         assert!(!odd.byte_keys_normal);
         assert_eq!(odd.matcher_for(Path::new("a/x.log")).is_ignored_by_bytes(false), None);
+    }
+
+    /// One directory spelled two ways is one directory to the ordered table, so it is one
+    /// key and one charge to the byte-keyed index too, and every form of the question gets
+    /// the same answer.
+    #[test]
+    fn a_directory_spelled_another_way_is_one_directory_in_both_indexes() {
+        let mut table = ControlTable::default();
+        let (doubled, plain) = (Path::new("a//b/.gitignore"), Path::new("a/b/.gitignore"));
+        table.upsert(doubled, b"*.log\n".to_vec()).expect("public spelling");
+        table.assert_consistent();
+        assert!(table.is_ignored(Path::new("a/b/x.log"), false));
+        let chain = table.chain_for(Path::new("a/b"));
+        assert!(with_directory_components(Path::new("a/b"), |components| {
+            chain.is_ignored_within(components, b"x.log", false)
+        }));
+        table.upsert(plain, b"*.tmp\n".to_vec()).expect("native spelling");
+        table.assert_consistent();
+        assert!(!table.is_ignored(Path::new("a/b/x.log"), false));
+        assert!(table.remove(doubled).expect("control path"));
+        table.assert_consistent();
+        assert_eq!((table.retained_cost(), table.by_directory_bytes.len()), (0, 0));
     }
 
     #[test]
