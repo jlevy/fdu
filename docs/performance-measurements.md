@@ -41,8 +41,9 @@ Records:
 | Warm revalidate | 1M generated entries | 2,567 ms | 2,369 ms | **−8.4%** [−9.5, −7.4] | 399 → 192 MiB |
 | Default tree | Linux v6.12 | 59.5 ms | 61.0 ms | level: +0.4% [−3.6, +6.0] | — |
 
-Real CLI serialization of the Linux v6.12 tree takes 0.80× of 0.8.0’s wall time as JSON,
-0.84× as JSONL, and 0.83× as YAML (25 interleaved pairs, equal output byte count).
+Real CLI serialization of the Linux v6.12 tree to a file takes 0.80× of 0.8.0’s wall
+time as JSON, 0.84× as JSONL, and 0.83× as YAML (0.82×–0.86× to a pipe; 25 interleaved
+pairs, equal output byte count).
 
 ### macOS (10-core Apple M1 Pro, exploratory uncontrolled desktop)
 

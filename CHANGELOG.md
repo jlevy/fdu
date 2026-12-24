@@ -32,7 +32,7 @@ measurements.
   `ExtTallyMap`, lazy `unignored` roll-ups, buffered snapshot streams,
   runtime-dispatched hardware CRC-32C (`aarch64` CRC and `x86_64` SSE4.2),
   zero-allocation `FileTypeId`, byte-keyed `PathSlotMap`, and O(D) bulk `ContentIndex`
-  restore cut warm snapshot loads 60–61%, cached content analysis 42–57%, and peak
+  restore cut warm snapshot loads up to 61%, cached content analysis 40–57%, and peak
   index/snapshot memory up to 52% (`exp-249`, `exp-251`, `exp-255`, `exp-256`,
   `exp-258`, `exp-259`).
 - **Zero-allocation rendering, SWAR content metrics, and scan fast paths.** Direct
