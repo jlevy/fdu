@@ -5,7 +5,7 @@ title: "[epic] Performance Campaign 3: v0.8.0 loop overhaul, M1 Tier 1 wins, and
 kind: epic
 status: in_progress
 priority: 1
-version: 23
+version: 27
 delegate: antigravity-69bbc30a@spud10.local
 labels: []
 dependencies: []
@@ -28,10 +28,14 @@ child_order_hints:
   - is-01majb1w18t4nsc16s7v2n741w
   - is-01majec9qw53ewncqyafnj5mva
   - is-01majfda60c6b87p2qw1mbx42d
+  - is-01majqct70gp2c1hrwgj9bjpf6
+  - is-01majqctkmeb7dv0jm0dg8txre
+  - is-01majqcv0m9r1b5p2sksv5c3fr
+  - is-01majqcvf58we8n8jahqm5vfvb
 hold: null
 hold_until: null
 created_at: 2026-12-23T10:21:11.119Z
-updated_at: 2026-12-23T22:12:38.208Z
+updated_at: 2026-12-24T00:32:11.749Z
 started_at: 2026-12-23T10:21:19.270Z
 ---
 
