@@ -76,7 +76,7 @@ TARGET_OWNER_TARGETS := build release rust-test reference-model opened-root-gold
 
 $(TARGET_OWNER_TARGETS): target-owner
 
-.PHONY: help target-owner target-owner-check build release test rust-test reference-model warnings-policy test-golden opened-root-golden opened-root-golden-lint opened-root-golden-update golden-invocations golden-observability demo-check demo portability parity-venv test-parity parity-check parity-update test-path-independence path-independence path-independence-full path-independence-record content-selfcheck yaml-selfcheck performance-probe test-performance golden-update check uv-version permission-bits supply-chain rust-module-names admission-sites atomic-writes fix fmt fmt-check clippy docs docs-format docs-format-check lib-only audit npm-audit python-check code-viz-check test-code-analysis-differential python-concurrency python-smoke python-sdist-smoke wheel-python release-test test-terminal release-rehearse semver-check release-stability release-preflight release-candidate release-body release-verify-tag release-demo release-published release-announced release-cleanup release-audit clean cli perf-help verify-beads
+.PHONY: help target-owner target-owner-check build release test rust-test reference-model warnings-policy test-golden opened-root-golden opened-root-golden-lint opened-root-golden-update golden-invocations golden-observability demo-check demo portability parity-venv test-parity parity-check parity-update test-path-independence path-independence path-independence-full path-independence-record content-selfcheck yaml-selfcheck performance-probe test-performance golden-update check uv-version permission-bits supply-chain rust-module-names admission-sites atomic-writes fix fmt fmt-check clippy docs docs-format docs-format-check lib-only audit npm-audit python-check test-code-analysis-differential python-concurrency python-smoke python-sdist-smoke wheel-python release-test test-terminal release-rehearse semver-check release-stability release-preflight release-candidate release-body release-verify-tag release-demo release-published release-announced release-cleanup release-audit clean cli perf-help verify-beads
 
 help:
 	@echo "make build      Debug build of the core library and CLI, all features"
@@ -542,6 +542,7 @@ python-concurrency:
 # repository-level release scripts and tests, which have no pyproject of their own.
 PYTHON_LINT_PATHS := python tests examples ../../scripts/atomic_write.py ../../scripts/release ../../scripts/run_installed_cli_qa.py ../../scripts/qa_peer_agreement.py ../../scripts/qa ../../tests/release ../../tests/parity ../../tests/path_independence ../../tests/correctness ../../tests/terminal ../../explorations/benchmarks/realtree/validate.py ../../explorations/benchmarks/realtree/tests/test_validate.py ../../explorations/code-analysis-differential ../../explorations/code-viz-atlas
 
+.PHONY: code-viz-check
 code-viz-check: uv-version
 	$(NODE) --check explorations/code-viz-atlas/*.js explorations/code-viz-atlas/*.mjs
 	$(NODE) --test \
