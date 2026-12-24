@@ -5,16 +5,16 @@ title: "Graph extraction peak memory is up to 2.7x v0.8.0's: bound it without lo
 kind: bug
 status: open
 priority: 1
-version: 2
+version: 3
 labels:
   - performance
 dependencies: []
 parent_id: is-01mah6pkjhjrpks61d78xfdtrg
 created_at: 2026-12-23T22:12:38.208Z
-updated_at: 2026-12-24T00:10:33.388Z
+updated_at: 2026-12-24T15:30:37.955Z
 ---
 Parallel extractor from PR #499. fdu-source: 43.7 to 109.9 MiB on Linux, 48.7 to 131.8 on macOS (exp-241). Find where the memory goes (allocator reset policy, per-worker arenas, window of finished results) and bound it.
 
 ## Notes
 
-Bounded in 9a3ec43b and 1a1a9623, on PR #506; awaiting review and the maintainer's decision on what remains above v0.8.0.
+Bounded in #506 (9a3ec43b, 1a1a9623: 128-file / 4 MiB window, 256 KiB per-extra-worker parse allowance, per-file proc_macro2 span cleanup) and verified on both quiet Linux (exp-252: 87 vs 45 MiB; exp-257: 335 -> ~360 MiB) and 10-CPU M1 Pro macOS (exp-260: 112.4 probe / 116.8 CLI vs 48.4 / 52.5 MiB on 8 workers; exp-261: 424.6 MiB vs 316.8 MiB v0.8.0, down 84.1 MiB from Block 3 exp-242 508.7 MiB). Documented in platform-tuning.md (#510). Awaiting final maintainer merge sign-off on Stack #505.

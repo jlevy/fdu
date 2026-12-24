@@ -5,7 +5,7 @@ title: "Land GitHub Stack #505 (Campaign 3 Tier 1 PRs #496-#501, #503, #504) to 
 kind: task
 status: open
 priority: 1
-version: 7
+version: 8
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
 labels:
   - performance
@@ -17,10 +17,10 @@ dependencies:
     target: is-01majav6wgshjs43cwk5jhjdjs
 parent_id: is-01mah6pkjhjrpks61d78xfdtrg
 created_at: 2026-12-23T19:01:50.732Z
-updated_at: 2026-12-23T21:08:50.243Z
+updated_at: 2026-12-24T15:30:38.302Z
 ---
 After explicit maintainer merge confirmation (github-merge: confirm-session), mark Stack #505 ready and land all 8 PRs (#496, #497, #498, #499, #500, #501, #503, #504) bottom-up into main using merge commits (gh stack merge <PR> --merge per AGENTS.md). Never run gh stack sync or gh stack rebase, never force-push, and verify tree hashes (git rev-parse <commit>^{tree}) on any GitHub-rewritten upper layer before merging.
 
 ## Notes
 
-Conditional merge authorization given 2026-12-23; the conditions (a)-(d) are in the notes of fdu-plyw. Also depends on fdu-ngqy.
+Formal GitHub Stack #505 now holds all 11 verified layers: #496, #497, #498, #499, #500, #501, #503, #504 (Ready, 21/21 green), #506 (f7dbdc803, Draft pending maintainer decision on extreme-shape deltas, 21/21 green, full Linux gate + 7/7 automount VM passed), #510 (76bc89eeb, Ready, 21/21 green, Review B APPROVE, macOS exp-258..exp-262 + 20 CLI shapes + 40/40 C1 hang runs, zero engine changes), and #511 (c0022ecc6, Ready, 21/21 green, Review B APPROVE, cold-path fixes for fdu-6hh2 and fdu-6d97, full local macOS make check + 5-target cross-lint passed). Waiting only for explicit maintainer confirmation (github-merge: confirm-session) to mark #506 ready and land all 11 layers bottom-up via gh stack merge <PR> --merge.

@@ -5,7 +5,7 @@ title: "[epic] Performance Campaign 3: v0.8.0 loop overhaul, M1 Tier 1 wins, and
 kind: epic
 status: in_progress
 priority: 1
-version: 27
+version: 28
 delegate: antigravity-69bbc30a@spud10.local
 labels: []
 dependencies: []
@@ -35,10 +35,10 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-23T10:21:11.119Z
-updated_at: 2026-12-24T00:32:11.749Z
+updated_at: 2026-12-24T15:30:38.645Z
 started_at: 2026-12-23T10:21:19.270Z
 ---
 
 ## Notes
 
-Tier 1 (macOS M1 Pro, Blocks 0-6) and Tier 2 handoff guide complete in formal GitHub Stack #505 (PRs #496, #497, #498, #499, #500, #501, #503, #504 — all 8 READY FOR REVIEW, independently reviewed per-layer + Two-Level Stack Assessment APPROVE, 21/21 CI green). Handoff beads: Stack #505 merge handoff fdu-zph7 (task fdu-8cz0); Tier 2 Linux Cloud epic fdu-plyw (handoff fdu-ywr9 -> Phase A fdu-39qp -> Phase B fdu-z2h6 / fdu-pxb7 / fdu-iwmq -> Phase C fdu-tzv3 / fdu-6kvv / fdu-lz25 / fdu-78q6 / fdu-dmcv / fdu-pdne -> Phase D fdu-qmnh; warm sidecar closeout fdu-j5jh; macOS follow-ups fdu-bkj2, fdu-9hdc).
+Full cross-OS Campaign 3 validation complete across all 11 layers of formal GitHub Stack #505 (#496, #497, #498, #499, #500, #501, #503, #504, #506, #510, #511): 21/21 CI green on every single PR, Linux host gate + 7/7 automount VM passed on #506 (f7dbdc803), quiet Linux exp-249..exp-257 and M1 Pro macOS exp-258..exp-262 + 20 CLI shapes + 40/40 C1 hang runs archived in #510 (76bc89eeb, Review B APPROVE), and cold-path audit fixes fdu-6hh2 + fdu-6d97 landed in #511 (c0022ecc6, Review B APPROVE, full local macOS make check + 5-target cross-lint passed). Awaiting explicit maintainer merge confirmation (fdu-8cz0 / fdu-zph7).
