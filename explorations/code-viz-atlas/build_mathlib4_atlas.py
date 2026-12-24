@@ -39,249 +39,49 @@ def build_font_css(fonts_dir: Path | None) -> tuple[str, str]:
 
 
 MATHLIB_EXTRA_CSS = """
-/* Mathlib4 Atlas focused layout extensions on top of shared atlas.css */
-.hero-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 16px;
+/* Mathlib4 Atlas minimal extensions on top of shared atlas.css.
+ * Page framing (.deck, .deck-row, .page, .hero, .dist-box, .jump-strip,
+ * .plates-stack, .plate, .plate-head, .plate-toolbar, .plate-stage),
+ * anchored tooltips (.hover-panel, .hover-thumb-col, .hover-text-col),
+ * modals (.modal-head), and the VizDoc reader (.reader-head, .reader-body,
+ * .reader-minimap-col, .reader-ribbon-host) all reuse atlas.css verbatim.
+ */
+.dist-seg {
+  cursor: pointer;
 }
-.hero-sub {
-  margin: 4px 0 10px;
-  font-size: 13px;
-  color: var(--text-sec);
-  font-variant-numeric: tabular-nums;
-}
-.hero-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-.dist-swatch {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  flex-shrink: 0;
-}
-.plate-grid {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 18px;
-  padding: 16px;
-  max-width: 1680px;
-  margin: 0 auto;
-}
-.plate-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.plate-hdr {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 8px 14px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--surface-raised);
-}
-.plate-titles {
-  min-width: 240px;
-  flex: 1 1 420px;
-}
-.plate-titles h2 {
-  margin: 0;
-  font-family: var(--font-serif);
-  font-size: 16px;
-  line-height: 1.28;
-  color: var(--text);
-}
-.plate-sub {
-  margin: 3px 0 0;
+button.dist-item {
+  appearance: none;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-tag);
+  padding: 2px 6px;
+  font-family: var(--font-sans);
   font-size: 12px;
-  color: var(--text-sec);
-  line-height: 1.35;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
 }
-.plate-tools {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+button.dist-item:hover {
+  background: var(--hover-bg);
+  border-color: var(--border);
 }
-.modal-hdr,
-.reader-hdr {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface-raised);
-  flex-shrink: 0;
-}
-.reader-body {
-  grid-template-columns: 224px minmax(0, 1fr) 260px;
-}
-@media (max-width: 960px) {
-  .reader-body {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .ml-reader-rail {
-    display: none;
-  }
+button.dist-item.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
 }
 .hover-panel {
-  max-width: 520px;
+  max-width: min(536px, calc(100vw - 20px));
 }
-.hover-body {
-  display: flex;
-  flex-direction: row;
-  gap: 12px;
-  align-items: flex-start;
+.hover-text-col {
+  min-width: 220px;
+  max-width: min(356px, calc(100vw - 24px));
 }
-.hover-text {
-  min-width: 0;
-  flex: 1 1 250px;
+.ht-path {
+  word-break: normal;
+  overflow-wrap: anywhere;
 }
-.hover-thumb-col {
-  flex: 0 0 150px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  cursor: pointer;
-}
-.ml-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px 14px;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
-}
-.ml-time-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-.ml-time-label {
-  min-width: 148px;
-  font-weight: 600;
-  color: var(--text);
-}
-.tool-seg {
-  display: inline-flex;
-  border: 1px solid var(--border);
-}
-.tool-seg .tool-btn {
-  border: none;
-  border-right: 1px solid var(--border);
-}
-.tool-seg .tool-btn:last-child {
-  border-right: none;
-}
-.tool-btn {
-  background: var(--surface);
-  color: var(--text-sec);
-  border: 1px solid var(--border);
-  padding: 3px 8px;
-  font-size: 11.5px;
-  font-family: var(--font-sans);
-  font-weight: 600;
-  cursor: pointer;
-  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
-}
-.tool-btn:hover {
-  background: var(--surface-raised);
-  color: var(--text);
-}
-.tool-btn.is-on {
-  background: var(--text);
-  color: var(--surface);
-  border-color: var(--text);
-}
-.plate-card.is-wide {
-  grid-column: 1 / -1;
-}
-.plate-num {
-  display: inline-block;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 700;
-  padding: 1px 5px;
-  margin-right: 5px;
-  background: var(--surface-raised);
-  border: 1px solid var(--border);
-  color: var(--text-sec);
-}
-.dist-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 7px;
-  border: 1px solid var(--border-subtle);
-  background: var(--surface);
-  color: var(--text-sec);
-  font-size: 11.5px;
-  font-family: var(--font-sans);
-  cursor: pointer;
-}
-.dist-item.is-active {
-  border-color: var(--text);
-  color: var(--text);
-  font-weight: 700;
-}
-.ml-reader-rail {
-  width: 224px;
-  flex-shrink: 0;
-  border-right: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  background: var(--surface-raised);
-  min-height: 0;
-}
-.ml-reader-rail-hdr {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--border-subtle);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-.ml-reader-rail-body {
-  position: relative;
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: hidden;
-  padding: 6px;
-}
-#reader-ribbon-host {
-  position: absolute;
-  inset: 0;
-}
-#reader-ribbon-host .vz-ribbon-scroll {
-  position: absolute;
-  inset: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-}
-#reader-ribbon-host .vz-ribbon-spacer {
-  position: relative;
-  width: 100%;
-}
-#reader-ribbon-host .vz-ribbon-canvas {
-  position: sticky;
-  top: 0;
-  left: 0;
-  display: block;
+.ht-path:empty {
+  display: none;
 }
 .code-reader {
   font-family: var(--font-mono);
@@ -315,9 +115,9 @@ MATHLIB_EXTRA_CSS = """
 HTML_TEMPLATE = """<!doctype html>
 <html lang="en" data-theme="light">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mathlib4 Comprehensive Code River &amp; Multi-Granularity Atlas</title>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Mathlib4 Code River &amp; Multi-Granularity Atlas · 6 Full-Scale Lean 4 Plates</title>
 <style>
 __FONTS_CSS__
 __BASE_CSS__
@@ -325,53 +125,62 @@ __EXTRA_CSS__
 </style>
 </head>
 <body>
-<header class="hero">
-  <div class="hero-top">
-    <div>
-      <h1>Mathlib4 Code River &amp; Multi-Granularity Atlas</h1>
-      <p id="hero-meta" class="hero-sub">Loading Mathlib4 telemetry…</p>
+
+<header class="deck">
+  <div class="deck-row">
+    <div class="brand">
+      <span class="brand-badge">6</span>
+      <span>Mathlib4 Code River &amp; Multi-Granularity Atlas</span>
     </div>
-    <div class="hero-actions">
-      <button type="button" id="theme-btn" class="tool-btn">☾ Dark Mode</button>
+
+    <div class="time-ctl" style="margin-left:auto">
+      <span class="ctl-lbl">Timeline</span>
+      <button type="button" id="time-play-btn" class="btn">▶ Play History</button>
+      <input type="range" id="time-slider" min="2" max="100" value="100" aria-label="Historical month scrubber" />
+      <span id="time-label" class="time-readout" style="min-width:136px">Full History</span>
+      <button type="button" id="theme-btn" class="btn">☾ Dark</button>
     </div>
-  </div>
-  <div class="dist-wrap">
-    <div id="dist-bar" class="dist-bar" aria-label="Mathematical continent distribution"></div>
-    <div id="dist-legend" class="dist-legend"></div>
   </div>
 </header>
 
-<div class="ml-bar">
-  <div class="ml-time-wrap">
-    <button type="button" id="time-play-btn" class="tool-btn">▶ Play History</button>
-    <input type="range" id="time-slider" min="2" max="100" value="100" aria-label="Historical month scrubber">
-    <span id="time-label" class="ml-time-label">Full History</span>
-  </div>
-  <span style="font-size:11.5px;color:var(--text-muted)">
-    Hover any stream, area, hub, or package for anchored VizDoc .lean previews · Click areas/packages in M2 to drill L0→L1→L2 · Click any hub/module to open the full Lean 4 VizDoc Reader
-  </span>
-</div>
+<main class="page">
+  <section class="hero">
+    <div class="eyebrow">Real-World Lean 4 Case Study · Multi-Granularity &amp; Layered ThemeRiver</div>
+    <h1>Mathlib4 Code River &amp; Multi-Granularity Atlas</h1>
+    <p id="hero-meta">Loading Mathlib4 telemetry…</p>
+  </section>
 
-<main id="plate-grid" class="plate-grid"></main>
+  <div class="dist-box">
+    <div id="dist-bar" class="dist-bar" aria-label="Mathematical continent distribution"></div>
+    <div id="dist-legend" class="dist-legend"></div>
+  </div>
+
+  <nav id="jump-strip" class="jump-strip" aria-label="Jump to plate"></nav>
+
+  <div id="plate-grid" class="plates-stack"></div>
+</main>
 
 <div id="hover-panel" class="hover-panel" role="tooltip" aria-live="polite">
-  <div class="hover-body">
-    <div class="hover-text">
-      <div id="ht-title" class="ht-title"></div>
-      <div id="ht-meta" class="ht-meta"></div>
+  <div id="hover-thumb-col" class="hover-thumb-col is-empty" role="button" tabindex="0" title="Click thumbnail to open full Lean 4 VizDoc Reader">
+    <div class="hover-thumb-frame">
+      <canvas id="hover-thumb-canvas" width="146" height="224"></canvas>
+      <div class="hover-thumb-overlay">⊕ Read Source</div>
     </div>
-    <div id="hover-thumb-col" class="hover-thumb-col" style="display:none" title="Click to open full Lean 4 VizDoc Reader">
-      <canvas id="hover-thumb-canvas" class="hover-thumb-canvas"></canvas>
-      <div id="hover-thumb-cap" class="hover-thumb-cap">LEAN 4 · CLICK TO READ</div>
-    </div>
+    <div id="hover-thumb-cap" class="hover-thumb-cap">LEAN 4</div>
+    <div class="hover-thumb-zoom-cta">Click thumbnail to read</div>
+  </div>
+  <div class="hover-text-col">
+    <div id="ht-title" class="ht-title"></div>
+    <div id="ht-path" class="ht-path"></div>
+    <div id="ht-meta" class="ht-meta"></div>
   </div>
 </div>
 
 <div id="modal-bg" class="modal-bg" role="dialog" aria-modal="true">
   <div class="modal-card">
-    <div class="modal-hdr">
-      <h3 id="modal-title" style="margin:0;font-size:15px"></h3>
-      <button type="button" id="modal-close-btn" class="tool-btn">✕ Close</button>
+    <div class="modal-head">
+      <h3 id="modal-title" style="margin:0;font-family:var(--font-serif);font-size:17px"></h3>
+      <button type="button" id="modal-close-btn" class="btn">✕ Close (Esc)</button>
     </div>
     <div id="modal-stage" class="modal-stage"></div>
   </div>
@@ -379,25 +188,36 @@ __EXTRA_CSS__
 
 <div id="reader-bg" class="reader-bg" role="dialog" aria-modal="true">
   <div id="reader-card" class="reader-card">
-    <div class="reader-hdr">
+    <div class="reader-head">
       <div style="min-width:0">
-        <h3 id="reader-title" class="reader-title"></h3>
+        <div class="reader-title-row">
+          <span class="reader-fam-pill" style="color:var(--mb-lean);border-color:var(--lean-border);background:var(--lean-soft)">LEAN 4</span>
+          <span id="reader-title" class="reader-title"></span>
+        </div>
         <div id="reader-path" class="reader-path"></div>
       </div>
-      <div id="reader-stats" class="reader-stats"></div>
-      <button type="button" id="reader-close-btn" class="tool-btn">✕ Close</button>
+      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;flex-wrap:wrap">
+        <span id="reader-stats" class="reader-stats"></span>
+        <button type="button" id="reader-close-btn" class="btn">✕ Close (Esc)</button>
+      </div>
     </div>
-    <div class="reader-body">
-      <aside class="ml-reader-rail">
-        <div class="ml-reader-rail-hdr">
-          <button type="button" id="reader-rail-mode-btn" class="tool-btn">L3 Ribbon</button>
-          <input type="range" id="reader-zoom-slider" min="18" max="80" value="42" style="width:76px" aria-label="Ribbon zoom">
-          <span id="reader-zoom-val">42%</span>
+    <div id="reader-body" class="reader-body is-ribbon">
+      <aside class="reader-minimap-col">
+        <div class="reader-minimap-bar">
+          <div class="rail-mode-seg" role="group" aria-label="Left rail scale mode">
+            <button type="button" id="reader-rail-fit-btn" class="rail-mode-btn" title="L2 FitStrip: whole file fitted monotonically">Fit</button>
+            <button type="button" id="reader-rail-ribbon-btn" class="rail-mode-btn is-active" title="L3 TileRibbon: virtualized 512px Retina zoomable ribbon">Ribbon</button>
+          </div>
+          <button type="button" id="reader-rail-mode-btn" class="rail-icon-btn" title="Toggle L2 FitStrip / L3 TileRibbon">L3</button>
         </div>
-        <div class="ml-reader-rail-body">
-          <canvas id="reader-fit-canvas" style="display:none"></canvas>
-          <div id="reader-ribbon-host"></div>
+        <div id="reader-zoom-bar" class="rail-zoom-bar">
+          <input type="range" id="reader-zoom-slider" class="rail-zslider" min="18" max="80" value="42" aria-label="Ribbon zoom" />
+          <span id="reader-zoom-val" class="rail-zpct">42%</span>
         </div>
+        <div id="reader-fit-wrap" class="reader-minimap-wrap" style="display:none">
+          <canvas id="reader-fit-canvas"></canvas>
+        </div>
+        <div id="reader-ribbon-host" class="reader-ribbon-host" title="Scrollable virtualized 512px Retina TileRibbon · Click to jump"></div>
       </aside>
       <div id="reader-main" class="reader-main"></div>
       <aside id="reader-side" class="reader-side"></aside>

@@ -135,6 +135,19 @@ class TestMathlib4Atlas(unittest.TestCase):
             self.assertNotIn("__BASE_CSS__", html)
             self.assertIn("CodeRiver", html)
             self.assertIn("vizdoc-ir/1", html)
+            # Reuse shared atlas.css page, plate, tooltip, modal, and reader structure
+            for shared_cls in (
+                'class="deck"',
+                'class="page"',
+                'class="dist-box"',
+                'class="plates-stack"',
+                'class="hover-text-col"',
+                'class="hover-thumb-col is-empty"',
+                'class="modal-head"',
+                'class="reader-head"',
+                'class="reader-minimap-col"',
+            ):
+                self.assertIn(shared_cls, html, f"mathlib4-atlas.html must reuse shared atlas.css {shared_cls}")
             self.assertNotIn("TOP_SECRET_OUTSIDE_REPO", html)
 
             gz_m = re.search(

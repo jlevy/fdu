@@ -218,6 +218,8 @@
     {
       id: "living_river",
       num: "M1",
+      kicker: "PLATE M1 · LAYERED THEMERIVER STORYLINE",
+      badge: `${fmtK(stStats.decls || 0)} decls · ${(stStats.totalPrs || 0).toLocaleString()} PRs`,
       title: "Living Code River & Layered PR/Entity Storyline",
       subtitle: `${MONTHS.length}-month ThemeRiver across ${fmtK(stStats.decls || 0)} Lean 4 declarations and ${(stStats.totalPrs || 0).toLocaleString()} merged PRs with velocity bars, milestones, shockwaves, and cross-domain currents`,
       height: 540,
@@ -227,6 +229,8 @@
     {
       id: "multi_granularity",
       num: "M2",
+      kicker: "PLATE M2 · MULTI-GRANULARITY DRILL-DOWN",
+      badge: `${nAreas} areas → ${(DATA.packages || []).length.toLocaleString()} pkgs`,
       title: "Multi-Granularity Mathematical Universe (L0 Areas → L1 Packages → L2 .lean Modules)",
       subtitle: `Click any of the ${nAreas} mathematical areas to drill into its packages, then into individual .lean modules with VizDoc Retina inspection and bundled dependency arcs`,
       height: 560,
@@ -236,6 +240,8 @@
     {
       id: "axiomatic_backbone",
       num: "M3",
+      kicker: "PLATE M3 · AXIOMATIC STRATIFICATION & COUPLING",
+      badge: `L0→L${stStats.maxDepth || 0} DAG`,
       title: "Axiomatic & Typeclass Backbone (Depth River + Chokepoint Tower + 18×18 Coupling Matrix)",
       subtitle: `How bedrock logic and tactics (L0) feed algebra, analysis, and geometry (L${stStats.maxDepth || 0}) through top chokepoint hubs with lower-triangle DAG flow`,
       height: 570,
@@ -245,6 +251,8 @@
     {
       id: "domain_multiples",
       num: "M4",
+      kicker: "PLATE M4 · DOMAIN SMALL MULTIPLES",
+      badge: `Top ${Math.min(24, nAreas)} areas`,
       title: "Mathematical Domain X-Ray Small Multiples with Synchronized Mini Code Rivers",
       subtitle: `Top ${Math.min(24, nAreas)} mathematical areas side by side — each card packs its ${MONTHS.length}-month mini growth river, 8-class Lean 4 entity bar, depth range, and PR activity`,
       height: 560,
@@ -254,6 +262,8 @@
     {
       id: "pr_terrain",
       num: "M5",
+      kicker: "PLATE M5 · DEPTH × CHURN × COMPLEXITY TERRAIN",
+      badge: `${MONTHS.length} months`,
       title: "PR Pulse × Import Depth × Complexity Terrain",
       subtitle: `Major Mathlib packages positioned by topological depth (L0→L${stStats.maxDepth || 0}) and PR merge churn, sized by LOC and scrubbed synchronously by the historical playhead`,
       height: 500,
@@ -263,6 +273,8 @@
     {
       id: "phylo_mandala",
       num: "M6",
+      kicker: "PLATE M6 · PHYLOGENETIC TRAIT WHEEL",
+      badge: `${nConts} continents · ${nPkgsShown} pkgs`,
       title: "Concentric Phylogenetic Wheel (5 Trait Rings & Hollow-Core Dependency Chords)",
       subtitle: `Radial tree of ${nConts} continents → ${nAreas} areas → top ${nPkgsShown} packages with rings for identity, LOC, proof-vs-def ratio, depth/watershed, and PR churn`,
       height: 600,
@@ -311,7 +323,7 @@
         const pct = (x.files / totalFiles) * 100;
         const col = pal.isDark ? x.c.dark : x.c.color;
         const active = state.activeCont === x.idx;
-        return `<button type="button" class="dist-item${active ? " is-active" : ""}" data-cont="${x.idx}"><span class="dist-swatch" style="background:${escHtml(col)}"></span><span>${escHtml(x.c.short)}</span><span class="dist-cnt">${x.files.toLocaleString()} (${pct.toFixed(0)}%)</span></button>`;
+        return `<button type="button" class="dist-item${active ? " is-active" : ""}" data-cont="${x.idx}"><span class="dot" style="background:${escHtml(col)}"></span><span>${escHtml(x.c.short)}</span><span class="dist-pct">${x.files.toLocaleString()} (${pct.toFixed(0)}%)</span></button>`;
       })
       .join("");
 
@@ -389,7 +401,7 @@
     themeBtn.addEventListener("click", () => {
       isDark = !isDark;
       document.documentElement.dataset.theme = isDark ? "dark" : "light";
-      themeBtn.textContent = isDark ? "☀ Light Mode" : "☾ Dark Mode";
+      themeBtn.textContent = isDark ? "☀ Light" : "☾ Dark";
       renderContinentBar();
       redrawAll();
       if (readerOpen && readerActiveFile) {
@@ -405,6 +417,7 @@
   // =========================================================================
   const hoverPanel = document.getElementById("hover-panel");
   const htTitle = document.getElementById("ht-title");
+  const htPath = document.getElementById("ht-path");
   const htMeta = document.getElementById("ht-meta");
   const hoverThumbCol = document.getElementById("hover-thumb-col");
   const hoverThumbCanvas = document.getElementById("hover-thumb-canvas");
@@ -511,14 +524,14 @@
   function renderHoverVizDocThumb(fileIdx) {
     const f = unpackFile(DATA.files[fileIdx]);
     if (!f || !VZ || !vizRegistry || !hoverThumbCanvas || !hoverThumbCol) {
-      if (hoverThumbCol) hoverThumbCol.style.display = "none";
+      if (hoverThumbCol) hoverThumbCol.classList.add("is-empty");
       hoverActiveFile = null;
       return;
     }
     hoverActiveFile = f;
-    hoverThumbCol.style.display = "flex";
+    hoverThumbCol.classList.remove("is-empty");
     if (hoverThumbCap) {
-      hoverThumbCap.textContent = f.hasFull ? "LEAN 4 · FULL SOURCE · CLICK TO READ" : "LEAN 4 · SKELETON · CLICK TO INSPECT";
+      hoverThumbCap.textContent = f.hasFull ? "LEAN 4 · FULL SOURCE" : "LEAN 4 · SKELETON";
     }
     const pal = getPalette();
     const dpr = Math.min(3, global.devicePixelRatio || 1);
@@ -574,14 +587,14 @@
     const sameAnchor = aKey === hoverAnchorKey && hoverPanel.classList.contains("is-vis");
 
     htTitle.textContent = tipObj.title || "";
-    const pathRow = tipObj.path
-      ? `<div style="font-family:var(--font-mono);font-size:10.5px;color:var(--text-muted);margin-bottom:5px;word-break:break-word">${escHtml(tipObj.path)}</div>`
-      : "";
-    htMeta.innerHTML = pathRow + (tipObj.html || "");
+    if (htPath) {
+      htPath.textContent = tipObj.path || "";
+    }
+    htMeta.innerHTML = tipObj.html || "";
     if (hit.fileIdx != null && DATA.files[hit.fileIdx]) {
       renderHoverVizDocThumb(hit.fileIdx);
     } else {
-      if (hoverThumbCol) hoverThumbCol.style.display = "none";
+      if (hoverThumbCol) hoverThumbCol.classList.add("is-empty");
       hoverActiveFile = null;
     }
 
@@ -641,14 +654,19 @@
   // DELIBERATE 3-LEVEL VIZDOC LEAN 4 SOURCE READER (L2 FitStrip + L3 TileRibbon + L4 DomReader)
   // =========================================================================
   const readerBg = document.getElementById("reader-bg");
+  const readerBody = document.getElementById("reader-body");
   const readerTitle = document.getElementById("reader-title");
   const readerPath = document.getElementById("reader-path");
   const readerStats = document.getElementById("reader-stats");
   const readerMain = document.getElementById("reader-main");
   const readerSide = document.getElementById("reader-side");
   const readerRailModeBtn = document.getElementById("reader-rail-mode-btn");
+  const readerRailFitBtn = document.getElementById("reader-rail-fit-btn");
+  const readerRailRibbonBtn = document.getElementById("reader-rail-ribbon-btn");
+  const readerZoomBar = document.getElementById("reader-zoom-bar");
   const readerZoomSlider = document.getElementById("reader-zoom-slider");
   const readerZoomVal = document.getElementById("reader-zoom-val");
+  const readerFitWrap = document.getElementById("reader-fit-wrap");
   const readerFitCanvas = document.getElementById("reader-fit-canvas");
   const readerRibbonHost = document.getElementById("reader-ribbon-host");
   const readerCloseBtn = document.getElementById("reader-close-btn");
@@ -843,8 +861,14 @@
       readerRibbonHandle.dispose();
       readerRibbonHandle = null;
     }
+    if (readerBody) readerBody.classList.toggle("is-ribbon", readerRailMode === "ribbon");
+    if (readerRailFitBtn) readerRailFitBtn.classList.toggle("is-active", readerRailMode === "fit");
+    if (readerRailRibbonBtn) readerRailRibbonBtn.classList.toggle("is-active", readerRailMode === "ribbon");
+    if (readerRailModeBtn) readerRailModeBtn.textContent = readerRailMode === "ribbon" ? "L3" : "L2";
+    if (readerZoomBar) readerZoomBar.style.display = readerRailMode === "ribbon" ? "flex" : "none";
+
     if (readerRailMode === "ribbon" && readerRibbonHost) {
-      if (readerFitCanvas) readerFitCanvas.style.display = "none";
+      if (readerFitWrap) readerFitWrap.style.display = "none";
       readerRibbonHost.style.display = "block";
       const z = readerZoomSlider ? Number(readerZoomSlider.value) / 100 : 0.42;
       readerRibbonHandle = VZ.mountTileRibbon(readerRibbonHost, {
@@ -860,9 +884,9 @@
       }
     } else if (readerFitCanvas) {
       if (readerRibbonHost) readerRibbonHost.style.display = "none";
-      readerFitCanvas.style.display = "block";
+      if (readerFitWrap) readerFitWrap.style.display = "block";
       VZ.renderFitStrip(readerFitCanvas, dl, pal, lod, {
-        width: 196,
+        width: 166,
         height: Math.max(360, readerMain.clientHeight - 24),
         dpr,
         isMinimap: true,
@@ -979,12 +1003,20 @@
       if (ev.target === readerBg) closeLeanReader();
     });
   }
+  function setReaderRailMode(mode) {
+    readerRailMode = mode === "fit" ? "fit" : "ribbon";
+    if (readerActiveFile) renderReaderChrome(readerActiveFile, readerActiveRawText);
+  }
   if (readerRailModeBtn) {
     readerRailModeBtn.addEventListener("click", () => {
-      readerRailMode = readerRailMode === "ribbon" ? "fit" : "ribbon";
-      readerRailModeBtn.textContent = readerRailMode === "ribbon" ? "L3 Ribbon" : "L2 FitStrip";
-      if (readerActiveFile) renderReaderChrome(readerActiveFile, readerActiveRawText);
+      setReaderRailMode(readerRailMode === "ribbon" ? "fit" : "ribbon");
     });
+  }
+  if (readerRailFitBtn) {
+    readerRailFitBtn.addEventListener("click", () => setReaderRailMode("fit"));
+  }
+  if (readerRailRibbonBtn) {
+    readerRailRibbonBtn.addEventListener("click", () => setReaderRailMode("ribbon"));
   }
   if (readerZoomSlider) {
     readerZoomSlider.addEventListener("input", () => {
@@ -1326,18 +1358,23 @@
     }
   });
 
-  // Build per-plate compact toolbar controls
+  // Build per-plate compact toolbar using shared atlas.css .plate-toolbar / .seg / .btn / .zoom-ctl
   function buildPlateToolbar(plate, ctrl) {
     const bar = document.createElement("div");
-    bar.className = "plate-tools";
+    bar.className = "plate-toolbar";
+
+    const left = document.createElement("div");
+    left.className = "plate-toolbar-left";
+    const right = document.createElement("div");
+    right.className = "plate-toolbar-right";
 
     const mkSeg = (options, getVal, setVal) => {
-      const grp = document.createElement("span");
-      grp.className = "tool-seg";
+      const grp = document.createElement("div");
+      grp.className = "seg";
       const btns = options.map(([val, label]) => {
         const b = document.createElement("button");
         b.type = "button";
-        b.className = "tool-btn";
+        b.className = "seg-btn";
         b.textContent = label;
         b.addEventListener("click", () => {
           setVal(val);
@@ -1349,15 +1386,15 @@
       });
       toolbarSyncers.push(() => {
         const cur = getVal();
-        for (const [val, b] of btns) b.classList.toggle("is-on", cur === val);
+        for (const [val, b] of btns) b.classList.toggle("is-active", cur === val);
       });
-      bar.appendChild(grp);
+      left.appendChild(grp);
     };
 
     const mkToggle = (label, getVal, toggleVal) => {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "tool-btn";
+      b.className = "btn";
       b.textContent = label;
       b.addEventListener("click", () => {
         toggleVal();
@@ -1365,7 +1402,7 @@
         redrawAll();
       });
       toolbarSyncers.push(() => b.classList.toggle("is-on", !!getVal()));
-      bar.appendChild(b);
+      left.appendChild(b);
     };
 
     if (plate.id === "living_river") {
@@ -1400,7 +1437,7 @@
     } else if (plate.id === "multi_granularity") {
       const resetDrill = document.createElement("button");
       resetDrill.type = "button";
-      resetDrill.className = "tool-btn";
+      resetDrill.className = "btn";
       resetDrill.textContent = `L0 All ${nAreas} Areas`;
       resetDrill.addEventListener("click", () => {
         state.zoomArea = null;
@@ -1408,7 +1445,7 @@
         syncAllToolbars();
         redrawAll();
       });
-      bar.appendChild(resetDrill);
+      left.appendChild(resetDrill);
     } else if (plate.id === "axiomatic_backbone") {
       mkSeg(
         [
@@ -1442,62 +1479,92 @@
           state.m6OptA = v;
         }
       );
+    } else {
+      const hint = document.createElement("span");
+      hint.className = "plate-hint";
+      hint.textContent = "Hover for anchored VizDoc .lean preview · Click any hub/module to open Reader";
+      left.appendChild(hint);
     }
 
-    // Universal 1x->4x zoom + expand controls
+    // Universal 1x->4x zoom + expand controls (shared atlas.css .zoom-ctl)
+    const zCtl = document.createElement("div");
+    zCtl.className = "zoom-ctl";
+
     const zOut = document.createElement("button");
     zOut.type = "button";
-    zOut.className = "tool-btn";
+    zOut.className = "zoom-btn";
     zOut.textContent = "−";
     zOut.title = "Zoom out";
     zOut.addEventListener("click", () => ctrl.setZoom(ctrl.getZoom() / 1.35));
 
-    const zIn = document.createElement("button");
-    zIn.type = "button";
-    zIn.className = "tool-btn";
-    zIn.textContent = "+";
-    zIn.title = "Zoom in";
-    zIn.addEventListener("click", () => ctrl.setZoom(ctrl.getZoom() * 1.35));
-
     const zRst = document.createElement("button");
     zRst.type = "button";
-    zRst.className = "tool-btn";
+    zRst.className = "zoom-btn";
     zRst.textContent = "1×";
     zRst.title = "Reset zoom";
     zRst.addEventListener("click", () => ctrl.resetZoom());
 
+    const zIn = document.createElement("button");
+    zIn.type = "button";
+    zIn.className = "zoom-btn";
+    zIn.textContent = "+";
+    zIn.title = "Zoom in";
+    zIn.addEventListener("click", () => ctrl.setZoom(ctrl.getZoom() * 1.35));
+
+    zCtl.appendChild(zOut);
+    zCtl.appendChild(zRst);
+    zCtl.appendChild(zIn);
+
     const expBtn = document.createElement("button");
     expBtn.type = "button";
-    expBtn.className = "tool-btn";
+    expBtn.className = "btn";
     expBtn.textContent = "⤢ Expand";
     expBtn.addEventListener("click", () => openModal(plate));
 
-    bar.appendChild(zOut);
-    bar.appendChild(zIn);
-    bar.appendChild(zRst);
-    bar.appendChild(expBtn);
+    right.appendChild(zCtl);
+    right.appendChild(expBtn);
+    bar.appendChild(left);
+    bar.appendChild(right);
     return bar;
   }
 
-  // Mount all 6 plates into #plate-grid
+  // Populate Plate Jump Strip & Mount all 6 plates into #plate-grid using shared atlas.css .plate structure
+  const jumpStrip = document.getElementById("jump-strip");
   const grid = document.getElementById("plate-grid");
   for (const plate of PLATES) {
+    if (jumpStrip) {
+      const a = document.createElement("a");
+      a.className = "jump-link";
+      a.href = `#plate-${plate.id}`;
+      a.textContent = `${plate.num} · ${plate.title.split(" (")[0]}`;
+      jumpStrip.appendChild(a);
+    }
+
     const card = document.createElement("article");
-    card.className = "plate-card is-wide";
+    card.className = "plate";
     card.id = `plate-${plate.id}`;
 
     const hdr = document.createElement("header");
-    hdr.className = "plate-hdr";
+    hdr.className = "plate-head";
 
     const titles = document.createElement("div");
-    titles.className = "plate-titles";
+    titles.style.minWidth = "0";
+    const kicker = document.createElement("div");
+    kicker.className = "plate-kicker";
+    kicker.textContent = plate.kicker || `PLATE ${plate.num}`;
     const h2 = document.createElement("h2");
-    h2.innerHTML = `<span class="plate-num">${escHtml(plate.num)}</span> ${escHtml(plate.title)}`;
+    h2.className = "plate-title";
+    h2.textContent = plate.title;
     const sub = document.createElement("p");
     sub.className = "plate-sub";
     sub.textContent = plate.subtitle;
+    titles.appendChild(kicker);
     titles.appendChild(h2);
     titles.appendChild(sub);
+
+    const badges = document.createElement("div");
+    badges.className = "plate-badges";
+    badges.innerHTML = `<span class="badge is-lean">Lean 4</span><span class="badge">${escHtml(plate.badge || plate.num)}</span>`;
 
     const stage = document.createElement("div");
     stage.className = "plate-stage";
@@ -1509,8 +1576,9 @@
     controllers.push(ctrl);
 
     hdr.appendChild(titles);
-    hdr.appendChild(buildPlateToolbar(plate, ctrl));
+    hdr.appendChild(badges);
     card.appendChild(hdr);
+    card.appendChild(buildPlateToolbar(plate, ctrl));
     card.appendChild(stage);
     grid.appendChild(card);
   }
@@ -1523,9 +1591,11 @@
 
   let resizeTimer = null;
   window.addEventListener("resize", () => {
+    hideTooltipNow();
     if (resizeTimer) clearTimeout(resizeTimer);
     resizeTimer = setTimeout(redrawAll, 90);
   });
+  window.addEventListener("scroll", () => hideTooltipNow(), { passive: true });
 
   if (document.fonts && document.fonts.ready) {
     document.fonts.ready.then(() => {
