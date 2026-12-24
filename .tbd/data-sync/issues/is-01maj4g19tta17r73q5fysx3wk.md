@@ -5,7 +5,7 @@ title: "Tier 2 Linux Cloud Execution: validate v0.8.0 -> post-Tier-1, refresh in
 kind: epic
 status: in_progress
 priority: 1
-version: 29
+version: 30
 spec_path: docs/project/guides/performance-tier-2-linux-handoff.md
 delegate: claude-code@vm
 labels:
@@ -23,7 +23,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-23T19:01:53.079Z
-updated_at: 2026-12-24T11:42:08.717Z
+updated_at: 2026-12-24T12:20:37.008Z
 started_at: 2026-12-23T19:28:12.970Z
 ---
 Execute Performance Campaign 3 Tier 2 on a dedicated quiet Linux cloud instance (x86_64 or arm64, local ext4/xfs NVMe) following docs/project/guides/performance-tier-2-linux-handoff.md: Phase A paired validation (exp-249..exp-253), Phase B floor scoreboard (fdu-z2h6) + peer comparisons + Linux performance index (fdu-iwmq), Phase C Linux-only 1-hour blocks (H197/fdu-tzv3, H177, H170/fdu-lz25, conditional fdu-78q6, fdu-dmcv, fdu-pdne PGO), and Phase D public docs refresh (README.md#speed and docs/performance-measurements.md).
@@ -84,3 +84,4 @@ Large scale (indicative): graph 64,000 .rs files, 26M lines: v0.8.0 119 s 414 MB
 QUIET PHASE A DONE 11:27 UTC, 9/9 valid, results/run-exp-249..257.{json,md}. No wall regression in any job; render-json component +11% is the probe's counting writer (real CLI json/jsonl/yaml 14-20% faster, jsonreal.py). Quiet shapes in quiet30.txt: 1 tiny+31x286 wall 1.06 [1.02,1.10], 4 tiny+28x286 1.04, alternating cpu 1.20-1.24 wall 0.97; deep d400 code 1.04, d800 1.13. Accept and report these. NEXT: record exp-249..257 (perf-store, perf-record, ledger, report), merge subjects commit 0aa5f776, push, gate, review E, automount, #506 body, Mac handoff.
 STATE 12:0x UTC: head 42f3ceb9 pushed (exp-249..257 recorded, subjects doc, H222 quiet numbers). FINAL GATE RUNNING there (gate-final.sh, status in /var/tmp/fdu-gate/42f3ceb9.../extra/status). Review E asked of agent ac42b6fcc2f5649b0 (review-E.md, posts itself). Bead fdu-wmim = deep nesting. After: automount VM with the gate's volumes_automount binary, #506 body, gate comment, Mac handoff (macos-review.md).
 11:42 UTC: #506 body rewritten with full Linux+macOS results, Mac handoff posted (8031695529), user asked to start it. Waiting: gate-final (pass started 11:41), review E, CI at 42f3ceb9. Then automount VM, gate comment, tick #506 status.
+12:2x UTC: head f7dbdc80 (test bound fix, evidence corrections; review E answered). GATE RUNNING there (gate-final2.sh). Gate pass at 42f3ceb9 had 12/13 with only check failing, stopped in check. Graph total limit 2M definitions: 26M-line graph is incomplete on both versions, tell user. Waiting on user: Mac run; whether +5%/0.5 ms on 1 tiny+31 and deep nesting block the merge.
