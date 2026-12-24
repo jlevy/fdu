@@ -13,30 +13,41 @@ use super::{
     enforce_per_file_limits,
 };
 
-/// Recycle a worker's 8 MiB Rust parser helper thread once it has parsed this many source
-/// bytes so `proc-macro2`'s thread-local `SOURCE_MAP` (which retains source text and line
-/// tables for every parsed file until thread exit) stays tightly bounded per worker (~2 MiB)
-/// while still amortizing thread creation ~100× across typical Rust crates.
-const RUST_SOURCE_MAP_RECYCLE_BYTES: usize = 2 * 1024 * 1024;
-
 struct RustParseJob {
     language: StructureLanguage,
     source: Vec<u8>,
     limits: ExtractionLimits,
 }
 
-/// Per-worker recycled 8 MiB Rust parser thread used by batch graph export.
+/// Per-worker 8 MiB Rust parser thread used by batch graph export.
 ///
-/// Always executes `syn::parse_file` on a short-lived recycled helper thread (never on the
-/// caller thread or a long-lived pool worker), keeping `proc-macro2`'s thread-local
-/// `SOURCE_MAP` bounded to [`RUST_SOURCE_MAP_RECYCLE_BYTES`] per worker and torn down
-/// completely on recycle and [`Drop`].
+/// Always executes `syn::parse_file` on a helper thread it owns (never on the caller thread),
+/// so the caller's own `proc-macro2` spans are never touched, and a parser panic becomes the
+/// file's [`FileOutcome::ParseError`]. The helper clears its thread-local span table after
+/// every file (see [`parse_job`]), so it lives as long as the worker that owns it.
 #[derive(Default)]
 pub(crate) struct RustParserWorker {
     tx: Option<mpsc::SyncSender<RustParseJob>>,
     rx: Option<mpsc::Receiver<(FileOutcome, Vec<u8>)>>,
     handle: Option<std::thread::JoinHandle<()>>,
-    parsed_bytes: usize,
+}
+
+/// Extract one job on the helper thread, then clear the thread's `proc-macro2` span table.
+///
+/// With `span-locations`, `proc-macro2` keeps a copy of every source it tokenizes, with its
+/// line table, in a thread-local map until the thread exits or the map is invalidated. Kept,
+/// it grows by the size of every file the helper parses, and each copy sits among the parse
+/// allocations of later files, so the parser's heap cannot shrink after a large file either.
+/// No span outlives the job: the outcome holds only byte offsets and owned strings.
+fn parse_job(job: &RustParseJob) -> FileOutcome {
+    let outcome = match std::str::from_utf8(&job.source) {
+        Ok(text) => extract_rust_on_isolated_thread(job.language, &job.source, text, &job.limits),
+        Err(err) => {
+            FileOutcome::Unsupported(format!("non-UTF-8 source at byte {}", err.valid_up_to()))
+        }
+    };
+    proc_macro2::extra::invalidate_current_thread_spans();
+    outcome
 }
 
 impl RustParserWorker {
@@ -46,17 +57,12 @@ impl RustParserWorker {
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
-        self.parsed_bytes = 0;
     }
 
-    fn ensure_thread(&mut self, incoming_bytes: usize) -> Result<(), FileOutcome> {
-        let projected = self.parsed_bytes.saturating_add(incoming_bytes);
-        let fits_budget = self.parsed_bytes == 0
-            || (projected <= RUST_SOURCE_MAP_RECYCLE_BYTES && u32::try_from(projected).is_ok());
-        if self.tx.is_some() && fits_budget {
+    fn ensure_thread(&mut self) -> Result<(), FileOutcome> {
+        if self.tx.is_some() {
             return Ok(());
         }
-        self.teardown();
         let (job_tx, job_rx) = mpsc::sync_channel::<RustParseJob>(1);
         let (res_tx, res_rx) = mpsc::sync_channel::<(FileOutcome, Vec<u8>)>(1);
         let handle = std::thread::Builder::new()
@@ -64,18 +70,7 @@ impl RustParserWorker {
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 while let Ok(job) = job_rx.recv() {
-                    let outcome = match std::str::from_utf8(&job.source) {
-                        Ok(text) => extract_rust_on_isolated_thread(
-                            job.language,
-                            &job.source,
-                            text,
-                            &job.limits,
-                        ),
-                        Err(err) => FileOutcome::Unsupported(format!(
-                            "non-UTF-8 source at byte {}",
-                            err.valid_up_to()
-                        )),
-                    };
+                    let outcome = parse_job(&job);
                     if res_tx.send((outcome, job.source)).is_err() {
                         break;
                     }
@@ -87,7 +82,6 @@ impl RustParserWorker {
         self.tx = Some(job_tx);
         self.rx = Some(res_rx);
         self.handle = Some(handle);
-        self.parsed_bytes = 0;
         Ok(())
     }
 
@@ -116,8 +110,7 @@ impl RustParserWorker {
         if let Err(capped) = check_recursion_preflight(source_buf, language) {
             return capped;
         }
-        let byte_len = source_buf.len();
-        if let Err(outcome) = self.ensure_thread(byte_len) {
+        if let Err(outcome) = self.ensure_thread() {
             return outcome;
         }
         let owned = std::mem::take(source_buf);
@@ -131,12 +124,6 @@ impl RustParserWorker {
         }
         if let Some(Ok((outcome, returned))) = self.rx.as_ref().map(mpsc::Receiver::recv) {
             *source_buf = returned;
-            self.parsed_bytes = self.parsed_bytes.saturating_add(byte_len);
-            if self.parsed_bytes >= RUST_SOURCE_MAP_RECYCLE_BYTES {
-                // Free oversized `proc-macro2` `SOURCE_MAP` immediately rather than idling
-                // across subsequent non-Rust files.
-                self.teardown();
-            }
             outcome
         } else {
             self.teardown();
@@ -1469,16 +1456,12 @@ use ::core::mem::size_of;
     }
 
     #[test]
-    fn worker_reuses_and_recycles_parser_thread_matching_fresh_extraction() {
+    fn worker_reuses_parser_thread_matching_fresh_extraction() {
         let mut worker = super::RustParserWorker::default();
         let limits = ExtractionLimits::default();
         let mut buf = Vec::new();
 
         for i in 0..8 {
-            if i == 4 {
-                // Force thread teardown and respawn on the next call to exercise recycling.
-                worker.parsed_bytes = super::RUST_SOURCE_MAP_RECYCLE_BYTES;
-            }
             let src = format!("use std::fmt;\npub fn item_{i}() -> usize {{ {i} }}\n");
             buf.clear();
             buf.extend_from_slice(src.as_bytes());
@@ -1489,7 +1472,7 @@ use ::core::mem::size_of;
             assert!(!buf.is_empty(), "worker must return source buffer for reuse");
         }
 
-        // Syntax error leaves the recycled worker usable for subsequent valid files.
+        // Syntax error leaves the worker usable for subsequent valid files.
         buf.clear();
         buf.extend_from_slice(b"fn broken( {");
         let err = worker.extract_owned(StructureLanguage::Rust, &mut buf, &limits);
@@ -1502,5 +1485,26 @@ use ::core::mem::size_of;
             ok,
             RustExtractor.extract(StructureLanguage::Rust, b"pub fn after_error() {}\n", &limits)
         );
+    }
+
+    #[test]
+    fn parser_thread_keeps_no_source_between_files() {
+        // `proc-macro2` positions every span in a thread-local table of all the source the
+        // thread has tokenized, so a new source's first token starts where that table ends.
+        // A job must leave the table empty, or the long-lived helper keeps every file.
+        let limits = ExtractionLimits::default();
+        for i in 0..3 {
+            let src = format!("pub fn item_{i}() {{}}\n{}", "// padding\n".repeat(100));
+            let job = super::RustParseJob {
+                language: StructureLanguage::Rust,
+                source: src.into_bytes(),
+                limits,
+            };
+            assert!(matches!(super::parse_job(&job), FileOutcome::Admitted(_)), "file {i}");
+            let next: proc_macro2::TokenStream = "next".parse().expect("tokenize");
+            let first = next.into_iter().next().expect("one token");
+            assert_eq!(format!("{:?}", first.span()), "bytes(1..5)", "after file {i}");
+            proc_macro2::extra::invalidate_current_thread_spans();
+        }
     }
 }
