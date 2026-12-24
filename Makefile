@@ -241,7 +241,7 @@ $(NODE_INSTALL_STAMP): package.json package-lock.json .npmrc
 	$(NPM) ci --ignore-scripts
 
 # Everything CI enforces, in the order that fails fastest.
-check: uv-version wheel-python supply-chain target-owner-check rust-module-names admission-sites atomic-writes golden-invocations golden-observability demo-check opened-root-golden-lint portability fmt-check clippy test docs docs-format-check perf-test perf-schema-check perf-evidence-check perf-ledger-check perf-report-check lib-only audit npm-audit python-check python-concurrency python-smoke python-sdist-smoke parity-check test-path-independence path-independence release-test test-terminal
+check: uv-version wheel-python supply-chain target-owner-check rust-module-names admission-sites atomic-writes golden-invocations golden-observability demo-check opened-root-golden-lint portability fmt-check clippy test docs docs-format-check perf-test perf-schema-check perf-evidence-check perf-ledger-check perf-report-check lib-only audit npm-audit python-check code-viz-check python-concurrency python-smoke python-sdist-smoke parity-check test-path-independence path-independence release-test test-terminal
 
 # The uv.toml files express the supply-chain cool-off as a relative `exclude-newer`
 # ("14 days"). uv releases older than this cannot parse that form: they abort with
@@ -291,7 +291,7 @@ uv-version:
 
 # Standalone entry points must fail before any recipe asks uv to parse repository
 # configuration. Keep this list aligned with the recipe-coverage test.
-UV_BACKED_TARGETS := test-performance test-path-independence path-independence path-independence-full path-independence-record python-check test-code-analysis-differential python-concurrency python-smoke python-sdist-smoke release-test test-terminal release-rehearse semver-check release-stability docs-format docs-format-check \
+UV_BACKED_TARGETS := test-performance test-path-independence path-independence path-independence-full path-independence-record python-check code-viz-check test-code-analysis-differential python-concurrency python-smoke python-sdist-smoke release-test test-terminal release-rehearse semver-check release-stability docs-format docs-format-check \
 	perf-baseline perf-profile perf-content-profile perf-compare perf-content-compare \
 	perf-compare-tools perf-floor perf-record perf-store perf-subjects perf-subjects-check perf-test perf-ledger perf-ledger-check perf-report perf-report-check perf-schema perf-schema-check perf-evidence-check
 
@@ -540,7 +540,19 @@ python-concurrency:
 
 # The explicit --config keeps one lint standard for the package, its examples, and the
 # repository-level release scripts and tests, which have no pyproject of their own.
-PYTHON_LINT_PATHS := python tests examples ../../scripts/atomic_write.py ../../scripts/release ../../scripts/run_installed_cli_qa.py ../../scripts/qa_peer_agreement.py ../../scripts/qa ../../tests/release ../../tests/parity ../../tests/path_independence ../../tests/correctness ../../tests/terminal ../../explorations/benchmarks/realtree/validate.py ../../explorations/benchmarks/realtree/tests/test_validate.py ../../explorations/code-analysis-differential
+PYTHON_LINT_PATHS := python tests examples ../../scripts/atomic_write.py ../../scripts/release ../../scripts/run_installed_cli_qa.py ../../scripts/qa_peer_agreement.py ../../scripts/qa ../../tests/release ../../tests/parity ../../tests/path_independence ../../tests/correctness ../../tests/terminal ../../explorations/benchmarks/realtree/validate.py ../../explorations/benchmarks/realtree/tests/test_validate.py ../../explorations/code-analysis-differential ../../explorations/code-viz-atlas
+
+.PHONY: code-viz-check
+code-viz-check: uv-version
+	$(NODE) --check explorations/code-viz-atlas/*.js explorations/code-viz-atlas/*.mjs
+	$(NODE) --test \
+		explorations/code-viz-atlas/test_vizdoc.mjs \
+		explorations/code-viz-atlas/test_code_river.mjs \
+		explorations/code-viz-atlas/test_tooltip_dock.mjs \
+		explorations/code-viz-atlas/test_canvas_motion.mjs
+	PYTHONPATH="$(CURDIR)/scripts:$(CURDIR)/explorations/code-viz-atlas" $(UV) run --directory crates/fdu-py --frozen --only-group dev \
+		basedpyright ../../explorations/code-viz-atlas
+	$(UV) run --no-project --python 3.12 python -B -m unittest discover -s explorations/code-viz-atlas -p 'test_*.py'
 
 test-code-analysis-differential:
 	$(UV) run --no-project --python 3.12 python -I explorations/code-analysis-differential/differential.py --self-test

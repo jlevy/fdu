@@ -5,7 +5,8 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const TD = require("./tooltip_dock.js");
 
-test("TooltipDock exports clean standalone API without browser globals", () => {
+test("TooltipDock exports clean standalone API without polluting globalThis", () => {
+  assert.equal(globalThis.TooltipDock, undefined, "Node require must not pollute globalThis");
   for (const fn of [
     "rectOverlapsPoint",
     "distPointToRect",
@@ -183,4 +184,52 @@ test("createCorridorGuard freezes brisk flight even after a reading pause, relea
   assert.equal(guard.shouldFreeze({ x: 320, y: 290 }, panel), true);
   t += 65;
   assert.equal(guard.shouldFreeze({ x: 321, y: 290 }, panel), false, "lingering without advancing must break lock within ~55ms");
+
+  // 6. dispose() alias cleans up guard state identically to reset()
+  assert.equal(typeof guard.dispose, "function");
+  guard.noteOnActiveItem(start, panel);
+  t += 16;
+  assert.equal(guard.shouldFreeze({ x: 320, y: 290 }, panel), true);
+  guard.dispose();
+  assert.equal(guard.shouldFreeze({ x: 360, y: 280 }, panel), false, "dispose() must clear active corridor origin");
+});
+
+test("pointInSafeCorridor avoids near-corner bowtie quad collapse when origin is within originBuffer of padded corner", () => {
+  const panel = { left: 100, top: 100, right: 400, bottom: 300 };
+  const origin = { x: 80, y: 84 };
+
+  // Directly heading toward panel near top-left padded corner (84, 84) must stay inside safe corridor
+  assert.equal(TD.pointInSafeCorridor({ x: 82, y: 90 }, origin, panel), true);
+  // Also test origins strictly below and above the padded corner edge (aMin < 0 and aMin > 0)
+  assert.equal(TD.pointInSafeCorridor({ x: 82, y: 90 }, { x: 80, y: 85 }, panel), true);
+  assert.equal(TD.pointInSafeCorridor({ x: 82, y: 90 }, { x: 80, y: 95 }, panel), true);
+  assert.equal(TD.pointInSafeCorridor({ x: 82, y: 90 }, { x: 80, y: 83 }, panel), true);
+
+  // Moving well away from origin & panel still exits corridor cleanly
+  assert.equal(TD.pointInSafeCorridor({ x: 40, y: 84 }, origin, panel), false);
+  assert.equal(TD.pointInSafeCorridor({ x: 80, y: 130 }, origin, panel), false);
+  assert.equal(TD.pointInSafeCorridor({ x: 200, y: 20 }, origin, panel), false);
+});
+
+test("createCorridorGuard handles injected clocks starting at timestamp 0 identically to non-zero clocks", () => {
+  let t = 0;
+  const guard = TD.createCorridorGuard({ nowFn: () => t, dwellMs: 55 });
+  const panel = { left: 760, top: 140, right: 1240, bottom: 400 };
+  const start = { x: 180, y: 310 };
+  guard.noteOnActiveItem(start, panel);
+
+  // Step 1 engages at exact t = 0 (must not treat 0 as falsy/uninitialized!)
+  assert.equal(guard.shouldFreeze({ x: 200, y: 305 }, panel), true);
+  // Step 2 at t = 16 with slow browsing speed (< 200 px/s) increments slowStreak instead of re-entering step 1
+  t = 16;
+  assert.equal(guard.shouldFreeze({ x: 201, y: 305 }, panel), true);
+  t = 32;
+  assert.equal(guard.shouldFreeze({ x: 202, y: 305 }, panel), false, "slow hop starting at t=0 must release after ~32ms");
+
+  // Dwell timeout also works cleanly starting from t = 0
+  t = 0;
+  guard.noteOnActiveItem(start, panel);
+  assert.equal(guard.shouldFreeze({ x: 320, y: 290 }, panel), true);
+  t = 65;
+  assert.equal(guard.shouldFreeze({ x: 321, y: 290 }, panel), false, "dwell break must fire from t=0 corridorStart");
 });
