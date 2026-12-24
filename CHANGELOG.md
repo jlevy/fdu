@@ -7,6 +7,35 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-24
+
+fdu 0.8.1 is a performance release: the same commands, answers, and machine-output
+schemas as 0.8.0, in less time.
+See the [release notes](docs/project/release-notes/0.8.1.md) for the measurements.
+
+### Changed
+
+- `--extract=graph` parses files on up to eight threads, and is about three times as
+  fast on four CPUs and four times on ten.
+  It uses more memory for it: 87 MiB against 45 on fdu’s own source, and 359 against 336
+  on 586 crates, on four CPUs.
+- Loading, refreshing, and saving a cached scan, and reading cached analysis, take less
+  time, and a loaded scan holds about half the memory.
+- Content analysis (`--analyze`) reads each file into buffers its worker reuses and
+  stops at the first sign of a binary file.
+- `--long`, `paths`, JSON, JSON Lines, and YAML output is written without an allocation
+  for each row.
+- Several roots share the workers when there are at least eight for each worker.
+  A root past 256 entries, or 1 MiB of content to analyze, is walked by all of them as
+  before.
+
+### Fixed
+
+- `ControlTable` in `fdu-core` keeps one record for a directory whose path is spelled
+  two ways, such as `a/b` and `a//b`. Replacing or removing its `.gitignore` under the
+  second spelling could leave the old rules in force, or panic in a debug build.
+  The command line and Python package never spell one directory two ways.
+
 ## [0.8.0] - 2026-12-14
 
 fdu 0.8.0 adds Lean and Lake support, per-row metrics and type-mix rollups, per-unit
