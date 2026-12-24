@@ -1261,9 +1261,9 @@ pub fn prepare_capture(request: &RootsRequest, delivery: &Delivery) -> Result<Pr
 /// is as low as keeps small roots pooled: 570 of 586 crates hold no more. An attempt that
 /// lists this many costs less than a small root saves by being pooled, which is what lets
 /// the pool weigh attempts given back against those kept. With 4 tiny roots and then 28
-/// just past the cap, a cap of 1,024 took 1.22 of v0.8.0's CPU time, and this one 1.03
-/// [1.00, 1.08] for the same wall time within noise (`H222`). Measured on a shared 4-CPU
-/// Linux VM; macOS and Windows inherit it.
+/// just past the cap, a cap of 1,024 took 1.22 of v0.8.0's CPU time, and this one 1.08 and
+/// 1.04 of its wall time, 1 ms (`H222`). Measured on a 4-CPU Linux VM; macOS and Windows
+/// inherit it.
 const POOLED_ROOT_ENTRIES: u64 = 256;
 
 /// Roots per worker below which a report runs its roots in turn, as v0.8.0 did.
