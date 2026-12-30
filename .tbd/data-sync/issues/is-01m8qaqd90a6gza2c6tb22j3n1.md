@@ -5,18 +5,22 @@ title: One Lookup reads many paths
 kind: task
 status: open
 priority: 2
-version: 7
+version: 9
 spec_path: docs/project/specs/active/plan-2026-12-30-fdu-opened-root-and-graph-roadmap.md
 delegate: null
 labels: []
 dependencies:
   - type: blocks
     target: is-01m8qaqe1xz4h52p7b74bf5fq8
+  - type: blocks
+    target: is-01m8qaqdmxyy08rsvxgw9vjqx7
+  - type: blocks
+    target: is-01mb4m7t5z1a3q1vs3157h3z17
 parent_id: is-01m8q20x6qazp6bqz7d4na16d7
 hold: null
 hold_until: null
 created_at: 2026-11-30T22:55:34.688Z
-updated_at: 2026-12-30T15:53:49.896Z
+updated_at: 2026-12-30T23:23:47.208Z
 started_at: 2026-12-01T02:02:31.270Z
 ---
 Gap G1 in docs/project/reviews/review-2026-11-30-embedder-gap-ledger.md; #215 F5. A follower rereads every dirty path, but a read holds at most MAX_READ_PROJECTIONS = 16 projections and Lookup takes one path (engine_contract.rs 769 and 943 at ffe42586), so a 17-path reread fails (probe P4) and larger rereads split across versions. Lookup takes a list of paths (bounded near 1,024, charged per path, three-valued per path), in Rust and fdu.opened. Verified: equals one Lookup per path at the same version; the bound and refusal are typed.

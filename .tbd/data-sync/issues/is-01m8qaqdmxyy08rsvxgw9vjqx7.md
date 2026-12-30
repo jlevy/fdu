@@ -5,16 +5,20 @@ title: Exact changed paths beside ancestor impact; a removal named by its root (
 kind: task
 status: open
 priority: 2
-version: 7
+version: 9
 spec_path: docs/project/specs/active/plan-2026-12-30-fdu-opened-root-and-graph-roadmap.md
 delegate: null
 labels: []
-dependencies: []
+dependencies:
+  - type: blocks
+    target: is-01m8q1wcgh39kq8wsnd9c821sk
+  - type: blocks
+    target: is-01mb4m7t5z1a3q1vs3157h3z17
 parent_id: is-01m8q20x6qazp6bqz7d4na16d7
 hold: null
 hold_until: null
 created_at: 2026-11-30T22:55:35.069Z
-updated_at: 2026-12-30T22:52:57.499Z
+updated_at: 2026-12-30T23:23:47.222Z
 started_at: 2026-12-01T02:02:31.240Z
 ---
 Gaps G2 and G4 in docs/project/reviews/review-2026-11-30-embedder-gap-ledger.md; #215 F7 remainder and decision 9. Decided 2026-11-30 as Q4 (as recommended). MAX_DIRTY_PATHS = 256 counts ancestors toward the cap (engine_contract.rs 1696, index.rs 7198-7219 at ffe42586), so removing or renaming about 250 entries, or a .gitignore edit reclassifying them, is one all-dirty commit (probe P3). Design: exact changed paths separate from ancestor paths, each bounded; a removed or renamed subtree named by its root in its own bounded field; merged batches a plain union. A kind change (file to directory or symlink) needs no field of its own: the path is in the impact and its Lookup answers the new kind (G4, folded here). Extends Impact after the public-types step (fdu-o7xt), and item 6's impact detail (fdu-bxrr).

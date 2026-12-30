@@ -5,16 +5,18 @@ title: Select by registry kind, family, and group
 kind: task
 status: open
 priority: 2
-version: 5
+version: 6
 spec_path: docs/project/specs/active/plan-2026-12-30-fdu-opened-root-and-graph-roadmap.md
 delegate: null
 labels: []
-dependencies: []
+dependencies:
+  - type: blocks
+    target: is-01mb4m7t5z1a3q1vs3157h3z17
 parent_id: is-01m8q20x6qazp6bqz7d4na16d7
 hold: null
 hold_until: null
 created_at: 2026-11-30T20:23:45.116Z
-updated_at: 2026-12-30T15:53:27.807Z
+updated_at: 2026-12-30T23:23:47.134Z
 started_at: 2026-12-01T02:02:31.298Z
 ---
 Plan B U2 / #516 Track A 2.2 (Q1, Q25). Add kind_ids, family_ids, and group_ids classification predicates directly on unified Filter (union across all supplied IDs; regular files only per Q25) across Rust, Python, and CLI, evaluated on Flat, Aggregate, Report, and graph export. Verified: summary under kind_ids=[k] equals the types row for k, and summary under group_ids=[g] matches the sum of types rows in group g.
