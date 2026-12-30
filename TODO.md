@@ -39,8 +39,9 @@ sidecars, and language-extensible 5-language code-structure graph extraction) is
 and published (2026-12-15); its [release notes](docs/project/release-notes/0.8.0.md)
 summarize the release.
 0.8.1 (Campaign 3 performance and memory improvements across graph extraction, warm
-snapshots, content analysis, rendering, and multi-root scans) is staged; its
-[release notes](docs/project/release-notes/0.8.1.md) summarize the release.
+snapshots, content analysis, rendering, and multi-root scans) is tagged and published
+(2026-12-24); its [release notes](docs/project/release-notes/0.8.1.md) summarize the
+release.
 
 | Workstream | Owner | Remaining work / governing document |
 | --- | --- | --- |
@@ -62,6 +63,7 @@ references.
 | --- | --- | --- |
 | Core contracts | `fdu-h7xy`, `fdu-azz3` | [Explicit core models](docs/project/specs/active/plan-2026-09-17-fdu-explicit-core-models.md): per-analyzer records and remaining model decisions. |
 | Alpha acceptance evidence | `fdu-yi1a` | [Alpha correctness stack](docs/project/specs/active/plan-2026-09-22-fdu-alpha-correctness-stack.md): final matrix/evidence reconciliation; bounded long-line memory remains `fdu-1zb6`. |
+| Opened-root and graph roadmap (post-v0.8.1) | `fdu-ekx9`, `fdu-jwor`, `fdu-dmcv`, `fdu-360v` | [Post-v0.8.1 opened-root and graph roadmap](docs/project/specs/active/plan-2026-12-30-fdu-opened-root-and-graph-roadmap.md) (tracks GitHub #516 and #251): pinned lock-free reads, resumable paging, separator-free portable paths, unified `Filter` across opened/CLI/graph, honest roll-ups and strict tree symlinks, extension levels, ignore provenance, `fdu.report/15` with `section_versions`, batched lookups, bounded/impact change polls, structured `Impact`, graceful observation degradation, and filtered/cached/streamable graph extraction (`fdu-x6ls`, `fdu-61hn`, `fdu-fydz`, `fdu-9pxh`). |
 | Opened-root engine and integration | `fdu-snej`, `fdu-u7vo`, `fdu-2lkf` | [Opened-root inventory](docs/project/specs/active/plan-2026-08-25-fdu-opened-root-inventory-engine.md): measured indexes/continuations, MetaBrowser adoption, composed acceptance, home-directory scale. |
 | Streaming performance acceptance | `fdu-748k` | [Streaming parity](docs/project/specs/active/plan-2026-08-31-fdu-streaming-performance-parity.md): remaining parity proof and regression gates after #52. |
 | Warm progressive serving | `fdu-wpa0` | [Progressive results](docs/project/specs/active/plan-2026-08-11-fdu-progressive-results.md): post-0.1 lazy warm open, persisted roll-ups and mixed-source provenance. |
