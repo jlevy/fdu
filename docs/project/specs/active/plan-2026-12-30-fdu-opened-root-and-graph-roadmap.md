@@ -809,6 +809,129 @@ model.
   (`fdu-4oti`, `Q22`), `notify` 9 migration (`fdu-ytra`), and registry classification
   profile (`fdu-3j0w`, `Q23`).
 
+## Detailed Implementation Map (PR Stack, Files, Types, and Verification)
+
+The roadmap executes as one 7-layer formal GitHub PR stack managed by `gh stack` (Layer
+0 is PR #519 on `main`; Layers 1 through 6 each stand alone, compile cleanly under all
+build-feature combinations, and pass `make check` and `make cross-lint`). Beads track
+individual concerns and real blockers; PR layers group cohesive, independently
+revertible units of review.
+
+| Stack layer | Branch | Beads covered | Core files and surfaces touched | Verification gate |
+| --- | --- | --- | --- | --- |
+| Layer 0 (PR #519) | `plan/opened-root-graph-roadmap` | `fdu-ekx9`, `fdu-a1zy`, `fdu-ebul`, `fdu-5pn1`, `fdu-pptw`, `fdu-gmrw`, `fdu-uei0`, `fdu-km4w` | `docs/project/specs/active/plan-2026-12-30-fdu-opened-root-and-graph-roadmap.md`, `TODO.md` | `make docs-format-check`, CI 21/21 |
+| Layer 1 | `feat/roadmap-1-portable-identity` | `fdu-q4qg` | `crates/fdu-core/src/{engine_contract.rs, opened/read.rs, opened.rs, path_identity.rs, query/query_report.rs, report_format.rs, graph/graph_export.rs, graph/graph_writer.rs, lib.rs}`, `crates/fdu-py/src/{opened_binding.rs, lib.rs}`, `crates/fdu-py/python/fdu/{opened.py, _models.py, _native.pyi}` | Backslash `%5C` and `%25` collision round-trips, `PortablePath::parse`, `EntryPath::{Portable, Native}`, canonical `portable_path` on opened/one-shot/graph rows, `make check`, `make cross-lint` |
+| Layer 2 | `feat/roadmap-2-unified-filter` | `fdu-2lvx`, `fdu-ab6j`, `fdu-uan9`, `fdu-faqv`, `fdu-0gyj`, `fdu-15ie`, `fdu-dkrn`, `fdu-u5x5`, `fdu-9pxh` | `crates/fdu-core/src/{query/query_selection.rs, query/query_subtrees.rs, query/query_report.rs, query/query_request.rs, index.rs, opened/read.rs, opened/continuation.rs, engine_contract.rs, report_format.rs, classify.rs}`, `crates/fdu/src/{cli.rs, skills/SKILL.md}`, `crates/fdu-py/src/{opened_binding.rs, lib.rs}`, `crates/fdu-py/python/fdu/{opened.py, _api.py, _models.py, _native.pyi}`, `docs/machine-output.md`, `tests/golden/`, `tests/parity/` | Unified `Filter` agreement across `Flat`/`Aggregate`/`Report`, `SubtreeScope` vs `PortablePathPrefix` before `report_work`, `RollUp`/`RollUpSummary` counts and owner `children_complete`, strict `U3` tree symlinks, `ExtensionLevel`, 0-based `ignored_from`, `fdu.report/15` with `section_versions` fixtures and change table, `make check`, `make cross-lint` |
+| Layer 3 | `feat/roadmap-3-live-paging-and-changes` | `fdu-ciw9`, `fdu-x510`, `fdu-bxrr`, `fdu-toux`, `fdu-61o0`, `fdu-35uw` | `crates/fdu-core/src/{engine_contract.rs, index.rs, opened.rs, opened/read.rs, opened/continuation.rs, opened/journal.rs, opened/golden_support.rs, opened/golden_tests.rs, watch.rs}`, `crates/fdu-py/src/{opened_binding.rs, lib.rs}`, `crates/fdu-py/python/fdu/{opened.py, _native.pyi}`, `crates/fdu-py/tests/` | `ContinuePolicy::{Fail, Resume}` live enumeration and cross-partition moves, `LookupMany` and `MAX_LOOKUP_PATHS`, borrowed-journal cut-accurate `ChangePoll` with `head_version`, structured `Impact` retiring `dirty_paths`, durable `ObservationState` fault matrix, full installed-wheel route proof suite (`fdu-35uw`), `make check`, `make cross-lint` |
+| Layer 4 | `feat/roadmap-4-pinned-reads` | `fdu-p7q1`, `fdu-5ao5` | `crates/fdu-core/src/{index/index_arena.rs, index.rs, opened.rs, opened/read.rs, query/query_report.rs, query/query_subtrees.rs, query/query_volumes.rs, engine_contract.rs}` | Chunked CoW `Arena<Slot>` on 96-byte `Slot`, transitive byte accounting, lock-free budget reserve and cancellation, shared read-only query interface over owned `Index` and `PinnedIndex`, off-lock live capacity observation over pinned mount list, concurrency and tail-latency stress tests, `make check`, `make cross-lint` |
+| Layer 5 | `feat/roadmap-5-graph-filter-and-cli` | `fdu-x6ls`, `fdu-z4v5`, `fdu-uikj` | `crates/fdu-core/src/{execution.rs, graph.rs, graph/graph_export.rs, graph/graph_structure_export.rs, graph/graph_writer.rs, engine_contract.rs, lib.rs}`, `crates/fdu/src/{cli.rs, cli/cli_graph_extraction.rs, skills/SKILL.md}`, `crates/fdu-py/src/{prepared_graph_binding.rs, lib.rs}`, `crates/fdu-py/python/fdu/{_api.py, _models.py, _native.pyi}`, `docs/machine-output.md`, `tests/golden/` | Capture-time `Filter` pushdown (`Scope.population`) and narrow-only export filter, negotiated `fdu.graph/2` preserving unfiltered `fdu.graph/1`, single-pass per-file metrics/dialect/disposition and `--graph-max-*` CLI flags, complete-envelope stream failure tests, scan-free `fdu --capabilities --format json`, `make check`, `make cross-lint` |
+| Layer 6 | `feat/roadmap-6-graph-cache-and-stream` | `fdu-61hn`, `fdu-fydz` | `crates/fdu-core/src/{content/content_model.rs, content/content_cache.rs, content/content_index.rs, graph/graph_structure_export.rs, stored_state.rs, report_format.rs}`, `crates/fdu-py/src/{prepared_graph_binding.rs, lib.rs}`, `crates/fdu-py/python/fdu/{_api.py, _models.py, _native.pyi}`, `crates/fdu-py/tests/` | `ContentUnit::Structure` (`fdu.cache/4`, `<key>.structure.analysis.bin`) with full `Fingerprint` (including `dev`), verified-read hit checks, pre-allocation nested/decoded bounds, safe filtered merges, Python borrowed binary writable `write_graph_to`/`write_metadata_to` short/zero-write and exception tests, `make check`, `make cross-lint` |
+
+### Layer-by-Layer Type and Module Boundaries
+
+- **Layer 1 (`feat/roadmap-1-portable-identity` — `fdu-q4qg`):**
+  - `crates/fdu-core/src/opened/read.rs` (`push_text`, `encode_portable_path`): escape
+    both `%` as `%25` and backslashes as `%5C` on every platform; move shared portable
+    path encoder/decoder helpers into `crates/fdu-core/src/path_identity.rs` so opened
+    reads, one-shot reports, and graph exports use one implementation.
+  - `crates/fdu-core/src/engine_contract.rs`: add `PortablePath::parse(&str)` and
+    `#[non_exhaustive] pub enum EntryPath { Portable(PortablePath), Native(PathBuf) }`
+    with `From<PortablePath>`, `From<PathBuf>`, and explicit `EntryPath::portable` /
+    `EntryPath::native` constructors; accept `EntryPath` on `ReadProjection::Lookup`,
+    `ReadProjection::Tree`, `ReadProjection::RollUp`, `OpenedIndex::refresh`, and
+    `OpenedIndex::prioritize`.
+  - `crates/fdu-core/src/query/query_report.rs`, `report_format.rs`, and
+    `graph/graph_writer.rs`: attach canonical root-relative `portable_path` on opened
+    and one-shot `FileRow`, `TreeNode`, and graph file records alongside native lossless
+    path keys.
+  - `crates/fdu-py/src/opened_binding.rs` and `python/fdu/opened.py`: expose
+    `PortablePath` class with strict validation and explicit `EntryPath` coercion that
+    never infers portable escaping from `%` in a native `str`/`Path`.
+- **Layer 2 (`feat/roadmap-2-unified-filter` — `fdu-2lvx`, `fdu-ab6j`, `fdu-uan9`,
+  `fdu-faqv`, `fdu-0gyj`, `fdu-15ie`, `fdu-dkrn`, `fdu-u5x5`, `fdu-9pxh`):**
+  - `crates/fdu-core/src/query/query_selection.rs`: introduce compiled `Filter`,
+    `CompiledFilter`, `SubtreeScope`, `PortablePathPrefix`, `NamePredicate`,
+    `DirectoryMetricBasis`, and `ExtensionLevel`; replace `EntrySelection` with `Filter`
+    and embed `pub filter: Filter` inside `Selection` (inheriting `size` and `time`).
+  - `crates/fdu-core/src/query/query_subtrees.rs` and `opened/read.rs`: share
+    `CompiledFilter` traversal pruning (excluded directories prune entire subtrees on
+    `Flat`, `Aggregate`, and `Report`), resolve `subtree` / `path_prefix` before
+    `report_work`, compute opt-in 0-based `ignored_from` on row emission, and emit
+    explicit `Filter::kinds` `Symlink`/`Other` tree leaves.
+  - `crates/fdu-core/src/index.rs`: extend `InternedRollUp`, `RollUp`, and
+    `RollUpSummary` with `symlinks`, `others`, and `incomplete_dirs` in `all` and lazy
+    `unignored` partitions; surface owner `children_complete` on `EntryValue`,
+    `TreeNode`, and `SummaryRow`.
+  - `crates/fdu-core/src/report_format.rs`, `docs/machine-output.md`, and
+    `crates/fdu/src/skills/SKILL.md`: advance `REPORT_SCHEMA` to `"fdu.report/15"` with
+    `section_versions` across JSON, YAML, and JSONL headers, publish reader-first
+    compatibility fixtures and the machine-checked section-delta table, and expose
+    `--extension-level` and new filter flags on CLI and Python with parity verification.
+- **Layer 3 (`feat/roadmap-3-live-paging-and-changes` — `fdu-ciw9`, `fdu-x510`,
+  `fdu-bxrr`, `fdu-toux`, `fdu-61o0`, `fdu-35uw`):**
+  - `crates/fdu-core/src/opened/continuation.rs` and `opened/read.rs`: add
+    `ContinuePolicy::{Fail, Resume}`, `first_version`, `page_version`, and
+    `mixed_versions` on `TreePage`/`FlatPage`, `(key, continuous eligibility)`
+    persistence, cross-partition kind-replacement handling, bounded successor search,
+    transactional continuation consume/restore on late errors, and `Filter` heap bytes
+    in `retained_bytes()`.
+  - `crates/fdu-core/src/engine_contract.rs` and `opened/read.rs`: add
+    `MAX_LOOKUP_PATHS = 1_024`, `ReadProjection::LookupMany`,
+    `ProjectionResult::LookupMany`, `Error::LookupPathLimit`, and Python
+    `OpenedIndexLimitError` mapping.
+  - `crates/fdu-core/src/opened/journal.rs`, `index.rs`, and `engine_contract.rs`:
+    iterate borrowed journal slices without cloning unselected tails, return
+    `(cursor, version, state)` at the cut with separate `head_version` on `ChangePoll`,
+    support `ChangeDetail::{Commits, Impact}`, and replace `Impact::dirty_paths` with
+    independently bounded `removed_subtrees` (source-collapsed prefix tombstones),
+    `changed_paths`, and `ancestor_paths` (`Vec<PortablePath>`), preserving tombstone
+    order across `Impact::merge`.
+  - `crates/fdu-core/src/opened.rs`, `index.rs`, and `watch.rs`: add durable
+    `ObservationState::{Disabled, Starting, Active, Unavailable { reason }}` on
+    `IndexState`; degrade recoverable watch init and runtime failures without changing
+    `LifecyclePhase` to `Failed`; emit one observable state transition and ensure clean
+    `refresh()` and `close()`.
+  - `crates/fdu-py/tests/`: add the full installed-wheel route-by-route proof suite
+    (`fdu-35uw`) exercising every interactive route in the proof matrix above.
+- **Layer 4 (`feat/roadmap-4-pinned-reads` — `fdu-p7q1`, `fdu-5ao5`):**
+  - `crates/fdu-core/src/index/index_arena.rs` (named to satisfy
+    `make rust-module-names`): implement `Arena<Slot>` with `Owned(Vec<Slot>)` and
+    chunked CoW `Shared(ChunkedArena<Slot>)`, transitive heap byte accounting, pressure
+    policy with lock-free reservation and shutdown/cancellation wakeups, and
+    `Index::pin() -> PinnedIndex`.
+  - `crates/fdu-core/src/index.rs`, `query/query_report.rs`, `query/query_subtrees.rs`,
+    `query/query_volumes.rs`, and `opened/read.rs`: share one read-only storage trait
+    across owned `Index` and `PinnedIndex`, run `Report` walks off the `RwLock`, and
+    observe `volumes` live capacity off-lock over the pinned mount list counted at its
+    own version (`fdu-5ao5`).
+- **Layer 5 (`feat/roadmap-5-graph-filter-and-cli` — `fdu-x6ls`, `fdu-z4v5`,
+  `fdu-uikj`):**
+  - `crates/fdu-core/src/execution.rs`, `graph/graph_export.rs`,
+    `graph/graph_structure_export.rs`, and `graph/graph_writer.rs`: push eligible
+    `Filter` clauses (`ignored`, globs, kinds, subtree) into `prepare_capture()` before
+    analyzers run; validate narrow-only export filters; emit `fdu.graph/2`
+    (`GRAPH_SCHEMA_V2`) for filtered or metric-enriched exports while preserving
+    unfiltered `fdu.graph/1` byte-for-byte; attach optional single-pass per-file
+    metrics, dialect, disposition, and structural-context markers onto graph file nodes.
+  - `crates/fdu-core/src/engine_contract.rs` and `crates/fdu/src/cli.rs` and
+    `cli/cli_graph_extraction.rs`: add shared `Capabilities` descriptor powering both
+    Python `contract()` and scan-free `fdu --capabilities --format json`; expose filter
+    flags, `--graph-metrics`, and cumulative `--graph-max-*` flags on `--extract=graph`;
+    add complete-envelope stream validation tests across JSON and JSONL.
+- **Layer 6 (`feat/roadmap-6-graph-cache-and-stream` — `fdu-61hn`, `fdu-fydz`):**
+  - `crates/fdu-core/src/content/{content_model.rs, content_cache.rs, content_index.rs}`
+    and `graph/graph_structure_export.rs`: add `ContentUnit::Structure` (`"structure"`)
+    stored in `<key>.structure.analysis.bin` under `fdu.cache/4`, keyed by native
+    identity, full `Fingerprint` (including `dev`), dialect, registry/detection
+    semantics, producer `(id, version)`, and per-file limits; preserve verified-read
+    checks on hits; enforce pre-allocation bounds, span/reference validation, safe
+    filtered merge, and full clearing.
+  - `crates/fdu-py/src/prepared_graph_binding.rs` and `python/fdu/_api.py`: add
+    `PreparedGraph.write_graph_to(binary_writable, ...)` and
+    `write_metadata_to(binary_writable, ...)` returning `GraphExportReport` with GIL
+    release during extraction/formatting, bounded chunked writes, short/zero-write
+    handling, exception propagation, flush semantics, and clean worker teardown.
+
 ## Testing Strategy
 
 Every phase must pass `make check`, `make cross-lint` (all `CROSS_TARGETS`), and
@@ -915,18 +1038,18 @@ path/source/sidecar decoding):
 ## Tentative Decisions (Pending Final Maintainer Sign-Off)
 
 The seven open questions raised in the initial draft are resolved provisionally per PR
-#519 Review A (under project policy `decisions: tentative`; each remains marked
-tentative until final maintainer sign-off):
+#519 Review A (under project policy `decisions: tentative`; each is tracked as an open
+review-pending decision bead under `fdu-ekx9` until final maintainer sign-off):
 
-| # | Topic | Tentative decision |
-| --- | --- | --- |
-| 1 | `SizeMetric` and `TimeBasis` ownership | Carry one effective `(size, time)` pair on `Filter`, inherited by report display and sorting. Do not add independent display overrides unless a caller demonstrates a need. |
-| 2 | `LookupMany` and `Impact` bounds | Start with `MAX_LOOKUP_PATHS = 1,024` and `256` per structured `Impact` category (`removed_subtrees`, `changed_paths`, `ancestor_paths`) as test candidates. Prove fit, retained byte costs, overflow behavior, and `max_reread_paths <= MAX_LOOKUP_PATHS` under checkout/install churn before freezing. |
-| 3 | Legacy `Impact::dirty_paths` | Retire `dirty_paths` at the coordinated `0.9.0` breaking boundary (`A10`). If a temporary compatibility helper is retained, expose it only as an explicit conservative conversion that escalates to `all_dirty` whenever combined entries exceed 256 or `removed_subtrees` is non-empty. |
-| 4 | `fdu.report/15`, `#251`, and `Q11` default links | Pair `fdu.report/15` with `#251` `section_versions` and migrate strict readers first (`A13`). Keep explicit `Filter::kinds` symlink listing (`U3` strict) in `0.9.0`; leave `Q11` default tree symlink inclusion for a separately documented compatibility decision in Track C. |
-| 5 | Early graph ignore filtering (`B.1`) | Prioritize `B.1` for live CLI Code consumers (`A15`). Deliver it early in `0.9.0` on the shared `Filter` and negotiated `fdu.graph/2` contract (an interim `0.8.x` patch is worthwhile only if existing `Scope.population` handling and `fdu.graph/1` require no wire change). |
-| 6 | Python graph streaming (`B.3`) | Ship the borrowed binary writable sink (`write_graph_to`) first with explicit ownership/failure semantics (`A21`). Defer text sinks and threaded iterators until a caller needs them; CLI Code integration ships independently. |
-| 7 | `ignored_from` component depth basis | Use 0-based index of the first effectively ignored component, including the entry itself. Distinguish unrequested, unknown (controls disabled/refused), and known-unignored explicitly; keep rule-file and line provenance separate. |
+| # | Bead | Topic | Tentative decision |
+| --- | --- | --- | --- |
+| 1 | `fdu-a1zy` | `SizeMetric` and `TimeBasis` ownership | Carry one effective `(size, time)` pair on `Filter`, inherited by report display and sorting. Do not add independent display overrides unless a caller demonstrates a need. |
+| 2 | `fdu-ebul` | `LookupMany` and `Impact` bounds | Start with `MAX_LOOKUP_PATHS = 1,024` and `256` per structured `Impact` category (`removed_subtrees`, `changed_paths`, `ancestor_paths`) as test candidates. Prove fit, retained byte costs, overflow behavior, and `max_reread_paths <= MAX_LOOKUP_PATHS` under checkout/install churn before freezing. |
+| 3 | `fdu-5pn1` | Legacy `Impact::dirty_paths` | Retire `dirty_paths` at the coordinated `0.9.0` breaking boundary (`A10`). If a temporary compatibility helper is retained, expose it only as an explicit conservative conversion that escalates to `all_dirty` whenever combined entries exceed 256 or `removed_subtrees` is non-empty. |
+| 4 | `fdu-pptw` | `fdu.report/15`, `#251`, and `Q11` default links | Pair `fdu.report/15` with `#251` `section_versions` and migrate strict readers first (`A13`). Keep explicit `Filter::kinds` symlink listing (`U3` strict) in `0.9.0`; leave `Q11` default tree symlink inclusion for a separately documented compatibility decision in Track C. |
+| 5 | `fdu-gmrw` | Early graph ignore filtering (`B.1`) | Prioritize `B.1` for live CLI Code consumers (`A15`). Deliver it early in `0.9.0` on the shared `Filter` and negotiated `fdu.graph/2` contract (an interim `0.8.x` patch is worthwhile only if existing `Scope.population` handling and `fdu.graph/1` require no wire change). |
+| 6 | `fdu-uei0` | Python graph streaming (`B.3`) | Ship the borrowed binary writable sink (`write_graph_to`) first with explicit ownership/failure semantics (`A21`). Defer text sinks and threaded iterators until a caller needs them; CLI Code integration ships independently. |
+| 7 | `fdu-km4w` | `ignored_from` component depth basis | Use 0-based index of the first effectively ignored component, including the entry itself. Distinguish unrequested, unknown (controls disabled/refused), and known-unignored explicitly; keep rule-file and line provenance separate. |
 
 ## References
 
@@ -948,8 +1071,10 @@ tentative until final maintainer sign-off):
 - [Upstream embedder gap ledger](../../reviews/review-2026-11-30-embedder-gap-ledger.md)
 - [Graph extraction guide](../../guides/graph-extraction.md)
 - [Machine-output reference](../../../machine-output.md)
-- Beads: `fdu-ekx9` (roadmap epic), `fdu-2fme` (PR #519 Review A tracker), `fdu-dmcv`
-  (`fdu-p7q1`), `fdu-jwor`, `fdu-360v`, `fdu-9pxh`, `fdu-q4qg`, `fdu-2lvx`, `fdu-ab6j`,
+- Beads: `fdu-ekx9` (roadmap epic), `fdu-2fme` (PR #519 Review A tracker), `fdu-a1zy`,
+  `fdu-ebul`, `fdu-5pn1`, `fdu-pptw`, `fdu-gmrw`, `fdu-uei0`, `fdu-km4w` (tentative
+  decisions 1–7), `fdu-35uw` (route-by-route conformance suite), `fdu-dmcv` (`fdu-p7q1`,
+  `fdu-5ao5`), `fdu-jwor`, `fdu-360v`, `fdu-9pxh`, `fdu-q4qg`, `fdu-2lvx`, `fdu-ab6j`,
   `fdu-uan9`, `fdu-faqv`, `fdu-0gyj`, `fdu-15ie`, `fdu-dkrn`, `fdu-u5x5`, `fdu-ciw9`,
   `fdu-x510`, `fdu-bxrr`, `fdu-toux`, `fdu-61o0`, `fdu-x6ls`, `fdu-z4v5`, `fdu-uikj`,
   `fdu-61hn`, `fdu-fydz`, `fdu-qwjo`, `fdu-8fu0`
