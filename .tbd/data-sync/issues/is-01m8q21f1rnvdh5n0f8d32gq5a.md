@@ -5,8 +5,8 @@ title: Symlink and other-leaf counts in RollUpSummary
 kind: task
 status: open
 priority: 2
-version: 3
-spec_path: docs/project/specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md
+version: 5
+spec_path: docs/project/specs/active/plan-2026-12-30-fdu-opened-root-and-graph-roadmap.md
 delegate: null
 labels: []
 dependencies: []
@@ -14,7 +14,11 @@ parent_id: is-01m8q20x6qazp6bqz7d4na16d7
 hold: null
 hold_until: null
 created_at: 2026-11-30T20:23:47.000Z
-updated_at: 2026-12-01T02:03:51.983Z
+updated_at: 2026-12-30T15:53:48.116Z
 started_at: 2026-12-01T02:02:31.264Z
 ---
 Plan B U8. RollUpSummary gains symlinks and others in both partitions, maintained by the same ancestor merge as files; report summary rows and tree nodes carry them in machine output (schema bump); text unchanged. Priced on the ancestor-merge path before merge (fdu-2ig2's lesson). Verified by the reference model against a walk after every generated step.
+
+## Notes
+
+2026-12-30 (#516 Track A 2.3): Unblocked (fdu-o7xt / #242 shipped in 0.7.0). Verified on v0.8.1: RollUp and RollUpSummary track files and dirs only. Add symlinks and others in both all and lazy unignored partitions (preserving #501's lazy InternedPartitionRollUp allocation) alongside fdu-0gyj (incomplete_dirs) and fdu-15ie (U3 strict), batched into fdu.report/15 with fdu-9pxh (#251 section_versions).

@@ -3,15 +3,15 @@ type: is
 id: is-01m0xs2ffhy8av1qm0dn9kyc31
 title: Implement the opened-root inventory engine rewrite
 kind: epic
-status: in_progress
+status: open
 priority: 1
-version: 49
+version: 52
 spec_path: docs/project/specs/active/plan-2026-08-25-fdu-opened-root-inventory-engine.md
 refs:
   - kind: pr
     url: https://github.com/jlevy/fdu/pull/48
     at: 2026-08-26T01:54:36.597Z
-delegate: codex
+delegate: null
 labels: []
 dependencies: []
 parent_id: is-01m0prgbradma67z3j1wfyh8r7
@@ -56,11 +56,11 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-08-26T00:56:09.456Z
-updated_at: 2026-09-28T16:19:40.307Z
+updated_at: 2026-12-30T15:53:25.763Z
 started_at: 2026-08-26T01:54:35.977Z
 ---
 Implement the clean opened-root and streaming design from the linked plan in merge-sized slices from current main. Preserve the one-shot engine and CLI defaults; first establish exact commits and ownership, then the minimal opened-root lifecycle, then adopt it through MetaBrowser's provider conformance boundary.
 
 ## Notes
 
-Status after planning reconciliation: native Phase 2 and its five session goldens are complete and green at fdu PR #48 head 86f64eb (GitHub Actions run 33035356756, all 19 checks). Remaining Python, unchanged-contract MetaBrowser spike, joint contract, reference provider, native indexes, thin adapter, cross-provider semantics, installed-wheel product proof, and final acceptance are now decomposed into commit-sized child beads under their checkpoint parents. Next executable slice is fdu-seku under fdu-bnsk; MetaBrowser spike branch codex/fdu-opened-root-e2e-spike is pinned to PR #74 head 3183888 and waits for the Python checkpoint.
+2026-12-30: Opened-root native and Python Phase 1-2 shipped (fdu-bnsk, fdu-seku, fdu-2fhv, fdu-sewa, fdu-m68r, fdu-yv1o, fdu-kh2d closed; 0.7.0-0.8.1 released). Active post-v0.8.1 opened-root roadmap is now tracked under GitHub #516 / epic fdu-ekx9 (plan-2026-12-30-fdu-opened-root-and-graph-roadmap.md); downstream Metabrowser integration tasks remain linked here.

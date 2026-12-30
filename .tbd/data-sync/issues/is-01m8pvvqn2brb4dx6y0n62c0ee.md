@@ -5,8 +5,8 @@ title: Selected Report walks cost 6,400-19,300 instructions per entry
 kind: task
 status: closed
 priority: 2
-version: 8
-spec_path: docs/project/specs/active/plan-2026-11-30-fdu-core-efficiency-and-concurrency.md
+version: 9
+spec_path: docs/project/specs/active/plan-2026-12-30-fdu-opened-root-and-graph-roadmap.md
 delegate: claude-code@vm
 labels:
   - performance
@@ -15,7 +15,7 @@ parent_id: is-01m8pvv98qtse81qex61mre9b8
 hold: null
 hold_until: null
 created_at: 2026-11-30T18:35:47.745Z
-updated_at: 2026-12-01T01:26:10.833Z
+updated_at: 2026-12-30T15:53:25.223Z
 started_at: 2026-11-30T19:19:41.216Z
 closed_at: 2026-12-01T01:26:10.833Z
 close_reason: "Merged in jlevy/fdu #227 (stack #228), main f7e82cf1, after two independent review rounds."

@@ -3,9 +3,9 @@ type: is
 id: is-01m8q1w11v0v7hvpc45ppa0ap1
 title: Every requested metric on every row (report answer model)
 kind: task
-status: in_progress
+status: closed
 priority: 2
-version: 19
+version: 20
 spec_path: docs/project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md
 delegate: claude-code@spud10.local
 labels:
@@ -31,9 +31,14 @@ child_order_hints:
   - is-01m8wkj0ae7088vszvy2cx2eb0
 hold: null
 hold_until: null
+review: null
 created_at: 2026-11-30T20:20:48.823Z
-updated_at: 2026-12-03T17:47:23.458Z
+updated_at: 2026-12-30T15:48:24.067Z
 started_at: 2026-12-02T04:01:20.720Z
+closed_at: 2026-12-30T15:48:24.067Z
+close_reason: "Shipped in fdu 0.8.0 (row measures/type-mix fdu.report/14 #247, Lean/Lake file-type classification, and Lean 4 code-sloc counting #239)."
+resolution: null
+duplicate_of: null
 ---
 Treemap use case, first step (PR #229 review A3, A10, A19, A23). List and tree rows carry every requested metric -- files, bytes, allocated bytes, and each requested content metric per population (code, comment, blank lines; words) -- not one sort_value; tree file nodes carry their classification so a tree consumer can color by language; optional per-directory language breakdowns. This is the next report schema version, presented by the CLI and Python in parity. It is new roll-up state, not only output: ContentRollUp holds one total today, and per-population content metrics and a per-directory language mix are new. Measure objects hold additive metrics only; pooled estimates (document_words, pages) go beside them, since they do not partition. Name populations and measures as File Rollup Format v0.1 does. The compact columnar serialization and the row-field projection are split out as fdu-1blp; the Metabrowser path at an opened root is fdu-77wc.
 

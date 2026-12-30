@@ -5,8 +5,8 @@ title: "Shrink the arena slot: EntryId niche, u32 revisions and generations, thi
 kind: task
 status: closed
 priority: 2
-version: 3
-spec_path: docs/project/specs/active/plan-2026-11-30-fdu-core-efficiency-and-concurrency.md
+version: 4
+spec_path: docs/project/specs/active/plan-2026-12-30-fdu-opened-root-and-graph-roadmap.md
 delegate: claude-code@vm
 labels:
   - performance
@@ -16,7 +16,7 @@ parent_id: is-01m8pvv98qtse81qex61mre9b8
 hold: null
 hold_until: null
 created_at: 2026-11-30T20:21:19.624Z
-updated_at: 2026-11-30T22:56:13.668Z
+updated_at: 2026-12-30T15:53:25.223Z
 started_at: 2026-11-30T22:56:10.009Z
 closed_at: 2026-11-30T22:56:13.668Z
 close_reason: "Duplicate of fdu-xp09 (in progress, a20034c3 on claude/fdu-memory-2-slot-diet): the same slot diet (u32 generation and revision, EntryId niche, boxed name, 96-byte slot). Merged per review A7 on #223; the core plan's A5 now cites fdu-xp09."

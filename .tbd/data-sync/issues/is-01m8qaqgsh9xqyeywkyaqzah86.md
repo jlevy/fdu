@@ -5,16 +5,16 @@ title: "Ignore rules at the repository boundary: fdu's rule stated (Q7, #230); i
 kind: task
 status: open
 priority: 3
-version: 6
-spec_path: docs/project/specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md
-delegate: claude-code@vm
+version: 9
+spec_path: docs/project/specs/active/plan-2026-12-30-fdu-opened-root-and-graph-roadmap.md
+delegate: null
 labels: []
 dependencies: []
 parent_id: is-01m8q20x6qazp6bqz7d4na16d7
 hold: null
 hold_until: null
 created_at: 2026-11-30T22:55:38.289Z
-updated_at: 2026-12-01T17:57:10.729Z
+updated_at: 2026-12-30T15:54:17.996Z
 started_at: 2026-11-30T23:34:23.577Z
 ---
 Gaps G13 and G14 in docs/project/reviews/review-2026-11-30-embedder-gap-ledger.md; #215 F21 and decision 8 (the embedder's D2). fdu applies every .gitignore at or below the root and none above it, with no repository detection (control.rs 9-19 at ffe42586); outside a repository git applies none (probe P7), and for a repository subdirectory git also applies rules above the root (probe P8).
@@ -27,4 +27,4 @@ Remaining on this bead: implement G14.
 
 ## Notes
 
-Q7 half done in PR #230 (claude/fdu-up-e1-documented-contracts): fdu's rule (the .gitignore files at or below the root, none above, no repository detection) is stated as a contract in fdu_core::control, ScanConfig::read_controls, the engine architecture, the design principles, docs/usage.md, fdu --skill, and Python ScanOptions.read_controls, with scan test ignore_rules_come_from_the_root_down_and_never_from_a_repository. Left open for G14: design the caller-named ancestor base (with .git/info/exclude, global excludes, core.ignorecase decided together) that joins scope identity.
+2026-12-30 (#516 Track C, Q7/G14): Cleared stale delegate claude-code@vm. G13 rule documentation shipped in #230 (0.7.0). Remaining scope is opt-in caller-supplied ignore_base: Option<PathBuf> hashed into scope identity (never guessed).

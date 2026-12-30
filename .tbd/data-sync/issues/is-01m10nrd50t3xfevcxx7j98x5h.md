@@ -3,9 +3,9 @@ type: is
 id: is-01m10nrd50t3xfevcxx7j98x5h
 title: Complete bounded tree, flat, aggregate, recent, and navigation projections
 kind: task
-status: open
+status: closed
 priority: 1
-version: 9
+version: 10
 spec_path: docs/project/specs/active/plan-2026-08-25-fdu-opened-root-inventory-engine.md
 labels:
   - opened-root-rewrite
@@ -13,8 +13,13 @@ dependencies: []
 parent_id: is-01m0y1shykye8sc7h7e9rkk6kh
 hold: null
 hold_until: null
+review: null
 created_at: 2026-08-27T03:55:56.959Z
-updated_at: 2026-09-17T02:10:31.928Z
+updated_at: 2026-12-30T15:48:24.809Z
+closed_at: 2026-12-30T15:48:24.809Z
+close_reason: "Items 2 (Tree render depth) and 3 (selected-tree report and runtime registry input) shipped in 0.1.0-0.6.0; remaining maintained-index serving item is superseded by fdu-6wo3 (#516 Track C, after #501 retired recent_files and exact_name_by_directory in 0.8.1)."
+resolution: null
+duplicate_of: null
 ---
 Update opened/read.rs to traverse approved maintained structures in exact tree and flat orders, resume without root rescans, and return separate exact-or-capped totals and honest portable-path issues. Gate every page size against unpaged independent recomputation, work bounds, and the canonical opened-root sessions.
 

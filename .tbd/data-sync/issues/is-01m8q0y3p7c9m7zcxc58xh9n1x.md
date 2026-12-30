@@ -5,8 +5,8 @@ title: A filtered opened report charges every view a full pass
 kind: bug
 status: closed
 priority: 2
-version: 6
-spec_path: docs/project/specs/active/plan-2026-11-30-fdu-core-efficiency-and-concurrency.md
+version: 7
+spec_path: docs/project/specs/active/plan-2026-12-30-fdu-opened-root-and-graph-roadmap.md
 delegate: claude-code@vm
 labels:
   - performance
@@ -15,7 +15,7 @@ parent_id: is-01m8pvv98qtse81qex61mre9b8
 hold: null
 hold_until: null
 created_at: 2026-11-30T20:04:28.487Z
-updated_at: 2026-12-01T01:26:09.791Z
+updated_at: 2026-12-30T15:53:25.223Z
 started_at: 2026-11-30T20:04:37.644Z
 closed_at: 2026-12-01T01:26:09.791Z
 close_reason: "Merged in jlevy/fdu #224 (stack #228), main f7e82cf1, after two independent review rounds."

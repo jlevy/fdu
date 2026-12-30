@@ -5,7 +5,7 @@ title: "Metabrowser integration: replace the Python walker and inventory hot pat
 kind: feature
 status: open
 priority: 2
-version: 6
+version: 7
 spec_path: docs/project/specs/active/plan-2026-08-25-fdu-opened-root-inventory-engine.md
 labels:
   - future
@@ -14,7 +14,7 @@ parent_id: is-01kzm3v6nndedpwk414enwysv3
 child_order_hints:
   - is-01m91ssa0shzszhkmcd0x7rfqv
 created_at: 2026-08-08T07:29:07.672Z
-updated_at: 2026-12-05T00:31:09.849Z
+updated_at: 2026-12-30T15:54:20.857Z
 ---
 The seam is already clean: metabrowser's walker yields a well-defined record stream, the inventory consumes it, and plugins consume classification and projections through a documented API. fdu slots in at the walker/inventory seam without disturbing the plugin boundary.
 
@@ -28,4 +28,6 @@ Coordinate with the metabrowser repository; this bead tracks the fdu side.
 
 ## Notes
 
-2026-08-23: the fdu-side design now lives in plan-2026-08-23-fdu-interactive-client-integration.md, which resolves this bead's open watcher question (fdu watch where native backends serve the filesystem; foreign-watcher hints through scoped refresh, fdu-fh0k, elsewhere) and defines the acceptance test (cross-engine agreement fixture, fdu-vfyw). This bead remains the tracker for the metabrowser-coordination side.
+2026-08-23: fdu-side design established opened-root contract and watch/refresh seams.
+
+2026-12-30: All remaining fdu-side prerequisites for Metabrowser's swappable inventory backend are now consolidated in GitHub #516 / epic fdu-ekx9 (plan-2026-12-30-fdu-opened-root-and-graph-roadmap.md, targeting fdu 0.9.0 as the qualifying release for Metabrowser's plan-2026-12-01-swappable-inventory-backend-on-fdu.md).

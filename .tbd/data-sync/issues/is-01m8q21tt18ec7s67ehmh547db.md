@@ -5,24 +5,24 @@ title: extensions view level (raw, logical, canonical); maintained keys by measu
 kind: task
 status: open
 priority: 2
-version: 14
-spec_path: docs/project/specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md
-delegate: claude-code@vm
+version: 17
+spec_path: docs/project/specs/active/plan-2026-12-30-fdu-opened-root-and-graph-roadmap.md
+delegate: null
 labels: []
 dependencies: []
 parent_id: is-01m8q20x6qazp6bqz7d4na16d7
 hold: null
 hold_until: null
 created_at: 2026-11-30T20:23:59.040Z
-updated_at: 2026-12-02T01:21:46.486Z
+updated_at: 2026-12-30T15:53:49.186Z
 started_at: 2026-12-01T02:10:36.219Z
 ---
 Plan B U4, decided 2026-12-01 as Q15 (as recommended): ship the view level now; maintain canonical keys, and logical keys only if their measured cardinality is bounded. The extensions view gains level: raw | logical | canonical (raw default; --extension-level; a Python field), answered by the walk first. Maintaining canonical keys is bounded by the registry; logical keys (kind id plus logical extension) only if measured cardinality on real trees bounds them. Corresponds to jlevy/fdu#215 F10. Extends ViewSpec after the public-types step (fdu-o7xt).
 
 ## Notes
 
-2026-12-01 (#242 review A4): U4's level cannot extend ViewSpec::Extensions (a field on a unit variant breaks callers; a non_exhaustive variant can't be constructed outside the crate). The level is a field on Selection (additive after #242), reported on Section::Extensions. Supersedes 'Extends ViewSpec' in the description.
+2026-12-01 (#242 review A4): ExtensionLevel lives on Selection (additive on #[non_exhaustive] Selection), reported on Section::Extensions, not as a field on unit variant ViewSpec::Extensions.
 
-2026-12-02 (#223 review E, E1 and E9): Correction to the note above: a #[non_exhaustive] unit variant with a constructor can be built through the constructor and matched as `Extensions { .. }`, and can later gain a field additively (two-crate rustc probe). The level stays on Selection because the variant route breaks every outside ViewSpec::Extensions expression and pattern once and makes one Copy view constructor-only, while the field on Selection breaks nothing; #242's surface-architecture rule puts per-view options there. Selection keeps the level when U1's filter takes its admission fields.
+2026-12-02 (maintainer confirmation on Q24/Q15): View level (walk-answered Raw/Logical/Canonical) ships in the embedder gate; maintained canonical/logical keys follow as a measured Track C cost item.
 
-2026-12-02: the maintainer confirmed the split: U4's view level is must-land before the rebuild (Q24); maintained keys stay a cost item that can follow. (Restores the two notes above, which an earlier --notes update replaced; #223 review F, F1.)
+2026-12-30 (#516 Track A 2.4): Cleared stale delegate claude-code@vm. Unblocked (fdu-o7xt shipped in 0.7.0). Verified on v0.8.1: ViewSpec::Extensions still aggregates raw terminal extensions only. Ship ExtensionLevel on Selection, CLI --extension-level, Python, and Section::Extensions in 0.9.0 (fdu.report/15).

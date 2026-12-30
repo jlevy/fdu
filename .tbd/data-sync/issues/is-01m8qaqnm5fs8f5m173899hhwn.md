@@ -5,8 +5,8 @@ title: "Public types evolve per Q3: mark every extended exhaustive public type #
 kind: task
 status: closed
 priority: 1
-version: 26
-spec_path: docs/project/specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md
+version: 27
+spec_path: docs/project/specs/active/plan-2026-12-30-fdu-opened-root-and-graph-roadmap.md
 delegate: claude-code@vm
 labels: []
 dependencies:
@@ -42,7 +42,7 @@ parent_id: is-01m8q20x6qazp6bqz7d4na16d7
 hold: null
 hold_until: null
 created_at: 2026-11-30T22:55:43.237Z
-updated_at: 2026-12-02T02:11:16.786Z
+updated_at: 2026-12-30T15:53:20.995Z
 started_at: 2026-12-01T02:02:31.221Z
 closed_at: 2026-12-01T21:03:51.178Z
 close_reason: "Done in jlevy/fdu#242 (draft, base #235; head 19db3736, CI run 46742918771 green). Every Q3 type is #[non_exhaustive]: ChangeRequest::new, ReportRequest::new, Selection via Default; ReadProjection::lookup and ::continue_from for the Lookup and Continue variants; RowShape, ViewSpec, IssueKind, Section (and its named-field variants); RollUpSummary, EntryValue, FileRow, TreeNode, TreeDisplayLimits, Impact. IssueKind::as_str replaces three exhaustive label copies. Changelog entry written. make semver-check on a trial field in each request struct reports no new finding, check-release against the change's commit passes 196/196, and the same trial on #235's head fails constructible_struct_adds_field. The A6 note is confirmed: no cancel field on ChangeRequest. Open for a decision: ViewSpec::ALL is [Self; 14], so a new view still changes a public constant's type. Adding #242 to stack 228 failed (REST 422: missing key pull_requests)."

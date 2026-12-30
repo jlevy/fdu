@@ -5,14 +5,14 @@ title: "Filtered report walks: glob matching allocates per component, and ignore
 kind: task
 status: open
 priority: 2
-version: 1
-spec_path: docs/project/specs/active/plan-2026-11-30-fdu-core-efficiency-and-concurrency.md
+version: 3
+spec_path: docs/project/specs/active/plan-2026-12-30-fdu-opened-root-and-graph-roadmap.md
 labels:
   - performance
 dependencies: []
 parent_id: is-01m8pvv98qtse81qex61mre9b8
 created_at: 2026-11-30T22:43:06.220Z
-updated_at: 2026-11-30T22:43:06.220Z
+updated_at: 2026-12-30T15:54:40.784Z
 ---
 Split from fdu-q5e0 (review A3 on #227): two causes that bead listed are not changed by #227 (efe7489f).
 

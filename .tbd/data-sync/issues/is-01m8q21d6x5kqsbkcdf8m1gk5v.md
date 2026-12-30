@@ -5,8 +5,8 @@ title: Select by registry kind, family, and group
 kind: task
 status: open
 priority: 2
-version: 3
-spec_path: docs/project/specs/active/plan-2026-11-30-fdu-query-semantics-paging-observation.md
+version: 5
+spec_path: docs/project/specs/active/plan-2026-12-30-fdu-opened-root-and-graph-roadmap.md
 delegate: null
 labels: []
 dependencies: []
@@ -14,7 +14,11 @@ parent_id: is-01m8q20x6qazp6bqz7d4na16d7
 hold: null
 hold_until: null
 created_at: 2026-11-30T20:23:45.116Z
-updated_at: 2026-12-01T02:03:54.603Z
+updated_at: 2026-12-30T15:53:27.807Z
 started_at: 2026-12-01T02:02:31.298Z
 ---
-Plan B U2. EntrySelection.kind_ids, family_ids, group_ids as one classification filter (union across the three lists; files only), in Rust and Python. Committed on claude/fdu-classification-selection (Flat and Aggregate evaluate it); reports reach it with U1. CLI spelling depends on Plan B open question 1 (one selection type). Verified: summary under kind_ids=[k] equals the types row for k.
+Plan B U2 / #516 Track A 2.2 (Q1, Q25). Add kind_ids, family_ids, and group_ids classification predicates directly on unified Filter (union across all supplied IDs; regular files only per Q25) across Rust, Python, and CLI, evaluated on Flat, Aggregate, Report, and graph export. Verified: summary under kind_ids=[k] equals the types row for k, and summary under group_ids=[g] matches the sum of types rows in group g.
+
+## Notes
+
+2026-12-30 (#516 Track A 2.2): Removed stale reference to pre-0.7.0 branch claude/fdu-classification-selection (built on EntrySelection). Implement directly on unified Filter with fdu-2lvx in 0.9.0.
