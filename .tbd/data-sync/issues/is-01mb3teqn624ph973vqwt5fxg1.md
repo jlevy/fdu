@@ -5,7 +5,7 @@ title: Per-unit ContentUnit::Structure sidecar caching for warm graph extraction
 kind: feature
 status: open
 priority: 2
-version: 1
+version: 2
 spec_path: docs/project/specs/active/plan-2026-12-30-fdu-opened-root-and-graph-roadmap.md
 labels:
   - structure
@@ -13,6 +13,10 @@ labels:
 dependencies: []
 parent_id: is-01mb3te8a43jges9pka9xg3wae
 created_at: 2026-12-30T15:52:44.452Z
-updated_at: 2026-12-30T15:52:44.452Z
+updated_at: 2026-12-30T22:52:58.965Z
 ---
 GitHub #516 B.2. In v0.8.1, ContentUnit supports Lines, Code, and Words only, so every write_graph() call re-reads and re-parses every source file from disk. Add ContentUnit::Structure (label 'structure', additive on #[non_exhaustive] ContentUnit and ContentUnit::ALL) and persist per-file FileStructure records in <key>.structure.analysis.bin reusing 0.8.0's per-unit sidecar layout (fdu.cache/4). Key records by relative path, Fingerprint, extractor (id, version), and per-file ExtractionLimits (keeping cumulative run caps at emission time) so warm runs only reparse modified files without touching lines/code/words sidecars.
+
+## Notes
+
+2026-12-30 (#516 B.2; PR #519 Review A, A19 & A20): Cache deterministic per-file facts only (initially built-ins or explicitly cacheable extractors). Key by full native identity, full Fingerprint (INCLUDING dev, inode, size, mtime, ctime), dialect, relevant registry/detection semantics, producer (id, version), and per-file policy; preserve verified-read check on cache hits; exclude transient errors and run-level truncation. Bound nested counts, string lengths, and decoded bytes BEFORE allocating; validate spans/refs; safe filtered merge preserving unrelated valid records; late save/join on cancel; private storage and clearing; measure before enabling by default.
