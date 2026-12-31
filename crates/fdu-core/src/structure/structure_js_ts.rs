@@ -70,6 +70,10 @@ impl StructureExtractor for JsTsExtractor {
         ]
     }
 
+    fn is_cacheable(&self) -> bool {
+        true
+    }
+
     fn extract(
         &self,
         language: StructureLanguage,

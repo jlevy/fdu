@@ -469,6 +469,15 @@ pub trait StructureExtractor: Send + Sync {
     /// Languages and dialects handled by this extractor.
     fn languages(&self) -> &'static [StructureLanguage];
 
+    /// Whether this extractor is purely deterministic over `(language, source, per-file limits)`
+    /// and therefore safe to persist in `ContentUnit::Structure` sidecars.
+    ///
+    /// Defaults to `false` so custom extractors that inspect external state or cumulative
+    /// limits never serve or persist stale cached records unless they opt in explicitly.
+    fn is_cacheable(&self) -> bool {
+        false
+    }
+
     /// Extract declarations and written relationships from verified source bytes.
     fn extract(
         &self,

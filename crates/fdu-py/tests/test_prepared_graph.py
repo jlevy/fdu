@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import fdu
 import pytest
@@ -213,3 +214,243 @@ def test_capabilities_matches_contract_and_schemas() -> None:
     contract = fdu._native.contract()
     for key, values in contract.items():
         assert caps[key] == values, f"capabilities[{key!r}] diverged from contract()"
+
+
+def test_write_graph_to_and_write_metadata_to_match_file_output_and_handle_sinks(
+    tmp_path: Path,
+) -> None:
+    import io
+
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    # Create enough files to exceed the 64 KiB sink buffer when formatted so chunking is exercised.
+    for i in range(40):
+        body = "\n".join(f"def fn_{i}_{j}(x):\n    return x + {j}" for j in range(15)) + "\n"
+        (root / "src" / f"mod_{i:02d}.py").write_text(body, encoding="utf-8")
+
+    prepared = fdu.prepare_graph(
+        root,
+        cache=fdu.CachePolicy.OFF,
+        analysis=fdu.AnalysisOptions(analyze=fdu.Analysis.METRICS),
+    )
+
+    # 1. Exact byte-for-byte parity (after normalizing generated_at) for JSONL & JSON
+    #    on both write_metadata_to and write_graph_to (fdu.graph/1 and fdu.graph/2).
+    def normalize_inventory(inv: dict[str, Any]) -> None:
+        inv.pop("generated_at", None)
+        for inv_root in inv.get("roots", []):
+            inv_root["provenance"]["generated_at"] = ""
+
+    def strip_generated_at_jsonl(raw: bytes) -> list[dict[str, Any]]:
+        records = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line]
+        normalize_inventory(records[0]["inventory"])
+        return records
+
+    meta_file = tmp_path / "meta.jsonl"
+    prepared.write_metadata(meta_file, format="jsonl")
+    meta_buf = io.BytesIO()
+    prepared.write_metadata_to(meta_buf, format="jsonl")
+    assert not meta_buf.closed, "fdu must borrow destination without closing it"
+    assert strip_generated_at_jsonl(meta_buf.getvalue()) == strip_generated_at_jsonl(
+        meta_file.read_bytes()
+    )
+
+    for fmt in ("jsonl", "json"):
+        file_out = tmp_path / f"graph.{fmt}"
+        rep_file = prepared.write_graph(
+            file_out,
+            format=fmt,  # type: ignore[arg-type]
+            include_structure=True,
+            include_metrics=True,
+        )
+        sink_buf = io.BytesIO()
+        rep_sink = prepared.write_graph_to(
+            sink_buf,
+            format=fmt,  # type: ignore[arg-type]
+            include_structure=True,
+            include_metrics=True,
+        )
+        assert not sink_buf.closed
+        assert rep_sink == rep_file
+        assert rep_sink.schema == "fdu.graph/2"
+        assert rep_sink.admitted_files == 40
+        if fmt == "jsonl":
+            assert strip_generated_at_jsonl(sink_buf.getvalue()) == strip_generated_at_jsonl(
+                file_out.read_bytes()
+            )
+        else:
+            d_file = json.loads(file_out.read_text(encoding="utf-8"))
+            d_sink = json.loads(sink_buf.getvalue().decode("utf-8"))
+            normalize_inventory(d_file["inventory"])
+            normalize_inventory(d_sink["inventory"])
+            assert d_sink == d_file
+
+    # 2. Bounded chunk size (<= 64 KiB per write call) and flush invocation.
+    max_chunk = 0
+    flushed = 0
+    collected = bytearray()
+
+    class RecordingSink:
+        def write(self, data: bytes) -> int:
+            nonlocal max_chunk
+            assert isinstance(data, bytes)
+            max_chunk = max(max_chunk, len(data))
+            collected.extend(data)
+            return len(data)
+
+        def flush(self) -> None:
+            nonlocal flushed
+            flushed += 1
+
+    rep_rec = prepared.write_graph_to(RecordingSink(), format="jsonl")
+    assert len(collected) > 64 * 1024, "fixture must span multiple 64 KiB chunks"
+    assert max_chunk <= 64 * 1024, f"chunk exceeded 64 KiB bound: {max_chunk}"
+    assert flushed == 1
+    assert rep_rec.complete is True
+
+    # 3. 1-byte short writer completes identically without data loss or duplication.
+    small_root = tmp_path / "small"
+    small_root.mkdir()
+    (small_root / "a.py").write_text("def hello():\n    return 1\n", encoding="utf-8")
+    small_prep = fdu.prepare_graph(small_root, cache=fdu.CachePolicy.OFF)
+    ref_buf = io.BytesIO()
+    ref_rep = small_prep.write_graph_to(ref_buf, format="jsonl")
+
+    short_bytes = bytearray()
+
+    class OneByteSink:
+        def write(self, data: bytes) -> int:
+            short_bytes.extend(data[:1])
+            return 1
+
+    short_rep = small_prep.write_graph_to(OneByteSink(), format="jsonl")
+    assert short_rep == ref_rep
+    assert strip_generated_at_jsonl(bytes(short_bytes)) == strip_generated_at_jsonl(
+        ref_buf.getvalue()
+    )
+
+    # 4. Zero-byte write, None return, bool/negative/overlong counts all fail cleanly.
+    class ZeroSink:
+        def write(self, data: bytes) -> int:
+            return 0
+
+    with pytest.raises(OSError):
+        small_prep.write_graph_to(ZeroSink(), format="jsonl")
+
+    class NoneSink:
+        def write(self, data: bytes) -> None:
+            return None
+
+    with pytest.raises(BlockingIOError):
+        small_prep.write_graph_to(NoneSink(), format="jsonl")
+
+    class BoolSink:
+        def write(self, data: bytes) -> bool:
+            return True
+
+    with pytest.raises(TypeError):
+        small_prep.write_graph_to(BoolSink(), format="jsonl")
+
+    class OverCountSink:
+        def write(self, data: bytes) -> int:
+            return len(data) + 1
+
+    with pytest.raises(ValueError):
+        small_prep.write_graph_to(OverCountSink(), format="jsonl")
+
+    class NegativeCountSink:
+        def write(self, data: bytes) -> int:
+            return -1
+
+    with pytest.raises(ValueError):
+        small_prep.write_graph_to(NegativeCountSink(), format="jsonl")
+
+    # 5. Text streams and non-writable objects are rejected upfront with TypeError.
+    with pytest.raises(TypeError):
+        small_prep.write_graph_to(io.StringIO(), format="jsonl")
+    with pytest.raises(TypeError):
+        small_prep.write_metadata_to(io.StringIO(), format="jsonl")
+    with pytest.raises(TypeError):
+        small_prep.write_graph_to(object(), format="jsonl")
+
+    # 6. Mid-stream sink exception propagates exact exception type and joins workers cleanly.
+    class CustomSinkError(RuntimeError):
+        pass
+
+    class FailingMidStreamSink:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def write(self, data: bytes) -> int:
+            self.calls += 1
+            if self.calls >= 2:
+                raise CustomSinkError("sink boom mid-stream")
+            return len(data)
+
+    with pytest.raises(CustomSinkError, match="sink boom mid-stream"):
+        prepared.write_graph_to(FailingMidStreamSink(), format="jsonl")
+
+    # Verify capture remains usable and all workers joined cleanly after early failure.
+    recovery = io.BytesIO()
+    rep_after = prepared.write_graph_to(recovery, format="jsonl")
+    assert rep_after.complete is True
+    assert rep_after.admitted_files == 40
+
+    # 7. Flush exception and sink-raised BrokenPipeError/ValueError propagate unmodified,
+    #    while invalid graph options still raise fdu.InvalidArgumentError.
+    class FailingFlushSink:
+        def write(self, data: bytes) -> int:
+            return len(data)
+
+        def flush(self) -> None:
+            raise CustomSinkError("flush boom")
+
+    with pytest.raises(CustomSinkError, match="flush boom"):
+        small_prep.write_graph_to(FailingFlushSink(), format="jsonl")
+
+    class BrokenPipeSink:
+        def write(self, data: bytes) -> int:
+            raise BrokenPipeError("reader closed pipe")
+
+    with pytest.raises(BrokenPipeError, match="reader closed pipe"):
+        small_prep.write_graph_to(BrokenPipeSink(), format="jsonl")
+
+    with pytest.raises(fdu.InvalidArgumentError):
+        small_prep.write_graph_to(io.BytesIO(), format="jsonl", include_metrics=True)
+
+
+def test_python_structure_cache_status_and_clearing(tmp_path: Path) -> None:
+    import io
+
+    root = tmp_path / "cached_repo"
+    root.mkdir()
+    (root / "app.py").write_text("def cached_symbol():\n    return 42\n", encoding="utf-8")
+    cache_dir = tmp_path / "cache"
+
+    # Cold run writes `<key>.structure.analysis.bin` when opted in.
+    prep1 = fdu.prepare_graph(root, cache=fdu.CachePolicy.ON, cache_dir=cache_dir)
+    out1 = io.BytesIO()
+    rep1 = prep1.write_graph_to(out1, format="jsonl", use_structure_cache=True)
+    assert rep1.complete is True
+    assert rep1.admitted_files == 1
+
+    # fdu.cache_status reports ContentUnit.STRUCTURE as CURRENT!
+    status = fdu.cache_status(root, cache_dir=cache_dir)
+    assert status.state is fdu.CacheState.CURRENT
+    units = {c.unit: c for c in status.content}
+    assert fdu.ContentUnit.STRUCTURE in units
+    struct_status = units[fdu.ContentUnit.STRUCTURE]
+    assert struct_status.state is fdu.ContentState.CURRENT
+    assert struct_status.records == 1
+
+    # Warm run serves identical graph and clear_cache removes the structure sidecar!
+    prep2 = fdu.prepare_graph(root, cache=fdu.CachePolicy.AUTO, cache_dir=cache_dir)
+    out2 = io.BytesIO()
+    rep2 = prep2.write_graph_to(out2, format="jsonl", use_structure_cache=True)
+    assert rep2.admitted_files == 1
+    assert rep2.entities == rep1.entities
+
+    assert fdu.clear_cache(root, cache_dir=cache_dir) is True
+    status_after = fdu.cache_status(root, cache_dir=cache_dir)
+    assert status_after.state is fdu.CacheState.ABSENT
+    assert status_after.content == ()

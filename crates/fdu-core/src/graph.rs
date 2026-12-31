@@ -6,6 +6,7 @@
 
 mod graph_capture_token;
 mod graph_export;
+mod graph_structure_cache;
 mod graph_structure_export;
 pub(crate) mod graph_writer;
 

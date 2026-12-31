@@ -29,6 +29,10 @@ impl StructureExtractor for LeanExtractor {
         &[StructureLanguage::Lean]
     }
 
+    fn is_cacheable(&self) -> bool {
+        true
+    }
+
     fn extract(
         &self,
         language: StructureLanguage,

@@ -1,5 +1,6 @@
 """Strict downstream-consumer fixture; this file is type-checked, not executed."""
 
+import io
 from datetime import datetime
 from pathlib import Path
 
@@ -60,14 +61,32 @@ capture_snapshot: str = prepared.snapshot
 captured_report: fdu.Report = prepared.report()
 prepared.write_metadata(Path("inventory.jsonl"))
 prepared.write_metadata(Path("inventory.json"), format=fdu.Format.JSON)
+sink = io.BytesIO()
+prepared.write_metadata_to(sink, format=fdu.Format.JSONL)
 graph_limits = fdu.ExtractionLimits(max_file_bytes=4096, max_entities_per_file=64)
 graph_totals: fdu.GraphExportReport = prepared.write_graph(
     Path("code-graph.json"),
     format=fdu.Format.JSON,
+    use_structure_cache=True,
     languages=("python", "rust"),
     limits=graph_limits,
 )
-print(capture_snapshot, captured_report.scanned.files, graph_totals.entities)
+stream_totals: fdu.GraphExportReport = prepared.write_graph_to(
+    sink,
+    format=fdu.Format.JSONL,
+    include_metrics=True,
+    use_structure_cache=True,
+    languages=("python", "rust"),
+    limits=graph_limits,
+)
+struct_unit: fdu.ContentUnit = fdu.ContentUnit.STRUCTURE
+print(
+    capture_snapshot,
+    captured_report.scanned.files,
+    graph_totals.entities,
+    stream_totals.schema,
+    struct_unit,
+)
 
 registry: str = '[[kind]]\nid = "notes"\nfamily = "prose"\nextensions = ["md"]\n'
 live: opened.OpenedIndex = opened.OpenedIndex.open(

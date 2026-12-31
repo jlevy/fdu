@@ -853,6 +853,24 @@ class PreparedGraph:
         """Publish a new graph file with the captured directory and regular-file rows."""
         _call(self._inner.write_metadata, destination, format=str(format))
 
+    def write_metadata_to(
+        self,
+        destination: Any,
+        *,
+        format: Literal["json", "jsonl", Format.JSON, Format.JSONL] = "jsonl",
+    ) -> None:
+        """Stream captured directory and regular-file metadata to a borrowed binary writable sink.
+
+        ``destination`` must expose a callable binary ``write(bytes) -> int`` method (text
+        streams are rejected). ``fdu`` borrows ``destination`` for the duration of the call,
+        releases the GIL while formatting, flushes bounded chunks (at most 64 KiB each),
+        handles short writes, refuses zero-byte writes, calls ``flush()`` when present, and
+        never closes ``destination``.
+        """
+        sink_exc = _call(self._inner.write_metadata_to, destination, format=str(format))
+        if sink_exc is not None:
+            raise sink_exc
+
     def write_graph(
         self,
         destination: str | os.PathLike[str],
@@ -860,6 +878,7 @@ class PreparedGraph:
         format: Literal["json", "jsonl", Format.JSON, Format.JSONL] = "jsonl",
         include_structure: bool = True,
         include_metrics: bool = False,
+        use_structure_cache: bool = False,
         languages: Sequence[str] | None = None,
         filter: Filter | None = None,
         schema: str | None = None,
@@ -874,14 +893,17 @@ class PreparedGraph:
         ``lean`` (``lean4``). Pass ``languages`` to filter to specific dialects; note
         that ``jsx`` and ``tsx`` are distinct from ``javascript`` and ``typescript``.
         Pass ``filter`` to narrow within the capture's retained facts (negotiating
-        ``fdu.graph/2``), or ``include_metrics=True`` on a capture prepared with
-        content analysis enabled.
+        ``fdu.graph/2``), ``include_metrics=True`` on a capture prepared with content
+        analysis enabled, or ``use_structure_cache=True`` to opt in to verified-read
+        ``ContentUnit.STRUCTURE`` sidecar caching when caching is enabled on the capture.
         """
         if isinstance(languages, (str, bytes, bytearray)):
             raise TypeError("languages must be a sequence of language names, not str or bytes")
-        if not include_structure and (languages is not None or limits is not None):
+        if not include_structure and (
+            languages is not None or limits is not None or use_structure_cache
+        ):
             raise InvalidArgumentError(
-                "languages and limits cannot be set when include_structure=False"
+                "languages, limits, and use_structure_cache cannot be set when include_structure=False"
             )
         lang_list = list(languages) if languages is not None else None
         if lang_list is not None and not lang_list:
@@ -893,6 +915,7 @@ class PreparedGraph:
             format=str(format),
             include_structure=include_structure,
             include_metrics=include_metrics,
+            use_structure_cache=use_structure_cache,
             languages=lang_list,
             filter=filter_wire,
             schema=schema,
@@ -903,6 +926,63 @@ class PreparedGraph:
             max_total_entities=limits.max_total_entities if limits is not None else None,
             max_total_relations=limits.max_total_relations if limits is not None else None,
         )
+        return GraphExportReport(**values)
+
+    def write_graph_to(
+        self,
+        destination: Any,
+        *,
+        format: Literal["json", "jsonl", Format.JSON, Format.JSONL] = "jsonl",
+        include_structure: bool = True,
+        include_metrics: bool = False,
+        use_structure_cache: bool = False,
+        languages: Sequence[str] | None = None,
+        filter: Filter | None = None,
+        schema: str | None = None,
+        limits: ExtractionLimits | None = None,
+    ) -> GraphExportReport:
+        """Stream a graph (`fdu.graph/1` or negotiated `fdu.graph/2`) into a borrowed binary
+        writable sink, returning the same :class:`GraphExportReport` as :meth:`write_graph`.
+
+        ``destination`` must expose a callable binary ``write(bytes) -> int`` method (text
+        streams are rejected). ``fdu`` releases the GIL during Rust extraction and formatting,
+        writes bounded chunks (at most 64 KiB each) outside engine locks, retries short writes,
+        refuses zero-byte or non-integer writes, calls ``flush()`` when present, joins
+        extraction workers cleanly before re-raising sink exceptions, and never closes
+        ``destination``.
+        """
+        if isinstance(languages, (str, bytes, bytearray)):
+            raise TypeError("languages must be a sequence of language names, not str or bytes")
+        if not include_structure and (
+            languages is not None or limits is not None or use_structure_cache
+        ):
+            raise InvalidArgumentError(
+                "languages, limits, and use_structure_cache cannot be set when include_structure=False"
+            )
+        lang_list = list(languages) if languages is not None else None
+        if lang_list is not None and not lang_list:
+            raise InvalidArgumentError("languages must not be empty")
+        filter_wire = _filter_wire_fields(filter) if filter is not None else None
+        values, sink_exc = _call(
+            self._inner.write_graph_to,
+            destination,
+            format=str(format),
+            include_structure=include_structure,
+            include_metrics=include_metrics,
+            use_structure_cache=use_structure_cache,
+            languages=lang_list,
+            filter=filter_wire,
+            schema=schema,
+            max_file_bytes=limits.max_file_bytes if limits is not None else None,
+            max_entities_per_file=limits.max_entities_per_file if limits is not None else None,
+            max_relations_per_file=limits.max_relations_per_file if limits is not None else None,
+            max_total_files=limits.max_total_files if limits is not None else None,
+            max_total_entities=limits.max_total_entities if limits is not None else None,
+            max_total_relations=limits.max_total_relations if limits is not None else None,
+        )
+        if sink_exc is not None:
+            raise sink_exc
+        assert values is not None
         return GraphExportReport(**values)
 
 

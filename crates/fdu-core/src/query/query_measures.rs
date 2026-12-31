@@ -72,7 +72,7 @@ const _: () = assert!(
 
 const fn enabled_sum_mask(analysis: AnalysisSet) -> u16 {
     let mut mask = 0u16;
-    if analysis.is_enabled() {
+    if analysis.includes_lines() {
         mask |= LINES_SUM_MASK;
     }
     if analysis.includes_code() {
@@ -479,6 +479,7 @@ impl FileValues {
                     }
                     record.words.as_ref().map(AnalyzerOutcome::coverage)
                 }
+                ContentUnit::Structure => None,
             };
         }
         while active_mask != 0 {
@@ -946,11 +947,12 @@ mod tests {
         );
         let row = tallies.finish(root, true).expect("row");
         let metrics = row.metrics.expect("metrics");
-        for unit in ContentUnit::ALL {
-            let coverage = metrics.all.coverage(*unit).expect("requested unit");
+        for unit in AnalysisSet::ALL.units() {
+            let coverage = metrics.all.coverage(unit).expect("requested unit");
             assert_eq!((coverage.measured_files, coverage.missing_records), (0, 1));
             assert_eq!(coverage.outcomes().count(), 0);
         }
+        assert_eq!(metrics.all.coverage(ContentUnit::Structure), None);
         assert_eq!(metrics.all.files, 1);
         assert_eq!(metrics.all.metric("physical_lines"), None);
         assert_eq!(metrics.unignored, Some(metrics.all));

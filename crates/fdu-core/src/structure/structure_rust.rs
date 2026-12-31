@@ -154,6 +154,10 @@ impl StructureExtractor for RustExtractor {
         &[StructureLanguage::Rust]
     }
 
+    fn is_cacheable(&self) -> bool {
+        true
+    }
+
     fn extract(
         &self,
         language: StructureLanguage,

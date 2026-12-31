@@ -72,6 +72,8 @@ pub const CODE_SLOC: AnalyzerId = AnalyzerId("code-sloc-v1");
 pub const TEXT_LOGICAL: AnalyzerId = AnalyzerId("text-logical-v1");
 /// Reader-visible Markdown prose analyzer.
 pub const MARKDOWN_PROSE: AnalyzerId = AnalyzerId("markdown-prose-v1");
+/// Code-structure declaration and relation analyzer.
+pub const CODE_STRUCTURE: AnalyzerId = AnalyzerId("code-structure-v1");
 
 /// The single registry of content metric names, owners, and definitions.
 pub const METRICS: &[MetricDef] = &[
@@ -180,7 +182,9 @@ impl AnalysisSet {
     const LINES: u8 = 1 << 0;
     const CODE: u8 = 1 << 1;
     const WORDS: u8 = 1 << 2;
-    const KNOWN: u8 = Self::LINES | Self::CODE | Self::WORDS;
+    const STRUCTURE: u8 = 1 << 3;
+    const METRICS_KNOWN: u8 = Self::LINES | Self::CODE | Self::WORDS;
+    const KNOWN: u8 = Self::LINES | Self::CODE | Self::WORDS | Self::STRUCTURE;
 
     /// Open no file; preserve the metadata-only behavior.
     pub const NONE: Self = Self(0);
@@ -190,6 +194,8 @@ impl AnalysisSet {
     pub const CODE_ONLY: Self = Self(Self::LINES | Self::CODE);
     /// Word unit, including its shared line pass.
     pub const WORDS_ONLY: Self = Self(Self::LINES | Self::WORDS);
+    /// Structure unit alone (independent of line/code/word metrics).
+    pub(crate) const STRUCTURE_ONLY: Self = Self(Self::STRUCTURE);
     /// The released metrics preset: lines, code, and words.
     ///
     /// Keep this bitset fixed when adding registered analyzers. Existing requests
@@ -219,6 +225,11 @@ impl AnalysisSet {
         self.0 != 0
     }
 
+    /// Whether physical-line and raw-word metrics are requested.
+    pub const fn includes_lines(self) -> bool {
+        self.0 & Self::LINES != 0
+    }
+
     /// Whether standard SLOC is requested.
     pub const fn includes_code(self) -> bool {
         self.0 & Self::CODE != 0
@@ -227,6 +238,11 @@ impl AnalysisSet {
     /// Whether logical and visible word metrics are requested.
     pub const fn includes_words(self) -> bool {
         self.0 & Self::WORDS != 0
+    }
+
+    /// Whether code-structure extraction is requested.
+    pub const fn includes_structure(self) -> bool {
+        self.0 & Self::STRUCTURE != 0
     }
 
     /// Whether this request includes every unit in `other`.
@@ -363,7 +379,7 @@ impl AnalysisSet {
     /// Requested analyzers in canonical order, as the CLI and reports spell them.
     pub fn labels(self) -> Vec<&'static str> {
         let mut labels = Vec::new();
-        if self.0 & Self::LINES != 0 {
+        if self.includes_lines() {
             labels.push("lines");
         }
         if self.includes_code() {
@@ -371,6 +387,9 @@ impl AnalysisSet {
         }
         if self.includes_words() {
             labels.push("words");
+        }
+        if self.includes_structure() {
+            labels.push("structure");
         }
         labels
     }
@@ -380,14 +399,14 @@ enum_with_declared_variants! {
     /// One analyzer unit: the outcomes a content record holds for one analyzer of an
     /// [`AnalysisSet`], and the unit a content sidecar keeps one record set for.
     ///
-    /// `lines` is the shared pass every other unit runs on top of, so its set also holds what
-    /// every unit shares: a record's apparent bytes and its content detection. A record of a
-    /// request is the composition of one record per unit it requests, joined on path and
-    /// fingerprint.
+    /// `lines` is the shared pass every other metrics unit runs on top of, so its set also
+    /// holds what every metrics unit shares: a record's apparent bytes and its content
+    /// detection. `structure` is an independent sidecar holding verified per-file
+    /// code-structure extraction records.
     ///
-    /// Non-exhaustive, because the code-structure plan adds units (`structure`, then entity
-    /// metrics), so each is an additive change: a match outside this crate names the units
-    /// it acts on and handles the rest as a group, and labels any with [`Self::label`].
+    /// Non-exhaustive, because later builds may add units (such as entity metrics), so each
+    /// is an additive change: a match outside this crate names the units it acts on and
+    /// handles the rest as a group, and labels any with [`Self::label`].
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
     #[non_exhaustive]
     pub enum ContentUnit {
@@ -397,6 +416,8 @@ enum_with_declared_variants! {
         Code,
         /// Logical and reader-visible words.
         Words,
+        /// Per-file code-structure declarations and written relationships.
+        Structure,
     }
 }
 
@@ -420,6 +441,7 @@ impl ContentUnit {
             Self::Lines => "lines",
             Self::Code => "code",
             Self::Words => "words",
+            Self::Structure => "structure",
         }
     }
 
@@ -428,13 +450,14 @@ impl ContentUnit {
         Self::ALL.iter().copied().find(|unit| unit.label() == label)
     }
 
-    /// The analyzer set a run of this unit alone requests: the unit with the shared lines
-    /// pass every unit runs on, so `code` is `lines,code`.
+    /// The analyzer set a run of this unit alone requests: metrics units include the shared
+    /// lines pass (`code` is `lines,code`); `structure` stands alone.
     pub const fn set(self) -> AnalysisSet {
         match self {
             Self::Lines => AnalysisSet::LINES_ONLY,
             Self::Code => AnalysisSet::CODE_ONLY,
             Self::Words => AnalysisSet::WORDS_ONLY,
+            Self::Structure => AnalysisSet::STRUCTURE_ONLY,
         }
     }
 
@@ -443,6 +466,7 @@ impl ContentUnit {
             Self::Lines => AnalysisSet::LINES,
             Self::Code => AnalysisSet::CODE,
             Self::Words => AnalysisSet::WORDS,
+            Self::Structure => AnalysisSet::STRUCTURE,
         }
     }
 }
@@ -493,10 +517,16 @@ impl ContentUnits {
         ContentUnit::ALL.iter().copied().filter(move |unit| self.contains(*unit))
     }
 
-    /// The analyzer set a run of these units requests: these units, with the shared lines
-    /// pass every unit runs on. Empty for no unit.
+    /// The analyzer set a run of these units requests: metrics units include the shared
+    /// lines pass every metrics unit runs on. Empty for no unit.
     pub(crate) const fn run(self) -> AnalysisSet {
-        if self.0 == 0 { AnalysisSet::NONE } else { AnalysisSet(self.0 | AnalysisSet::LINES) }
+        if self.0 == 0 {
+            AnalysisSet::NONE
+        } else if self.0 & AnalysisSet::METRICS_KNOWN != 0 {
+            AnalysisSet(self.0 | AnalysisSet::LINES)
+        } else {
+            AnalysisSet(self.0)
+        }
     }
 }
 
@@ -593,7 +623,7 @@ impl ContentProvenance {
     pub fn for_request(request: AnalysisRequest, type_rules_fingerprint: u64) -> Self {
         const VERSION_ONE: AnalyzerVersion = AnalyzerVersion(1);
         let mut analyzers = Vec::new();
-        if request.profile.is_enabled() {
+        if request.profile.includes_lines() {
             analyzers.push((CONTENT_BASIC, VERSION_ONE));
         }
         if request.profile.includes_code() {
@@ -607,6 +637,9 @@ impl ContentProvenance {
             // 2: a Markdown file over the exact bound is counted as plain text and its
             // record says so (fdu-b2qz); a record from 1 held the rendered count.
             analyzers.push((MARKDOWN_PROSE, AnalyzerVersion(2)));
+        }
+        if request.profile.includes_structure() {
+            analyzers.push((CODE_STRUCTURE, VERSION_ONE));
         }
         Self {
             type_rules_fingerprint,
@@ -1166,8 +1199,8 @@ mod tests {
             assert!(unit.set().units().any(|requested| requested == unit), "{unit:?}");
         }
         let labels: Vec<&str> = ContentUnit::ALL.iter().map(|unit| unit.label()).collect();
-        assert_eq!(labels, ["lines", "code", "words"]);
-        assert_eq!(ContentUnit::from_label("structure"), None, "a later build's unit");
+        assert_eq!(labels, ["lines", "code", "words", "structure"]);
+        assert_eq!(ContentUnit::from_label("entities"), None, "a later build's unit");
     }
 
     #[test]

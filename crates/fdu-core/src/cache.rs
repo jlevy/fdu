@@ -1600,16 +1600,16 @@ mod tests {
         image.extend_from_slice(b"a later build's set");
         let mut pairs = Vec::new();
         for (snapshot, later) in [
-            (layout_name(1), "0000000000000001.structure.analysis.bin"),
-            (layout_name(2), "0000000000000002.structure.analysis.bin"),
-            ("explicit".to_owned(), "explicit.structure.derived.bin"),
+            (layout_name(1), "0000000000000001.entities.analysis.bin"),
+            (layout_name(2), "0000000000000002.entities.analysis.bin"),
+            ("explicit".to_owned(), "explicit.entities.derived.bin"),
         ] {
             let (snapshot, later) = (cache.path().join(snapshot), cache.path().join(later));
             seed(tree.path(), &snapshot);
             std::fs::write(&later, &image).expect("a later build's sidecar");
             let status = cache_status(&snapshot).expect("status");
             assert_eq!(status.content.len(), 1, "paired with its snapshot: {status:?}");
-            assert_eq!(status.content[0].unit, Some(SidecarUnit::Unknown("structure".into())));
+            assert_eq!(status.content[0].unit, Some(SidecarUnit::Unknown("entities".into())));
             assert_eq!(status.content_bytes(), Some(image.len() as u64));
             assert_eq!(
                 status.content[0].state,
@@ -1691,9 +1691,11 @@ mod tests {
         };
         open(tree.path(), &config).expect("seed analyzed cache");
         let paths = CachePaths::from_metadata(&snapshot);
-        let sidecars =
-            ContentUnit::ALL.iter().map(|&unit| paths.analysis(unit)).collect::<Vec<_>>();
-        assert!(sidecars.iter().all(|sidecar| sidecar.exists()), "every unit's set");
+        let sidecars = crate::content::AnalysisSet::ALL
+            .units()
+            .map(|unit| paths.analysis(unit))
+            .collect::<Vec<_>>();
+        assert!(sidecars.iter().all(|sidecar| sidecar.exists()), "every metrics unit's set");
 
         let mode = |mode| {
             std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(mode))
@@ -1707,7 +1709,8 @@ mod tests {
         let status = status.expect("status");
         assert!(matches!(status.state, CacheState::Current(_)), "{status:?}");
         let units = status.content.iter().map(|content| content.unit.clone()).collect::<Vec<_>>();
-        let known = ContentUnit::ALL.iter().map(|&unit| Some(SidecarUnit::Known(unit)));
+        let known =
+            crate::content::AnalysisSet::ALL.units().map(|unit| Some(SidecarUnit::Known(unit)));
         assert_eq!(units, known.collect::<Vec<_>>());
         assert!(cleared.expect("clear"), "removed");
         assert!(!snapshot.exists());
@@ -1793,6 +1796,7 @@ mod tests {
             (ContentUnit::Lines, "cache/0123456789abcdef.lines.analysis.bin"),
             (ContentUnit::Code, "cache/0123456789abcdef.code.analysis.bin"),
             (ContentUnit::Words, "cache/0123456789abcdef.words.analysis.bin"),
+            (ContentUnit::Structure, "cache/0123456789abcdef.structure.analysis.bin"),
         ] {
             assert_eq!(conventional.analysis(unit), Path::new(name));
         }

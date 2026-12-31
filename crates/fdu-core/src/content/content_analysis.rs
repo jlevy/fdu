@@ -778,6 +778,32 @@ pub(crate) fn read_verified_source_into(
     (Ok(()), bytes_read)
 }
 
+/// Verify that `candidate` still exists on disk as a readable regular file matching its
+/// captured 40-byte [`Fingerprint`] (`dev`, `inode`, `size`, `mtime_ns`, `ctime_ns`) and
+/// `limit`, without reading the file body.
+///
+/// Used on `ContentUnit::Structure` sidecar cache hits so a file edited, replaced,
+/// deleted, converted to a symlink/FIFO, or stripped of read permissions between
+/// `prepare_capture()` and `write_graph()` never serves stale cached declarations.
+pub(crate) fn verify_source_identity(
+    candidate: &AnalysisCandidate,
+    limit: usize,
+) -> Result<(), VerifiedSourceRefusal> {
+    if candidate.attrs.size > u64::try_from(limit).unwrap_or(u64::MAX) {
+        return Err(VerifiedSourceRefusal::ByteLimit);
+    }
+    crate::counters::bump(|c| c.file_opens += 1);
+    let file = open_capture_file(&candidate.absolute_path)
+        .map_err(|_| VerifiedSourceRefusal::Unavailable(CoverageReason::IoError))?;
+    let (observed, regular) = file
+        .observation::<true>()
+        .map_err(|_| VerifiedSourceRefusal::Unavailable(CoverageReason::IoError))?;
+    if observed != candidate.attrs.fingerprint() || !regular {
+        return Err(VerifiedSourceRefusal::Unavailable(CoverageReason::ChangedDuringRead));
+    }
+    Ok(())
+}
+
 fn analyze_open_file<const CAPTURE: bool, Output>(
     types: &TypeRegistry,
     candidate: &AnalysisCandidate,

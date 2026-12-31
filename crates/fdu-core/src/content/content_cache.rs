@@ -35,7 +35,8 @@ use super::{
 };
 
 pub(crate) const MAGIC: &[u8; 8] = b"FDUCTNT\0";
-const TRAILER: &[u8; 8] = b"FDUCTEND";
+pub(crate) const SIDECAR_TRAILER: &[u8; 8] = b"FDUCTEND";
+const TRAILER: &[u8; 8] = SIDECAR_TRAILER;
 /// On-disk format version. Bump on any layout change or any change to what a record means;
 /// a sidecar of another version is a clean miss.
 ///
@@ -54,7 +55,8 @@ const TRAILER: &[u8; 8] = b"FDUCTEND";
 /// snapshot's prologue gives it, and the content tier identity after the path encoding:
 /// the entry tier the records were analyzed over, which holds their type rules, then the
 /// analyzer set, the options fingerprint, and the analyzers.
-const FORMAT_VERSION: u32 = 9;
+pub(crate) const SIDECAR_FORMAT_VERSION: u32 = 9;
+const FORMAT_VERSION: u32 = SIDECAR_FORMAT_VERSION;
 /// The first format that names each sidecar for its unit. Every earlier one kept every
 /// unit in one sidecar under the snapshot's unlabelled name, so a sidecar's version says
 /// which of the two names it was written under.
@@ -374,6 +376,7 @@ fn estimated_unit_bytes(
             ContentUnit::Words => {
                 1_u64 + if record.words.and_then(AnalyzerOutcome::value).is_some() { 64 } else { 0 }
             }
+            ContentUnit::Structure => 0,
         };
         total = total.saturating_add(44).saturating_add(path_bytes).saturating_add(payload);
         if total >= limits.bytes {
@@ -740,6 +743,7 @@ impl Slot {
             ContentUnit::Lines => self.lines.is_some(),
             ContentUnit::Code => self.code.is_some(),
             ContentUnit::Words => self.words.is_some(),
+            ContentUnit::Structure => false,
         }
     }
 
@@ -758,6 +762,7 @@ impl Slot {
             ContentUnit::Lines => self.lines = None,
             ContentUnit::Code => self.code = None,
             ContentUnit::Words => self.words = None,
+            ContentUnit::Structure => {}
         }
     }
 
@@ -1118,8 +1123,55 @@ fn put_unit_record(
         ContentUnit::Words => {
             put_outcome(buffer, record.words.ok_or_else(missing)?, put_word_metrics);
         }
+        ContentUnit::Structure => {
+            return Err(Error::Snapshot(
+                "structure unit records are persisted by the structure sidecar writer".into(),
+            ));
+        }
     }
     Ok(())
+}
+
+pub(crate) fn put_sidecar_identity(
+    buffer: &mut Vec<u8>,
+    identity: &ContentTierIdentity,
+) -> Result<()> {
+    put_identity(buffer, identity)
+}
+
+pub(crate) fn read_sidecar_identity(
+    remaining: &mut &[u8],
+    engine: u64,
+) -> Option<ContentTierIdentity> {
+    let mut reader = Reader::new(remaining);
+    let identity = read_identity(&mut reader, engine)?;
+    *remaining = reader.remaining;
+    Some(identity)
+}
+
+pub(crate) fn put_sidecar_fingerprint(buffer: &mut Vec<u8>, value: Fingerprint) {
+    put_fingerprint(buffer, value);
+}
+
+pub(crate) fn read_sidecar_fingerprint(remaining: &mut &[u8]) -> Option<Fingerprint> {
+    let mut reader = Reader::new(remaining);
+    let fp = read_fingerprint(&mut reader)?;
+    *remaining = reader.remaining;
+    Some(fp)
+}
+
+pub(crate) fn check_sidecar_integrity(image: &[u8]) -> Option<&[u8]> {
+    integrity_payload(image)
+}
+
+pub(crate) fn read_sidecar_image(path: &Path) -> Result<Option<Vec<u8>>> {
+    read_unit_image(path)
+}
+
+pub(crate) fn sidecar_path_stays_inside_root(path: &Path) -> bool {
+    path.components().all(|component| {
+        matches!(component, std::path::Component::Normal(_) | std::path::Component::CurDir)
+    })
 }
 
 /// Write the content tier identity after the prologue and path encoding: the entry tier's
@@ -1214,6 +1266,7 @@ fn read_unit_record<'a>(
         }
         ContentUnit::Code => UnitPart::Code(read_outcome(reader, read_code_metrics)?),
         ContentUnit::Words => UnitPart::Words(read_outcome(reader, read_word_metrics)?),
+        ContentUnit::Structure => return None,
     };
     stream.remaining = stream.remaining.saturating_sub(1);
     Some((relative_path, fingerprint, part))
@@ -1467,6 +1520,7 @@ fn read_analyzers(reader: &mut Reader<'_>) -> Option<Vec<(AnalyzerId, AnalyzerVe
             "code-sloc-v1" => super::CODE_SLOC,
             "text-logical-v1" => super::TEXT_LOGICAL,
             "markdown-prose-v1" => super::MARKDOWN_PROSE,
+            "code-structure-v1" => super::CODE_STRUCTURE,
             _ => return None,
         };
         analyzers.push((known, AnalyzerVersion(reader.u16()?)));
@@ -1667,6 +1721,18 @@ impl<'a> Reader<'a> {
 
     fn is_empty(&self) -> bool {
         self.remaining.is_empty()
+    }
+}
+
+#[cfg_attr(unix, allow(clippy::unnecessary_wraps))]
+pub(crate) fn decode_sidecar_os_string(bytes: &[u8]) -> Option<OsString> {
+    #[cfg(unix)]
+    {
+        Some(decode_os_string(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        decode_os_string(bytes)
     }
 }
 
@@ -2372,7 +2438,8 @@ mod tests {
         // Without a lines set, no other unit's record can be composed, so the warning says
         // the files are read again for every unit.
         assert!(error.to_string().contains("again for every unit"), "{error}");
-        for &unit in ContentUnit::ALL {
+        let metrics_units: Vec<ContentUnit> = AnalysisSet::ALL.units().collect();
+        for &unit in &metrics_units {
             assert!(!sidecar(&cache, unit).exists(), "{unit:?} is not written");
             let named = format!("{} set holds 2 records, over its limit of 1", unit.label());
             assert!(error.to_string().contains(&named), "{named} in {error}");
@@ -2384,15 +2451,14 @@ mod tests {
 
         save_content_cache(&index, &cache).expect("within the shipped bounds");
         let size = |unit| fs::metadata(sidecar(&cache, unit)).expect("written").len();
-        let smallest =
-            ContentUnit::ALL.iter().copied().min_by_key(|unit| size(*unit)).expect("one");
+        let smallest = metrics_units.iter().copied().min_by_key(|unit| size(*unit)).expect("one");
         let bound = SetLimits { bytes: size(smallest), ..SetLimits::SHIPPED };
-        for &unit in ContentUnit::ALL {
+        for &unit in &metrics_units {
             fs::remove_file(sidecar(&cache, unit)).expect("start over");
         }
         let error = save_units_within(&index, &cache, every, bound).expect_err("bounded");
         assert!(sidecar(&cache, smallest).exists(), "the set within its bound is written");
-        for unit in ContentUnit::ALL.iter().copied().filter(|unit| *unit != smallest) {
+        for unit in metrics_units.iter().copied().filter(|unit| *unit != smallest) {
             assert!(!sidecar(&cache, unit).exists(), "{unit:?} is not written");
             let named = format!("{} set exceeds its limit of {} bytes", unit.label(), bound.bytes);
             assert!(error.to_string().contains(&named), "{named} in {error}");

@@ -10474,14 +10474,15 @@ mod tests {
         let metrics = src.metrics().expect("metrics");
         assert_eq!((metrics.all.files, metrics.all.metric("code_lines")), (2, Some(1)));
         assert_eq!(metrics.unignored, Some(metrics.all));
-        for unit in ContentUnit::ALL {
-            let coverage = metrics.all.coverage(*unit).expect("enabled unit");
+        for unit in AnalysisSet::ALL.units() {
+            let coverage = metrics.all.coverage(unit).expect("enabled unit");
             assert_eq!((coverage.measured_files, coverage.missing_records), (1, 0));
             assert_eq!(
                 coverage.outcomes().collect::<BTreeMap<_, _>>(),
                 BTreeMap::from([(CoverageReason::Analyzed, 1), (CoverageReason::InvalidUtf8, 1)])
             );
         }
+        assert_eq!(metrics.all.coverage(ContentUnit::Structure), None);
         assert!(src.estimates().expect("words").all.metric("logical_words").is_some());
         assert_eq!(src.type_mix().expect("mix").others.expect("remainder").metrics, *metrics);
         let Section::Tree { root: Some(tree), .. } = &answer.sections[1] else { panic!("tree") };

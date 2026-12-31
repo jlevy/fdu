@@ -1131,6 +1131,9 @@ pub struct PreparedCapture {
     snapshot: crate::graph::CaptureToken,
     request: RootsRequest,
     indexes: Vec<std::sync::Arc<crate::Index>>,
+    cache_policy: CachePolicy,
+    stale_ok: bool,
+    cache_paths: Vec<Option<std::path::PathBuf>>,
     pending: PendingSave,
     performance: Vec<PerformanceSummary>,
 }
@@ -1145,13 +1148,33 @@ impl PreparedCapture {
         for (root, index) in request.roots().into_iter().zip(&indexes) {
             assert_eq!(root.path.as_path(), index.root_path());
         }
+        let cache_paths = vec![None; indexes.len()];
         Self {
             snapshot: crate::graph::CaptureToken::new().expect("fixture capture identity"),
             request,
             indexes,
+            cache_policy: CachePolicy::Off,
+            stale_ok: false,
+            cache_paths,
             pending: PendingSave::none(),
             performance: Vec::new(),
         }
+    }
+
+    /// Cache policy that governed this capture.
+    pub(crate) const fn cache_policy(&self) -> CachePolicy {
+        self.cache_policy
+    }
+
+    /// Whether this capture was prepared in read-only `--stale-ok` mode.
+    pub(crate) const fn stale_ok(&self) -> bool {
+        self.stale_ok
+    }
+
+    /// Resolved snapshot cache path for the root at `report_position` (`request` order), if
+    /// caching was enabled and a cache location was configured.
+    pub(crate) fn root_cache_path(&self, report_position: usize) -> Option<&Path> {
+        self.cache_paths.get(report_position).and_then(Option::as_deref)
     }
 
     /// Opaque identity of the immutable retained facts held by this preparation.
@@ -1232,7 +1255,7 @@ pub fn prepare_capture(request: &RootsRequest, delivery: &Delivery) -> Result<Pr
     let RootsRun { states, pending, performance, .. } =
         run_roots(request, delivery, InventoryRequirement::Full, false, None)?;
     validate_state_roots(&states, request.roots())?;
-    let indexes = states
+    let indexes: Vec<std::sync::Arc<crate::Index>> = states
         .into_iter()
         .map(|state| {
             let RootState::Full(index) = state else {
@@ -1241,6 +1264,15 @@ pub fn prepare_capture(request: &RootsRequest, delivery: &Delivery) -> Result<Pr
             index
         })
         .collect();
+    let cache_paths = if delivery.cache == CachePolicy::Off {
+        vec![None; indexes.len()]
+    } else {
+        request
+            .roots()
+            .into_iter()
+            .map(|root| delivery.for_root(&root.path).ok().and_then(|d| d.cache_path))
+            .collect()
+    };
     let snapshot = match crate::graph::CaptureToken::new() {
         Ok(snapshot) => snapshot,
         Err(error) => {
@@ -1248,7 +1280,16 @@ pub fn prepare_capture(request: &RootsRequest, delivery: &Delivery) -> Result<Pr
             return Err(error);
         }
     };
-    Ok(PreparedCapture { snapshot, request: request.clone(), indexes, pending, performance })
+    Ok(PreparedCapture {
+        snapshot,
+        request: request.clone(),
+        indexes,
+        cache_policy: delivery.cache,
+        stale_ok: delivery.stale_ok,
+        cache_paths,
+        pending,
+        performance,
+    })
 }
 
 /// Entries a pooled attempt at one of many roots may list on its one worker, the root not

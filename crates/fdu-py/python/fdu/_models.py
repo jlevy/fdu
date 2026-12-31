@@ -303,6 +303,7 @@ class ContentUnit(StrEnum):
     LINES = "lines"
     CODE = "code"
     WORDS = "words"
+    STRUCTURE = "structure"
 
 
 class StaleReason(StrEnum):
@@ -2062,7 +2063,7 @@ class ContentTierIdentity:
     """
 
     entries: EntryTierIdentity
-    analyze: tuple[Analysis, ...]
+    analyze: tuple[Analysis | ContentUnit, ...]
     options_fingerprint: int
     analyzers: tuple[Analyzer, ...]
 
@@ -2201,13 +2202,21 @@ def _content_unit(label: str) -> ContentUnit | str:
         return label
 
 
+def _tier_analyze_member(label: str) -> Analysis | ContentUnit:
+    """Decode one analyzer-set label inside a sidecar's ContentTierIdentity."""
+    try:
+        return Analysis(label)
+    except ValueError:
+        return ContentUnit(label)
+
+
 def _content_status(value: Mapping[str, Any]) -> ContentStatus:
     raw_identity = value.get("identity")
     identity = None
     if raw_identity is not None:
         identity = ContentTierIdentity(
             entries=_entry_tier_identity(raw_identity["entries"]),
-            analyze=tuple(Analysis(str(name)) for name in raw_identity["analyze"]),
+            analyze=tuple(_tier_analyze_member(str(name)) for name in raw_identity["analyze"]),
             options_fingerprint=int(raw_identity["options_fingerprint"]),
             analyzers=tuple(
                 Analyzer(str(item["id"]), int(item["version"]))

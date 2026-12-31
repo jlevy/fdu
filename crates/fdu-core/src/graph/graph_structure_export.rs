@@ -13,13 +13,16 @@ use super::graph_export::{
     EntryKeyCache, MetricsCoverageAccumulator, V2FileFields, V2HeaderProjection, emit_entry,
     emit_entry_v2, write_header,
 };
+use super::graph_structure_cache::{
+    CachedStructureOutcome, StructureCacheStore, StructurePerFilePolicy, StructureRecordKey,
+};
 use super::graph_writer::{GraphSchemaVersion, GraphWriter, Record};
 use super::{GraphEncoding, GraphWriteStatus, InventoryEntry};
 use crate::Attrs;
 use crate::classify::TypeRegistry;
 use crate::content::{
     AnalysisCandidate, AnalysisSet, CoverageReason, VerifiedSourceRefusal,
-    read_verified_source_into,
+    read_verified_source_into, verify_source_identity,
 };
 use crate::emit::{Event, Scalar, Shape, Sink};
 use crate::index::EntryId;
@@ -31,7 +34,7 @@ use crate::structure::{
     ByteSpan, ExtractionLimits, FileOutcome, FileStructure, RelationKind, StructureEntity,
     StructureExtractor, StructureLanguage, StructureRegistry, enforce_per_file_limits,
 };
-use crate::{EntryKind, PreparedCapture};
+use crate::{CachePolicy, EntryKind, Fingerprint, PreparedCapture};
 
 /// Upper bound on cumulative buffered edge target bytes held in memory during one export.
 const MAX_TOTAL_EDGE_BYTES: usize = 64 * 1024 * 1024;
@@ -103,6 +106,10 @@ pub struct GraphExportOptions {
     /// unfiltered metadata/structure exports and `fdu.graph/2` for filtered or
     /// metric-enriched exports.
     pub schema_version: Option<GraphSchemaVersion>,
+    /// When true (and the capture has a configured cache policy other than `Off`), read and
+    /// update per-root `ContentUnit::Structure` sidecars (`<key>.structure.analysis.bin`)
+    /// for cacheable extractors with verified-read checks on hits. Defaults to `false`.
+    pub use_structure_cache: bool,
 }
 
 impl Default for GraphExportOptions {
@@ -121,6 +128,7 @@ impl GraphExportOptions {
             limits: ExtractionLimits::default(),
             filter: None,
             schema_version: None,
+            use_structure_cache: false,
         }
     }
 
@@ -133,6 +141,7 @@ impl GraphExportOptions {
             limits: ExtractionLimits::default(),
             filter: None,
             schema_version: None,
+            use_structure_cache: false,
         }
     }
 
@@ -171,6 +180,13 @@ impl GraphExportOptions {
         self
     }
 
+    /// Opt in to reading and persisting per-root `ContentUnit::Structure` sidecars.
+    #[must_use]
+    pub const fn with_structure_cache(mut self, enabled: bool) -> Self {
+        self.use_structure_cache = enabled;
+        self
+    }
+
     /// Validate options against an active [`StructureRegistry`] before streaming.
     ///
     /// Rejects structure options attached to metadata-only exports, empty language
@@ -192,9 +208,13 @@ impl GraphExportOptions {
                 .to_owned());
         }
         if !self.include_structure {
-            if self.languages.is_some() || self.limits != ExtractionLimits::default() {
+            if self.languages.is_some()
+                || self.limits != ExtractionLimits::default()
+                || self.use_structure_cache
+            {
                 return Err(
-                    "languages and limits cannot be set when include_structure is false".to_owned()
+                    "languages, limits, and structure cache cannot be set when include_structure is false"
+                        .to_owned(),
                 );
             }
             return Ok(());
@@ -632,6 +652,7 @@ fn active_producers<'a>(
 
 struct ExtractionTask<'a> {
     slot: usize,
+    root_idx: usize,
     /// The file's size, as the parallel window and queue count it: zero when it exceeds
     /// `max_file_bytes` and is refused before it is read. The serial path does not use it.
     source_bytes: usize,
@@ -640,8 +661,10 @@ struct ExtractionTask<'a> {
     language: StructureLanguage,
 }
 
+type StructureCacheUpdate = (usize, StructureRecordKey, Fingerprint, CachedStructureOutcome);
+
 enum WorkerResult {
-    Done(usize, FileOutcome),
+    Done(usize, FileOutcome, Option<Box<StructureCacheUpdate>>),
     Panicked,
 }
 
@@ -995,6 +1018,78 @@ impl ExportEmitState {
     }
 }
 
+fn refusal_to_outcome(refusal: VerifiedSourceRefusal) -> FileOutcome {
+    match refusal {
+        VerifiedSourceRefusal::ByteLimit | VerifiedSourceRefusal::Allocation => {
+            FileOutcome::Capped("file exceeded max_file_bytes".to_owned())
+        }
+        VerifiedSourceRefusal::Unavailable(
+            reason @ (CoverageReason::InvalidUtf8
+            | CoverageReason::UnsupportedEncoding
+            | CoverageReason::Binary
+            | CoverageReason::Unsupported),
+        ) => FileOutcome::Unsupported(reason.as_str().to_owned()),
+        VerifiedSourceRefusal::Unavailable(reason) => {
+            FileOutcome::IoError(reason.as_str().to_owned())
+        }
+    }
+}
+
+fn extract_with_optional_cache(
+    root_caches: &[Option<StructureCacheStore>],
+    task: &ExtractionTask<'_>,
+    registry: &StructureRegistry,
+    limits: &ExtractionLimits,
+    source_buf: &mut Vec<u8>,
+    #[cfg(feature = "structure")] rust_worker: &mut RustParserWorker,
+    #[cfg(feature = "structure")] js_ts_worker: &mut JsTsWorker,
+) -> (FileOutcome, Option<StructureCacheUpdate>) {
+    let root_cache = root_caches.get(task.root_idx).and_then(Option::as_ref);
+    let cacheable_extractor = root_cache
+        .and_then(|_| registry.extractor_for(task.language))
+        .filter(|ext| ext.is_cacheable());
+    if let (Some(store), Some(extractor)) = (root_cache, cacheable_extractor) {
+        let key = StructureRecordKey {
+            relative_path: task.candidate.relative_path.clone(),
+            language: task.language,
+            producer_id: extractor.id().to_owned(),
+            producer_version: extractor.version(),
+            policy: StructurePerFilePolicy::from_limits(limits),
+        };
+        let fp = task.candidate.attrs.fingerprint();
+        if let Some(cached) = store.get(&key, fp) {
+            return match verify_source_identity(&task.candidate, limits.max_file_bytes) {
+                Ok(()) => (cached.to_file_outcome(), None),
+                Err(refusal) => (refusal_to_outcome(refusal), None),
+            };
+        }
+        let outcome = run_extraction_task(
+            task,
+            registry,
+            limits,
+            source_buf,
+            #[cfg(feature = "structure")]
+            rust_worker,
+            #[cfg(feature = "structure")]
+            js_ts_worker,
+        );
+        let update = CachedStructureOutcome::from_file_outcome(&outcome)
+            .map(|cached| (task.root_idx, key, fp, cached));
+        return (outcome, update);
+    }
+    let outcome = run_extraction_task(
+        task,
+        registry,
+        limits,
+        source_buf,
+        #[cfg(feature = "structure")]
+        rust_worker,
+        #[cfg(feature = "structure")]
+        js_ts_worker,
+    );
+    (outcome, None)
+}
+
 fn run_extraction_task(
     task: &ExtractionTask<'_>,
     registry: &StructureRegistry,
@@ -1028,18 +1123,7 @@ fn run_extraction_task(
                 }
             }
         }
-        Err(VerifiedSourceRefusal::ByteLimit | VerifiedSourceRefusal::Allocation) => {
-            FileOutcome::Capped("file exceeded max_file_bytes".to_owned())
-        }
-        Err(VerifiedSourceRefusal::Unavailable(
-            reason @ (CoverageReason::InvalidUtf8
-            | CoverageReason::UnsupportedEncoding
-            | CoverageReason::Binary
-            | CoverageReason::Unsupported),
-        )) => FileOutcome::Unsupported(reason.as_str().to_owned()),
-        Err(VerifiedSourceRefusal::Unavailable(reason)) => {
-            FileOutcome::IoError(reason.as_str().to_owned())
-        }
+        Err(refusal) => refusal_to_outcome(refusal),
     };
     source_buf.clear();
     if source_buf.capacity() > MAX_RETAINED_SOURCE_BUFFER_BYTES {
@@ -1144,6 +1228,23 @@ fn write_structure_capture_resolved(
     let include_metrics = options.include_metrics;
     let content_analysis = resolved.content_analysis;
 
+    let roots = inventory.roots();
+    let cache_enabled = include_structure
+        && options.use_structure_cache
+        && capture.cache_policy() != CachePolicy::Off;
+    let root_caches: Vec<Option<StructureCacheStore>> = roots
+        .iter()
+        .map(|root| {
+            if !cache_enabled {
+                return None;
+            }
+            let snap = capture.root_cache_path(root.report_position)?;
+            Some(StructureCacheStore::load(root.index(), snap))
+        })
+        .collect();
+    let mut root_updates: Vec<Vec<(StructureRecordKey, Fingerprint, CachedStructureOutcome)>> =
+        (0..roots.len()).map(|_| Vec::new()).collect();
+
     if workers <= 1 {
         let mut source_buf = Vec::new();
         #[cfg(feature = "structure")]
@@ -1182,6 +1283,10 @@ fn write_structure_capture_resolved(
             if include_metrics {
                 metrics_acc.record_file(&entry);
             }
+            let root_idx = roots
+                .iter()
+                .position(|r| std::ptr::eq(r, entry.root))
+                .expect("inventory root present");
             let index = entry.root.index();
             let language = detect_file_language(index, entry.path);
 
@@ -1229,12 +1334,14 @@ fn write_structure_capture_resolved(
                 attempted_files += 1;
                 let task = ExtractionTask {
                     slot: 0,
+                    root_idx,
                     source_bytes: 0,
                     types: index.types(),
                     candidate,
                     language,
                 };
-                let outcome = run_extraction_task(
+                let (outcome, update) = extract_with_optional_cache(
+                    &root_caches,
                     &task,
                     registry,
                     &options.limits,
@@ -1244,6 +1351,9 @@ fn write_structure_capture_resolved(
                     #[cfg(feature = "structure")]
                     &mut js_ts_worker,
                 );
+                if let Some((u_root, u_key, u_fp, u_out)) = update {
+                    root_updates[u_root].push((u_key, u_fp, u_out));
+                }
                 return state.apply_outcome(&mut writer, language, outcome, &options.limits);
             }
 
@@ -1261,12 +1371,14 @@ fn write_structure_capture_resolved(
                         attempted_files += 1;
                         let task = ExtractionTask {
                             slot: 0,
+                            root_idx,
                             source_bytes: 0,
                             types: index.types(),
                             candidate,
                             language: lang,
                         };
-                        run_extraction_task(
+                        let (outcome, update) = extract_with_optional_cache(
+                            &root_caches,
                             &task,
                             registry,
                             &options.limits,
@@ -1275,7 +1387,11 @@ fn write_structure_capture_resolved(
                             &mut rust_worker,
                             #[cfg(feature = "structure")]
                             &mut js_ts_worker,
-                        )
+                        );
+                        if let Some((u_root, u_key, u_fp, u_out)) = update {
+                            root_updates[u_root].push((u_key, u_fp, u_out));
+                        }
+                        outcome
                     } else {
                         FileOutcome::IoError("file unavailable in retained index".to_owned())
                     }
@@ -1312,6 +1428,7 @@ fn write_structure_capture_resolved(
         let abort = AtomicBool::new(false);
 
         let limits = &options.limits;
+        let root_caches_ref = &root_caches;
         let visit_result: io::Result<()> = std::thread::scope(|scope| {
             let queue_closer = CloseOnDrop(&queue);
             for worker in 0..workers {
@@ -1328,7 +1445,8 @@ fn write_structure_capture_resolved(
 
                     while let Some(task) = queue.next(worker, abort) {
                         let mut guard = WorkerPanicGuard { abort, tx: &tx, armed: true };
-                        let outcome = run_extraction_task(
+                        let (outcome, update) = extract_with_optional_cache(
+                            root_caches_ref,
                             &task,
                             registry,
                             limits,
@@ -1339,7 +1457,10 @@ fn write_structure_capture_resolved(
                             &mut js_ts_worker,
                         );
                         guard.armed = false;
-                        if tx.send(WorkerResult::Done(task.slot, outcome)).is_err() {
+                        if tx
+                            .send(WorkerResult::Done(task.slot, outcome, update.map(Box::new)))
+                            .is_err()
+                        {
                             break;
                         }
                     }
@@ -1373,11 +1494,22 @@ fn write_structure_capture_resolved(
                                metrics_acc: &mut MetricsCoverageAccumulator,
                                pending: &mut VecDeque<WindowItem>,
                                outcomes: &mut [Option<FileOutcome>],
-                               window: &mut ExtractionWindow|
+                               window: &mut ExtractionWindow,
+                               root_updates: &mut [Vec<(
+                StructureRecordKey,
+                Fingerprint,
+                CachedStructureOutcome,
+            )>]|
              -> io::Result<()> {
                 loop {
                     match result_rx.try_recv() {
-                        Ok(WorkerResult::Done(slot, outcome)) => outcomes[slot] = Some(outcome),
+                        Ok(WorkerResult::Done(slot, outcome, update)) => {
+                            outcomes[slot] = Some(outcome);
+                            if let Some(boxed) = update {
+                                let (u_root, u_key, u_fp, u_out) = *boxed;
+                                root_updates[u_root].push((u_key, u_fp, u_out));
+                            }
+                        }
                         Ok(WorkerResult::Panicked) => {
                             return Err(io::Error::other("structure extraction worker panicked"));
                         }
@@ -1503,12 +1635,23 @@ fn write_structure_capture_resolved(
                              pending: &mut VecDeque<WindowItem>,
                              outcomes: &mut [Option<FileOutcome>],
                              window: &mut ExtractionWindow,
+                             root_updates: &mut [Vec<(
+                StructureRecordKey,
+                Fingerprint,
+                CachedStructureOutcome,
+            )>],
                              source_bytes: usize|
              -> io::Result<()> {
-                drain_ready(writer, state, metrics_acc, pending, outcomes, window)?;
+                drain_ready(writer, state, metrics_acc, pending, outcomes, window, root_updates)?;
                 while !window.admits(source_bytes) || pending.len() >= MAX_WINDOW_METADATA_ITEMS {
                     match result_rx.recv() {
-                        Ok(WorkerResult::Done(slot, outcome)) => outcomes[slot] = Some(outcome),
+                        Ok(WorkerResult::Done(slot, outcome, update)) => {
+                            outcomes[slot] = Some(outcome);
+                            if let Some(boxed) = update {
+                                let (u_root, u_key, u_fp, u_out) = *boxed;
+                                root_updates[u_root].push((u_key, u_fp, u_out));
+                            }
+                        }
                         Ok(WorkerResult::Panicked) => {
                             return Err(io::Error::other("structure extraction worker panicked"));
                         }
@@ -1518,7 +1661,15 @@ fn write_structure_capture_resolved(
                             ));
                         }
                     }
-                    drain_ready(writer, state, metrics_acc, pending, outcomes, window)?;
+                    drain_ready(
+                        writer,
+                        state,
+                        metrics_acc,
+                        pending,
+                        outcomes,
+                        window,
+                        root_updates,
+                    )?;
                 }
                 Ok(())
             };
@@ -1534,6 +1685,7 @@ fn write_structure_capture_resolved(
                             &mut pending,
                             &mut outcomes,
                             &mut window,
+                            &mut root_updates,
                         )?;
                     }
                     if entry.kind != EntryKind::File {
@@ -1583,6 +1735,7 @@ fn write_structure_capture_resolved(
                                     &mut pending,
                                     &mut outcomes,
                                     &mut window,
+                                    &mut root_updates,
                                     0,
                                 )?;
                             }
@@ -1618,6 +1771,7 @@ fn write_structure_capture_resolved(
                                         &mut pending,
                                         &mut outcomes,
                                         &mut window,
+                                        &mut root_updates,
                                         source_bytes,
                                     )?;
                                 }
@@ -1632,6 +1786,7 @@ fn write_structure_capture_resolved(
                                 window.source_bytes += source_bytes;
                                 queue.push(ExtractionTask {
                                     slot,
+                                    root_idx,
                                     source_bytes,
                                     types: index.types(),
                                     candidate,
@@ -1703,6 +1858,7 @@ fn write_structure_capture_resolved(
                             &mut pending,
                             &mut outcomes,
                             &mut window,
+                            &mut root_updates,
                             0,
                         )?;
                     }
@@ -1723,6 +1879,7 @@ fn write_structure_capture_resolved(
                         &mut pending,
                         &mut outcomes,
                         &mut window,
+                        &mut root_updates,
                     ) {
                         final_status = Err(err);
                         break;
@@ -1731,7 +1888,13 @@ fn write_structure_capture_resolved(
                         break;
                     }
                     match result_rx.recv() {
-                        Ok(WorkerResult::Done(slot, outcome)) => outcomes[slot] = Some(outcome),
+                        Ok(WorkerResult::Done(slot, outcome, update)) => {
+                            outcomes[slot] = Some(outcome);
+                            if let Some(boxed) = update {
+                                let (u_root, u_key, u_fp, u_out) = *boxed;
+                                root_updates[u_root].push((u_key, u_fp, u_out));
+                            }
+                        }
                         Ok(WorkerResult::Panicked) => {
                             final_status =
                                 Err(io::Error::other("structure extraction worker panicked"));
@@ -1818,6 +1981,20 @@ fn write_structure_capture_resolved(
         sink.event(Event::EndMap);
     })?;
     writer.finish()?;
+
+    if cache_enabled && !capture.stale_ok() {
+        for (root_idx, updates) in root_updates.into_iter().enumerate() {
+            if updates.is_empty() {
+                continue;
+            }
+            if let (Some(store), Some(snap)) = (
+                root_caches[root_idx].as_ref(),
+                capture.root_cache_path(roots[root_idx].report_position),
+            ) {
+                let _ = store.save_merged(roots[root_idx].index(), snap, updates);
+            }
+        }
+    }
 
     Ok(GraphExportReport { schema: resolved.schema, status, coverage })
 }
@@ -2116,6 +2293,7 @@ mod tests {
         let id = index.lookup(Path::new("a.py")).expect("scanned file");
         let task = |source_bytes| ExtractionTask {
             slot: 0,
+            root_idx: 0,
             source_bytes,
             types: index.types(),
             candidate: index.graph_source_candidate(id, Path::new("a.py")).expect("candidate"),
@@ -3511,5 +3689,238 @@ mod tests {
         // Tampered node count in summary is rejected.
         let tampered = text.replacen("\"nodes\": 2", "\"nodes\": 99", 1);
         assert!(verify_complete_envelope(tampered.as_bytes(), GraphEncoding::JsonLines).is_err());
+    }
+
+    struct CacheableCountingExtractor {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        cacheable: bool,
+    }
+
+    impl StructureExtractor for CacheableCountingExtractor {
+        fn id(&self) -> &'static str {
+            if self.cacheable { "cacheable-counter" } else { "uncacheable-counter" }
+        }
+
+        fn version(&self) -> u16 {
+            1
+        }
+
+        fn languages(&self) -> &'static [StructureLanguage] {
+            &[StructureLanguage::Python, StructureLanguage::Rust]
+        }
+
+        fn is_cacheable(&self) -> bool {
+            self.cacheable
+        }
+
+        fn extract(
+            &self,
+            language: StructureLanguage,
+            source: &[u8],
+            limits: &ExtractionLimits,
+        ) -> FileOutcome {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            let name = if source.starts_with(b"def v2") { "sym_v2" } else { "sym_v1" };
+            let entity = StructureEntity::new(
+                EntityKind::Function,
+                name,
+                None,
+                ByteSpan::new(0, source.len()),
+                ByteSpan::new(0, source.len().min(4)),
+                LineSpan::new(1, 1),
+                vec![],
+            );
+            let entities = vec![entity];
+            if let Err(capped) = enforce_per_file_limits(&entities, &[], limits) {
+                return capped;
+            }
+            FileOutcome::Admitted(FileStructure::new(language, entities, vec![]))
+        }
+    }
+
+    #[test]
+    fn structure_cache_warm_hits_verified_read_refusals_safe_merge_and_non_interference() {
+        let dir = tempfile::tempdir().expect("dir");
+        let cache_dir = tempfile::tempdir().expect("cache_dir");
+        fs::write(dir.path().join("a.py"), "def v1():\n    return 1\n").expect("a.py");
+        fs::write(dir.path().join("b.rs"), "pub fn v1() -> i32 { 1 }\n").expect("b.rs");
+
+        let make_capture = |policy: CachePolicy, analyze: Option<&str>| {
+            let mut spec = crate::query::RequestSpec::new(dir.path());
+            spec.analyze = analyze;
+            let req = crate::query::Request::build(
+                &spec,
+                SystemTime::UNIX_EPOCH,
+                &crate::query::AxisNames::FLAGS,
+            )
+            .expect("req");
+            let mut delivery = crate::query::Delivery::new(policy, None);
+            delivery.cache_dir = Some(cache_dir.path().to_path_buf());
+            let roots =
+                crate::query::RootsRequest::resolve(&[dir.path().to_path_buf()], req, &delivery)
+                    .expect("roots");
+            let mut cap = prepare_capture(&roots, &delivery).expect("capture");
+            cap.take_pending_save().join().expect("save");
+            cap
+        };
+
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut reg = StructureRegistry::new();
+        reg.register(Box::new(CacheableCountingExtractor {
+            calls: Arc::clone(&calls),
+            cacheable: true,
+        }));
+
+        // 1. Cold run with `use_structure_cache = true` parses both files and persists sidecar.
+        let cap1 = make_capture(CachePolicy::On, None);
+        let opts = GraphExportOptions::structure().with_structure_cache(true);
+        let mut out1 = Vec::new();
+        let rep1 = cap1
+            .write_graph_with_registry(&opts, &reg, GraphEncoding::Document, &mut out1)
+            .expect("cold write");
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert_eq!(rep1.coverage.admitted_files, 2);
+
+        // 2. Warm run on unchanged tree makes ZERO extractor calls and matches output!
+        let cap2 = make_capture(CachePolicy::Auto, None);
+        let mut out2 = Vec::new();
+        let rep2 = cap2
+            .write_graph_with_registry(&opts, &reg, GraphEncoding::Document, &mut out2)
+            .expect("warm write");
+        assert_eq!(calls.load(Ordering::Relaxed), 2, "warm hits must skip parsing");
+        assert_eq!(rep2.coverage.admitted_files, 2);
+        let doc1 = verify_complete_envelope(&out1, GraphEncoding::Document).expect("doc1");
+        let doc2 = verify_complete_envelope(&out2, GraphEncoding::Document).expect("doc2");
+        assert_eq!(doc1["nodes"], doc2["nodes"]);
+        assert_eq!(doc1["edges"], doc2["edges"]);
+
+        // 3. Changed cumulative caps reuse cached per-file records and apply new run cap!
+        let capped_opts =
+            opts.clone().with_limits(ExtractionLimits::default().with_total_limits(100, 1, 100));
+        let mut out_cap = Vec::new();
+        let rep_cap = cap2
+            .write_graph_with_registry(&capped_opts, &reg, GraphEncoding::Document, &mut out_cap)
+            .expect("capped warm write");
+        assert_eq!(calls.load(Ordering::Relaxed), 2, "cumulative cap change still hits cache");
+        assert_eq!(rep_cap.coverage.admitted_files, 1);
+        assert_eq!(rep_cap.coverage.capped_files, 1);
+
+        // 4. Changed per-file policy misses cache and re-extracts!
+        let per_file_opts =
+            opts.clone().with_limits(ExtractionLimits::default().with_per_file_limits(50, 50));
+        let mut out_pf = Vec::new();
+        let _ = cap2
+            .write_graph_with_registry(&per_file_opts, &reg, GraphEncoding::Document, &mut out_pf)
+            .expect("per-file policy miss");
+        assert_eq!(calls.load(Ordering::Relaxed), 4, "per-file policy is part of cache key");
+
+        // 5. Verified-read preservation on hit: editing a.py between prepare_capture and
+        //    write_graph MUST fail verification and NEVER serve stale cached declarations!
+        let cap_mid = make_capture(CachePolicy::Auto, None);
+        fs::write(dir.path().join("a.py"), "def v2_changed_after_capture(): return 99\n")
+            .expect("edit after capture");
+        let mut out_mid = Vec::new();
+        let rep_mid = cap_mid
+            .write_graph_with_registry(&opts, &reg, GraphEncoding::Document, &mut out_mid)
+            .expect("mid-edit write");
+        assert_eq!(rep_mid.coverage.io_error_files, 1, "edited file must fail verified read");
+        assert_eq!(rep_mid.coverage.admitted_files, 1, "unchanged b.rs still served from cache");
+        assert_eq!(calls.load(Ordering::Relaxed), 4, "neither file was blindly re-parsed");
+
+        // 6. Mixed run on new capture re-parses ONLY modified a.py, hitting cache for b.rs,
+        //    and filtered export (`*.py`) safely preserves cached b.rs!
+        let cap_mixed = make_capture(CachePolicy::Auto, None);
+        let py_only_filter = Filter {
+            include: vec![crate::query::Pattern::parse("*.py").expect("glob")],
+            ..Filter::default()
+        };
+        let mut filtered_py_buf = Vec::new();
+        let rep_py = cap_mixed
+            .write_graph_with_registry(
+                &opts.clone().with_filter(py_only_filter),
+                &reg,
+                GraphEncoding::Document,
+                &mut filtered_py_buf,
+            )
+            .expect("filtered py write");
+        assert_eq!(calls.load(Ordering::Relaxed), 5, "only edited a.py parsed");
+        assert_eq!(rep_py.coverage.admitted_files, 1);
+
+        // Now export full tree again: BOTH updated a.py AND preserved b.rs must hit cache!
+        let mut out_full = Vec::new();
+        let rep_full = cap_mixed
+            .write_graph_with_registry(&opts, &reg, GraphEncoding::Document, &mut out_full)
+            .expect("full after filtered merge");
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            5,
+            "filtered save must preserve unrelated valid cached b.rs"
+        );
+        assert_eq!(rep_full.coverage.admitted_files, 2);
+        let doc_full = verify_complete_envelope(&out_full, GraphEncoding::Document).expect("full");
+        assert!(
+            doc_full["nodes"].as_array().expect("nodes").iter().any(|n| n["name"] == "sym_v2"),
+            "updated a.py declaration persisted"
+        );
+
+        // 7. Revoked permissions between prepare_capture and write_graph fail verified read!
+        #[cfg(unix)]
+        if std::env::var_os("FDU_TEST_ALLOW_NO_PERMISSION_BITS").is_none() {
+            use std::os::unix::fs::PermissionsExt;
+            let cap_perm = make_capture(CachePolicy::Auto, None);
+            let b_path = dir.path().join("b.rs");
+            fs::set_permissions(&b_path, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+            let mut out_perm = Vec::new();
+            let rep_perm = cap_perm
+                .write_graph_with_registry(&opts, &reg, GraphEncoding::Document, &mut out_perm)
+                .expect("perm write");
+            fs::set_permissions(&b_path, fs::Permissions::from_mode(0o644)).expect("restore perm");
+            assert_eq!(
+                rep_perm.coverage.io_error_files, 1,
+                "revoked permissions must never serve stale cached declarations"
+            );
+        }
+
+        // 8. Non-cacheable custom extractor (`is_cacheable() == false`) never hits cache!
+        let nc_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut nc_reg = StructureRegistry::new();
+        nc_reg.register(Box::new(CacheableCountingExtractor {
+            calls: Arc::clone(&nc_calls),
+            cacheable: false,
+        }));
+        let cap_nc = make_capture(CachePolicy::Auto, None);
+        let mut buf_a = Vec::new();
+        let mut buf_b = Vec::new();
+        let _ = cap_nc
+            .write_graph_with_registry(&opts, &nc_reg, GraphEncoding::Document, &mut buf_a)
+            .expect("nc1");
+        let _ = cap_nc
+            .write_graph_with_registry(&opts, &nc_reg, GraphEncoding::Document, &mut buf_b)
+            .expect("nc2");
+        assert_eq!(nc_calls.load(Ordering::Relaxed), 4, "non-cacheable extractor runs every time");
+
+        // 9. CachePolicy::Off never reads cached records even when use_structure_cache is true!
+        let cap_off = make_capture(CachePolicy::Off, None);
+        let before_off = calls.load(Ordering::Relaxed);
+        let mut buf_off = Vec::new();
+        let _ = cap_off
+            .write_graph_with_registry(&opts, &reg, GraphEncoding::Document, &mut buf_off)
+            .expect("off");
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            before_off + 2,
+            "CachePolicy::Off bypasses cache"
+        );
+
+        // 10. --analyze=metrics remains completely independent of ContentUnit::Structure!
+        let cap_metrics = make_capture(CachePolicy::Auto, Some("metrics"));
+        let snap_path = cap_metrics.root_cache_path(0).expect("snap");
+        let status = crate::cache::cache_status(snap_path).expect("status");
+        let unit_labels: Vec<&str> = status
+            .content
+            .iter()
+            .filter_map(|c| c.unit.as_ref().map(crate::cache::SidecarUnit::label))
+            .collect();
+        assert_eq!(unit_labels, vec!["lines", "code", "words", "structure"]);
     }
 }

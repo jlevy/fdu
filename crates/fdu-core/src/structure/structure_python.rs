@@ -28,6 +28,10 @@ impl StructureExtractor for PythonExtractor {
         &[StructureLanguage::Python]
     }
 
+    fn is_cacheable(&self) -> bool {
+        true
+    }
+
     fn extract(
         &self,
         language: StructureLanguage,
