@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyAny, PyBool, PyDict, PyList};
 
 use fdu_core::content::AnalysisSet;
 use fdu_core::query::{
@@ -78,6 +78,9 @@ fn rollup_dict<'py>(py: Python<'py>, roll: &RollUp) -> PyResult<Bound<'py, PyDic
     let dict = PyDict::new(py);
     dict.set_item("files", roll.files)?;
     dict.set_item("dirs", roll.dirs)?;
+    dict.set_item("symlinks", roll.symlinks)?;
+    dict.set_item("others", roll.others)?;
+    dict.set_item("incomplete_dirs", roll.incomplete_dirs)?;
     dict.set_item("bytes", roll.bytes)?;
     dict.set_item("allocated", roll.allocated)?;
     dict.set_item("newest_mtime_ns", roll.newest_mtime_ns)?;
@@ -183,11 +186,27 @@ impl PyIndex {
         include = None,
         exclude = None,
         min_size = None,
+        max_size = None,
         since = None,
+        since_ns = None,
         before = None,
+        before_ns = None,
         time = None,
         kind = None,
         ignored = None,
+        subtree = None,
+        subtree_include_self = false,
+        path_prefix = None,
+        directory_metrics = None,
+        ancestor_names = None,
+        logical_extensions = None,
+        terminal_extensions = None,
+        exact_names = None,
+        kind_ids = None,
+        family_ids = None,
+        group_ids = None,
+        extension_level = None,
+        include_ignored_from = false,
         depth = None,
         limit = None,
         breadth = None,
@@ -207,11 +226,27 @@ impl PyIndex {
         include: Option<Vec<String>>,
         exclude: Option<Vec<String>>,
         min_size: Option<&str>,
+        max_size: Option<String>,
         since: Option<&str>,
+        since_ns: Option<&Bound<'_, PyAny>>,
         before: Option<&str>,
+        before_ns: Option<&Bound<'_, PyAny>>,
         time: Option<&str>,
         kind: Option<Vec<String>>,
         ignored: Option<&str>,
+        subtree: Option<&Bound<'_, PyAny>>,
+        subtree_include_self: bool,
+        path_prefix: Option<String>,
+        directory_metrics: Option<String>,
+        ancestor_names: Option<Vec<String>>,
+        logical_extensions: Option<Vec<String>>,
+        terminal_extensions: Option<Vec<String>>,
+        exact_names: Option<Vec<String>>,
+        kind_ids: Option<Vec<String>>,
+        family_ids: Option<Vec<String>>,
+        group_ids: Option<Vec<String>>,
+        extension_level: Option<String>,
+        include_ignored_from: bool,
         depth: Option<&str>,
         limit: Option<&str>,
         breadth: Option<&str>,
@@ -222,6 +257,24 @@ impl PyIndex {
         size: Option<&str>,
         words_per_page: u64,
     ) -> PyResult<PyOneShot> {
+        let extra = ReadExtraArgs {
+            max_size,
+            since_ns: extract_optional_i64_ns(since_ns, "since")?,
+            before_ns: extract_optional_i64_ns(before_ns, "before")?,
+            extension_level,
+            include_ignored_from,
+            subtree: subtree.map(opened_binding::parse_entry_path).transpose()?,
+            subtree_include_self,
+            path_prefix,
+            directory_metrics,
+            ancestor_names: ancestor_names.unwrap_or_default(),
+            logical_extensions: logical_extensions.unwrap_or_default(),
+            terminal_extensions: terminal_extensions.unwrap_or_default(),
+            exact_names: exact_names.unwrap_or_default(),
+            kind_ids: kind_ids.unwrap_or_default(),
+            family_ids: family_ids.unwrap_or_default(),
+            group_ids: group_ids.unwrap_or_default(),
+        };
         let report = self.build_report(
             py,
             views,
@@ -243,6 +296,7 @@ impl PyIndex {
             reverse,
             size,
             words_per_page,
+            extra,
         )?;
         Ok(PyOneShot { report })
     }
@@ -259,11 +313,27 @@ impl PyIndex {
         include = None,
         exclude = None,
         min_size = None,
+        max_size = None,
         since = None,
+        since_ns = None,
         before = None,
+        before_ns = None,
         time = None,
         kind = None,
         ignored = None,
+        subtree = None,
+        subtree_include_self = false,
+        path_prefix = None,
+        directory_metrics = None,
+        ancestor_names = None,
+        logical_extensions = None,
+        terminal_extensions = None,
+        exact_names = None,
+        kind_ids = None,
+        family_ids = None,
+        group_ids = None,
+        extension_level = None,
+        include_ignored_from = false,
         depth = None,
         limit = None,
         breadth = None,
@@ -283,11 +353,27 @@ impl PyIndex {
         include: Option<Vec<String>>,
         exclude: Option<Vec<String>>,
         min_size: Option<&str>,
+        max_size: Option<String>,
         since: Option<&str>,
+        since_ns: Option<&Bound<'_, PyAny>>,
         before: Option<&str>,
+        before_ns: Option<&Bound<'_, PyAny>>,
         time: Option<&str>,
         kind: Option<Vec<String>>,
         ignored: Option<&str>,
+        subtree: Option<&Bound<'_, PyAny>>,
+        subtree_include_self: bool,
+        path_prefix: Option<String>,
+        directory_metrics: Option<String>,
+        ancestor_names: Option<Vec<String>>,
+        logical_extensions: Option<Vec<String>>,
+        terminal_extensions: Option<Vec<String>>,
+        exact_names: Option<Vec<String>>,
+        kind_ids: Option<Vec<String>>,
+        family_ids: Option<Vec<String>>,
+        group_ids: Option<Vec<String>>,
+        extension_level: Option<String>,
+        include_ignored_from: bool,
         depth: Option<&str>,
         limit: Option<&str>,
         breadth: Option<&str>,
@@ -298,6 +384,24 @@ impl PyIndex {
         size: Option<&str>,
         words_per_page: u64,
     ) -> PyResult<PyWatch> {
+        let extra = ReadExtraArgs {
+            max_size,
+            since_ns: extract_optional_i64_ns(since_ns, "since")?,
+            before_ns: extract_optional_i64_ns(before_ns, "before")?,
+            extension_level,
+            include_ignored_from,
+            subtree: subtree.map(opened_binding::parse_entry_path).transpose()?,
+            subtree_include_self,
+            path_prefix,
+            directory_metrics,
+            ancestor_names: ancestor_names.unwrap_or_default(),
+            logical_extensions: logical_extensions.unwrap_or_default(),
+            terminal_extensions: terminal_extensions.unwrap_or_default(),
+            exact_names: exact_names.unwrap_or_default(),
+            kind_ids: kind_ids.unwrap_or_default(),
+            family_ids: family_ids.unwrap_or_default(),
+            group_ids: group_ids.unwrap_or_default(),
+        };
         // No default view of its own: a watch serves what a report of the same basis serves,
         // which for an index with no analyzers is the tree. Passing `files` here was the
         // last place a request meant one thing at this door and another at the next.
@@ -323,6 +427,7 @@ impl PyIndex {
             reverse,
             size,
             words_per_page,
+            extra,
         )?;
 
         // Refused here, in this API's own names, rather than as the session's typed error:
@@ -546,6 +651,7 @@ impl PyIndex {
         reverse: bool,
         size: Option<&str>,
         words_per_page: u64,
+        extra: ReadExtraArgs,
     ) -> PyResult<Report> {
         // `now` is the report's own generated_at as well as the clock the time bounds are
         // resolved against, so both come from one reading rather than two.
@@ -572,6 +678,7 @@ impl PyIndex {
             reverse,
             size,
             words_per_page,
+            extra,
         )?;
         // A serving route: capacity is observed here, inside the native call, and passed to
         // the pure reader; `observe_volumes` makes no call for a request without `volumes`.
@@ -874,12 +981,58 @@ impl PyWatch {
     }
 }
 
+/// Extract an optional epoch-nanosecond `i64` bound, rejecting `bool` instances and
+/// values outside signed 64-bit integer range.
+pub(crate) fn extract_optional_i64_ns(
+    value: Option<&Bound<'_, PyAny>>,
+    name: &str,
+) -> PyResult<Option<i64>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value.is_none() {
+        return Ok(None);
+    }
+    if value.is_instance_of::<PyBool>() {
+        return Err(PyValueError::new_err(format!(
+            "invalid {name}: bool is not a valid nanosecond timestamp; pass an int, datetime, or str"
+        )));
+    }
+    value.extract::<i64>().map(Some).map_err(|_| {
+        PyValueError::new_err(format!(
+            "invalid {name}: nanosecond timestamp must fit in signed 64-bit integer range"
+        ))
+    })
+}
+
+/// Additional unified filter and report-shape arguments shared across Python read routes.
+#[derive(Default)]
+pub(crate) struct ReadExtraArgs {
+    pub max_size: Option<String>,
+    pub since_ns: Option<i64>,
+    pub before_ns: Option<i64>,
+    pub extension_level: Option<String>,
+    pub include_ignored_from: bool,
+    pub subtree: Option<fdu_core::EntryPath>,
+    pub subtree_include_self: bool,
+    pub path_prefix: Option<String>,
+    pub directory_metrics: Option<String>,
+    pub ancestor_names: Vec<String>,
+    pub logical_extensions: Vec<String>,
+    pub terminal_extensions: Vec<String>,
+    pub exact_names: Vec<String>,
+    pub kind_ids: Vec<String>,
+    pub family_ids: Vec<String>,
+    pub group_ids: Vec<String>,
+}
+
 /// A new scan derives its population from the request; a retained read uses held scope.
 enum RequestBasis<'a> {
     Held(&'a Basis),
-    /// An opened root's basis, which the model states, so a refusal says that an opened
-    /// root runs no analyzer rather than naming one to open it with.
-    Opened,
+    /// An opened root's basis (carrying its active type registry, if customized), so a
+    /// refusal says that an opened root runs no analyzer and registry IDs validate
+    /// against the root's own registry.
+    Opened(Option<std::sync::Arc<fdu_core::classify::TypeRegistry>>),
     Fresh(Box<RequestSpec<'a>>),
 }
 
@@ -913,7 +1066,17 @@ fn build_request(
     reverse: bool,
     size: Option<&str>,
     words_per_page: u64,
+    extra: ReadExtraArgs,
 ) -> PyResult<Request> {
+    if since.is_some() && extra.since_ns.is_some() {
+        return Err(PyValueError::new_err("since and since_ns cannot both be specified"));
+    }
+    if before.is_some() && extra.before_ns.is_some() {
+        return Err(PyValueError::new_err("before and before_ns cannot both be specified"));
+    }
+    if extra.subtree_include_self && extra.subtree.is_none() {
+        return Err(PyValueError::new_err("subtree_include_self requires subtree"));
+    }
     // A closed vocabulary is a comma list to the model, as it is on the command line; this
     // API takes a sequence and joins it, so ["tree", "tree"] is the typo the one grammar
     // calls it rather than a silent no-op. A raw spec arrives as a single element and
@@ -934,6 +1097,7 @@ fn build_request(
     spec.include = &include;
     spec.exclude = &exclude;
     spec.min_size = min_size;
+    spec.max_size = extra.max_size.as_deref();
     spec.since = since;
     spec.before = before;
     spec.time = time;
@@ -947,9 +1111,22 @@ fn build_request(
     spec.sort = sort;
     spec.reverse = reverse;
     spec.size = size;
-    match basis {
+    spec.extension_level = extra.extension_level.as_deref();
+    spec.include_ignored_from = extra.include_ignored_from;
+    spec.path_prefix = extra.path_prefix.as_deref();
+    spec.directory_metrics = extra.directory_metrics.as_deref();
+    spec.ancestor_names = &extra.ancestor_names;
+    spec.logical_extensions = &extra.logical_extensions;
+    spec.terminal_extensions = &extra.terminal_extensions;
+    spec.exact_names = &extra.exact_names;
+    spec.kind_ids = &extra.kind_ids;
+    spec.family_ids = &extra.family_ids;
+    spec.group_ids = &extra.group_ids;
+    let mut request = match basis {
         RequestBasis::Held(basis) => Request::read(basis.clone(), &spec, now, &AxisNames::FIELDS),
-        RequestBasis::Opened => Request::read_opened(&spec, now, &AxisNames::FIELDS),
+        RequestBasis::Opened(types) => {
+            Request::read_opened_with_types(&spec, types, now, &AxisNames::FIELDS)
+        }
         RequestBasis::Fresh(mut fresh) => {
             fresh.read = spec;
             Request::build(&fresh, now, &AxisNames::FIELDS).and_then(|request| {
@@ -958,7 +1135,26 @@ fn build_request(
             })
         }
     }
-    .map_err(|error| value_error(&error))
+    .map_err(|error| value_error(&error))?;
+    let mut recheck = false;
+    if let Some(ns) = extra.since_ns {
+        request.query.selection.filter.window.since = Some(ns);
+        recheck = true;
+    }
+    if let Some(ns) = extra.before_ns {
+        request.query.selection.filter.window.before = Some(ns);
+        recheck = true;
+    }
+    if let Some(path) = extra.subtree {
+        request.query.selection.filter.subtree = Some(
+            fdu_core::query::SubtreeScope::new(path).with_include_self(extra.subtree_include_self),
+        );
+        recheck = true;
+    }
+    if recheck {
+        request.validate().map_err(|error| value_error(&error))?;
+    }
+    Ok(request)
 }
 
 /// One report, holding only what the request needed.
@@ -1042,11 +1238,27 @@ impl PyOneShot {
     include = None,
     exclude = None,
     min_size = None,
+    max_size = None,
     since = None,
+    since_ns = None,
     before = None,
+    before_ns = None,
     time = None,
     kind = None,
     ignored = None,
+    subtree = None,
+    subtree_include_self = false,
+    path_prefix = None,
+    directory_metrics = None,
+    ancestor_names = None,
+    logical_extensions = None,
+    terminal_extensions = None,
+    exact_names = None,
+    kind_ids = None,
+    family_ids = None,
+    group_ids = None,
+    extension_level = None,
+    include_ignored_from = false,
     depth = None,
     limit = None,
     breadth = None,
@@ -1080,11 +1292,27 @@ fn report_once(
     include: Option<Vec<String>>,
     exclude: Option<Vec<String>>,
     min_size: Option<&str>,
+    max_size: Option<String>,
     since: Option<&str>,
+    since_ns: Option<&Bound<'_, PyAny>>,
     before: Option<&str>,
+    before_ns: Option<&Bound<'_, PyAny>>,
     time: Option<&str>,
     kind: Option<Vec<String>>,
     ignored: Option<&str>,
+    subtree: Option<&Bound<'_, PyAny>>,
+    subtree_include_self: bool,
+    path_prefix: Option<String>,
+    directory_metrics: Option<String>,
+    ancestor_names: Option<Vec<String>>,
+    logical_extensions: Option<Vec<String>>,
+    terminal_extensions: Option<Vec<String>>,
+    exact_names: Option<Vec<String>>,
+    kind_ids: Option<Vec<String>>,
+    family_ids: Option<Vec<String>>,
+    group_ids: Option<Vec<String>>,
+    extension_level: Option<String>,
+    include_ignored_from: bool,
     depth: Option<&str>,
     limit: Option<&str>,
     breadth: Option<&str>,
@@ -1095,6 +1323,24 @@ fn report_once(
     size: Option<&str>,
     words_per_page: u64,
 ) -> PyResult<PyOneShot> {
+    let extra = ReadExtraArgs {
+        max_size,
+        since_ns: extract_optional_i64_ns(since_ns, "since")?,
+        before_ns: extract_optional_i64_ns(before_ns, "before")?,
+        extension_level,
+        include_ignored_from,
+        subtree: subtree.map(opened_binding::parse_entry_path).transpose()?,
+        subtree_include_self,
+        path_prefix,
+        directory_metrics,
+        ancestor_names: ancestor_names.unwrap_or_default(),
+        logical_extensions: logical_extensions.unwrap_or_default(),
+        terminal_extensions: terminal_extensions.unwrap_or_default(),
+        exact_names: exact_names.unwrap_or_default(),
+        kind_ids: kind_ids.unwrap_or_default(),
+        family_ids: family_ids.unwrap_or_default(),
+        group_ids: group_ids.unwrap_or_default(),
+    };
     // One instant for the whole request: the report's `generated_at` and the clock its time
     // bounds resolve against come from one reading rather than two.
     let now = SystemTime::now();
@@ -1133,6 +1379,7 @@ fn report_once(
         reverse,
         size,
         words_per_page,
+        extra,
     )?;
 
     let delivery = Delivery {
@@ -1598,6 +1845,17 @@ fn contract(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     contract.set_item("content_units", content_units)?;
     contract.set_item("stale_reasons", fdu_core::StaleReason::LABELS)?;
     contract.set_item("leftover_kinds", fdu_core::LeftoverKind::LABELS)?;
+    contract.set_item(
+        "extension_levels",
+        fdu_core::query::ExtensionLevel::ALL.iter().map(|level| level.label()).collect::<Vec<_>>(),
+    )?;
+    contract.set_item(
+        "directory_metric_bases",
+        fdu_core::query::DirectoryMetricBasis::ALL
+            .iter()
+            .map(|basis| basis.label())
+            .collect::<Vec<_>>(),
+    )?;
     Ok(contract)
 }
 

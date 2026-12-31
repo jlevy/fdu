@@ -10,15 +10,18 @@ from __future__ import annotations
 
 import math
 import os
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Never, cast, overload
+from typing import TYPE_CHECKING, Any, Never, cast, overload
 
 from . import _native
+
+if TYPE_CHECKING:
+    from ._api import PortablePath, PortablePathPrefix
 
 type JsonScalar = bool | int | float | str | None
 type JsonValue = JsonScalar | list[JsonValue] | dict[str, JsonValue]
@@ -587,6 +590,226 @@ class TimeBasis(StrEnum):
     MODIFIED = "modified"
 
 
+class DirectoryMetricBasis(StrEnum):
+    """How size and time bounds evaluate directories."""
+
+    OWN = "own"
+    SUBTREE = "subtree"
+
+
+class ExtensionLevel(StrEnum):
+    """Which extension granularity ``View.EXTENSIONS`` groups files by."""
+
+    RAW = "raw"
+    LOGICAL = "logical"
+    CANONICAL = "canonical"
+
+
+class NamePredicateKind(StrEnum):
+    """Kind of file-name predicate carried by :class:`NamePredicate`."""
+
+    LOGICAL_EXTENSION = "logical_extension"
+    TERMINAL_SUFFIX = "terminal_suffix"
+    EXACT_NAME = "exact_name"
+
+
+@dataclass(frozen=True, slots=True)
+class NamePredicate:
+    """One file-name predicate within :attr:`Filter.names`."""
+
+    kind: NamePredicateKind
+    value: str
+
+    def __post_init__(self) -> None:
+        raw_value = cast(object, self.value)
+        if not isinstance(raw_value, str):
+            raise TypeError("NamePredicate.value must be a str")
+        if self.kind is NamePredicateKind.TERMINAL_SUFFIX:
+            value = self.value
+            if not value.startswith("."):
+                raise ValueError("terminal_suffix must start with a dot")
+            if value != value.lower():
+                raise ValueError("terminal_suffix must be lowercase")
+            if len(value) < 2 or "/" in value or "\\" in value or "." in value[1:]:
+                raise ValueError("terminal_suffix must be a canonical terminal suffix")
+        elif self.kind is NamePredicateKind.LOGICAL_EXTENSION:
+            if not self.value.startswith(".") or len(self.value) < 2:
+                raise ValueError("logical_extension must start with a dot and be non-empty")
+            if "/" in self.value or "\\" in self.value:
+                raise ValueError("logical_extension must not contain path separators")
+        elif self.kind is NamePredicateKind.EXACT_NAME:
+            if not self.value or "/" in self.value or "\\" in self.value:
+                raise ValueError("exact_name must be a non-empty basename without path separators")
+
+    @classmethod
+    def logical_extension(cls, value: str) -> NamePredicate:
+        return cls(NamePredicateKind.LOGICAL_EXTENSION, value)
+
+    @classmethod
+    def terminal_suffix(cls, value: str) -> NamePredicate:
+        return cls(NamePredicateKind.TERMINAL_SUFFIX, value)
+
+    @classmethod
+    def exact_name(cls, value: str) -> NamePredicate:
+        return cls(NamePredicateKind.EXACT_NAME, value)
+
+
+@dataclass(frozen=True, slots=True)
+class SubtreeScope:
+    """Restrict a :class:`Filter` to one directory subtree."""
+
+    path: PortablePath | Path | str
+    include_self: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(cast(object, self.include_self), bool):
+            raise TypeError("SubtreeScope.include_self must be a bool")
+
+    @classmethod
+    def portable(cls, path: PortablePath | str, *, include_self: bool = False) -> SubtreeScope:
+        from ._api import PortablePath
+
+        resolved = path if isinstance(path, PortablePath) else PortablePath.parse(path)
+        return cls(resolved, include_self=include_self)
+
+    @classmethod
+    def native(cls, path: Path | str, *, include_self: bool = False) -> SubtreeScope:
+        return cls(Path(path), include_self=include_self)
+
+
+class IgnoredFromState(StrEnum):
+    """Tri-state status for opt-in ``ignored_from`` ancestor provenance."""
+
+    UNKNOWN = "unknown"
+    NOT_IGNORED = "not_ignored"
+    DEPTH = "depth"
+
+
+@dataclass(frozen=True, slots=True)
+class IgnoredFrom:
+    """Opt-in 0-based depth of the first effectively ignored path component."""
+
+    state: IgnoredFromState
+    depth: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.state is IgnoredFromState.DEPTH:
+            if isinstance(self.depth, bool) or not isinstance(self.depth, int) or self.depth < 0:
+                raise ValueError("IgnoredFrom depth must be a non-negative int")
+        elif self.depth is not None:
+            raise ValueError("IgnoredFrom depth must be None unless state is DEPTH")
+
+    @classmethod
+    def unknown(cls) -> IgnoredFrom:
+        return cls(IgnoredFromState.UNKNOWN)
+
+    @classmethod
+    def not_ignored(cls) -> IgnoredFrom:
+        return cls(IgnoredFromState.NOT_IGNORED)
+
+    @classmethod
+    def at_depth(cls, depth: int) -> IgnoredFrom:
+        return cls(IgnoredFromState.DEPTH, depth)
+
+    @classmethod
+    def from_wire(cls, value: object) -> IgnoredFrom | None:
+        if value is None:
+            return None
+        if value == "unknown":
+            return cls.unknown()
+        if value == "not_ignored":
+            return cls.not_ignored()
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return cls.at_depth(value)
+        raise TypeError(f"invalid ignored_from wire value: {value!r}")
+
+
+_I64_MIN = -(2**63)
+_I64_MAX = 2**63 - 1
+
+
+def _validate_time_bound(name: str, value: object) -> None:
+    if value is None or isinstance(value, (datetime, str)):
+        return
+    if isinstance(value, bool):
+        raise ValueError(
+            f"invalid {name}: bool is not a valid nanosecond timestamp; pass an int, datetime, or str"
+        )
+    if isinstance(value, int):
+        if value < _I64_MIN or value > _I64_MAX:
+            raise ValueError(
+                f"invalid {name}: nanosecond timestamp must fit in signed 64-bit integer range"
+            )
+        return
+    raise TypeError(f"{name} must be a datetime, int (epoch nanoseconds), str, or None")
+
+
+def _validate_size_bound(name: str, value: object) -> None:
+    if value is None or isinstance(value, str):
+        return
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must not be a bool")
+    if isinstance(value, int):
+        if value < 0:
+            raise ValueError(f"{name} must be non-negative")
+        return
+    raise TypeError(f"{name} must be a non-negative int, str, or None")
+
+
+@dataclass(frozen=True, slots=True)
+class Filter:
+    """Unified entry-admission filter shared across ``Flat``, ``Aggregate``, and ``Report``."""
+
+    include: tuple[str, ...] = ()
+    exclude: tuple[str, ...] = ()
+    min_size: int | str | None = None
+    max_size: int | str | None = None
+    size: SizeMetric = _DEFAULT_SIZE
+    since: datetime | int | str | None = None
+    before: datetime | int | str | None = None
+    time: TimeBasis | None = None
+    kinds: tuple[EntryKind, ...] = ()
+    ignored: IgnoredEntries | None = None
+    subtree: SubtreeScope | None = None
+    path_prefix: PortablePathPrefix | str | None = None
+    directory_metrics: DirectoryMetricBasis | None = None
+    ancestor_names: tuple[str, ...] = ()
+    names: tuple[NamePredicate, ...] = ()
+    kind_ids: tuple[str, ...] = ()
+    family_ids: tuple[str, ...] = ()
+    group_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        for name, value in (
+            ("include", self.include),
+            ("exclude", self.exclude),
+            ("kinds", self.kinds),
+            ("ancestor_names", self.ancestor_names),
+            ("names", self.names),
+            ("kind_ids", self.kind_ids),
+            ("family_ids", self.family_ids),
+            ("group_ids", self.group_ids),
+        ):
+            if isinstance(value, str):
+                raise TypeError(f"{name} takes a tuple of values; wrap the single value in a tuple")
+        _validate_size_bound("min_size", self.min_size)
+        _validate_size_bound("max_size", self.max_size)
+        _validate_time_bound("since", self.since)
+        _validate_time_bound("before", self.before)
+        if len(set(self.ancestor_names)) != len(self.ancestor_names):
+            raise ValueError("ancestor_names entries must be unique")
+        if any(
+            not name or name in {".", ".."} or "/" in name or "\\" in name
+            for name in self.ancestor_names
+        ):
+            raise ValueError("ancestor_names entries must be exact path-component names")
+        terminals = [
+            pred.value for pred in self.names if pred.kind is NamePredicateKind.TERMINAL_SUFFIX
+        ]
+        if len(set(terminals)) != len(terminals):
+            raise ValueError("terminal_suffix predicates must be unique")
+
+
 @dataclass(frozen=True, slots=True)
 class Selection:
     """Rows selected from an already-built index."""
@@ -595,9 +818,10 @@ class Selection:
     exclude: tuple[str, ...] = ()
     min_size: int | str | None = None
     #: A window over the entry's time on :attr:`time`'s clock: inclusive ``since``,
-    #: exclusive ``before``.
-    since: datetime | str | None = None
-    before: datetime | str | None = None
+    #: exclusive ``before``. Accepts ``datetime``, ``int`` epoch nanoseconds (rejecting
+    #: ``bool``), or a grammar ``str``.
+    since: datetime | int | str | None = None
+    before: datetime | int | str | None = None
     kinds: tuple[EntryKind, ...] = ()
     #: Accepts a raw token as well as an int or `Bound`, so a caller passing user input
     #: straight through gets the library's own grammar and wording rather than having to
@@ -620,6 +844,21 @@ class Selection:
     #: by share with the rest summed in ``others``, or ``None`` for no breakdown. Shapes
     #: rows rather than choosing entries; needs a list, files, or tree view.
     type_mix: int | Bound | str | None = None
+    #: Unified :class:`Filter` alternative to setting direct filter fields on ``Selection``.
+    filter: Filter | None = None
+    max_size: int | str | None = None
+    subtree: SubtreeScope | None = None
+    path_prefix: PortablePathPrefix | str | None = None
+    directory_metrics: DirectoryMetricBasis | None = None
+    ancestor_names: tuple[str, ...] = ()
+    names: tuple[NamePredicate, ...] = ()
+    kind_ids: tuple[str, ...] = ()
+    family_ids: tuple[str, ...] = ()
+    group_ids: tuple[str, ...] = ()
+    #: Extension granularity for ``View.EXTENSIONS`` (default ``ExtensionLevel.RAW``).
+    extension_level: ExtensionLevel = ExtensionLevel.RAW
+    #: Opt in to 0-based ``ignored_from`` ancestor depth on list and tree rows.
+    include_ignored_from: bool = False
 
     def __post_init__(self) -> None:
         # A bare string is iterable, so without this guard `include="*.rs"` would run
@@ -629,6 +868,11 @@ class Selection:
             ("include", self.include),
             ("exclude", self.exclude),
             ("kinds", self.kinds),
+            ("ancestor_names", self.ancestor_names),
+            ("names", self.names),
+            ("kind_ids", self.kind_ids),
+            ("family_ids", self.family_ids),
+            ("group_ids", self.group_ids),
         ):
             if isinstance(value, str):
                 raise TypeError(f"{name} takes a tuple of values; wrap the single value in a tuple")
@@ -640,8 +884,64 @@ class Selection:
         ):
             if isinstance(value, int) and value < 0:
                 raise ValueError(f"{name} must be non-negative or Bound.ALL")
-        if isinstance(self.min_size, int) and self.min_size < 0:
-            raise ValueError("min_size must be non-negative")
+        _validate_size_bound("min_size", self.min_size)
+        _validate_size_bound("max_size", self.max_size)
+        _validate_time_bound("since", self.since)
+        _validate_time_bound("before", self.before)
+        if not isinstance(cast(object, self.include_ignored_from), bool):
+            raise TypeError("include_ignored_from must be a bool")
+        if self.filter is not None:
+            has_direct = any(
+                (
+                    self.include,
+                    self.exclude,
+                    self.min_size is not None,
+                    self.max_size is not None,
+                    self.size != _DEFAULT_SIZE,
+                    self.since is not None,
+                    self.before is not None,
+                    self.time is not None,
+                    self.kinds,
+                    self.ignored is not None,
+                    self.subtree is not None,
+                    self.path_prefix is not None,
+                    self.directory_metrics is not None,
+                    self.ancestor_names,
+                    self.names,
+                    self.kind_ids,
+                    self.family_ids,
+                    self.group_ids,
+                )
+            )
+            if has_direct:
+                raise ValueError(
+                    "pass either Selection(filter=...) or direct filter fields on Selection, not both"
+                )
+
+    def effective_filter(self) -> Filter:
+        """Return the resolved unified :class:`Filter` for this selection."""
+        if self.filter is not None:
+            return self.filter
+        return Filter(
+            include=self.include,
+            exclude=self.exclude,
+            min_size=self.min_size,
+            max_size=self.max_size,
+            size=self.size,
+            since=self.since,
+            before=self.before,
+            time=self.time,
+            kinds=self.kinds,
+            ignored=self.ignored,
+            subtree=self.subtree,
+            path_prefix=self.path_prefix,
+            directory_metrics=self.directory_metrics,
+            ancestor_names=self.ancestor_names,
+            names=self.names,
+            kind_ids=self.kind_ids,
+            family_ids=self.family_ids,
+            group_ids=self.group_ids,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -782,6 +1082,9 @@ class RollUp:
     #: docs/project/architecture/fdu-engine-architecture.md and in the ``classify`` module.
     by_extension: MappingProxyType[str, ExtensionTally]
     provenance: Provenance | None = None
+    symlinks: int = 0
+    others: int = 0
+    incomplete_dirs: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -822,6 +1125,10 @@ class SummaryRow:
     #: The ignored share, zero when nothing is ignored, or ``None`` when no ``.gitignore``
     #: was read.
     ignored: IgnoredTally | None = None
+    symlinks: int = 0
+    others: int = 0
+    incomplete_dirs: int = 0
+    children_complete: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1041,6 +1348,10 @@ class FileRow:
     estimates: RowEstimates | None = None
     #: A directory row's files by type, when the selection asked for a type mix.
     type_mix: TypeMix | None = None
+    #: Canonical POSIX-relative portable path emitted in ``fdu.report/15+``.
+    portable_path: PortablePath | None = None
+    #: Opt-in 0-based ``ignored_from`` provenance when requested.
+    ignored_from: IgnoredFrom | None = None
 
 
 class TreeOmissionReason(StrEnum):
@@ -1113,6 +1424,13 @@ class TreeNode:
     estimates: RowEstimates | None = None
     #: A directory node's files by type, when the selection asked for a type mix.
     type_mix: TypeMix | None = None
+    #: Canonical POSIX-relative portable path emitted in ``fdu.report/15+``.
+    portable_path: PortablePath | None = None
+    symlinks: int = 0
+    others: int = 0
+    incomplete_dirs: int = 0
+    children_complete: bool | None = None
+    ignored_from: IgnoredFrom | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1207,6 +1525,8 @@ class ReportRequest:
     #: The requested type mix's bound: a count, :attr:`Bound.ALL`, or ``None`` when the
     #: request asked for none.
     type_mix: int | Bound | None = None
+    extension_level: ExtensionLevel = ExtensionLevel.RAW
+    include_ignored_from: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1345,6 +1665,7 @@ class ExtensionsSection:
     extensions: tuple[ExtensionRow, ...]
     bound: SectionBound | None = None
     share_omitted: int = 0
+    level: ExtensionLevel = ExtensionLevel.RAW
 
 
 @dataclass(frozen=True, slots=True)
@@ -1419,6 +1740,10 @@ class TreeTotal:
     complete: bool
     age_ns: int | None = None
     time_at: datetime | None = None
+    symlinks: int = 0
+    others: int = 0
+    incomplete_dirs: int = 0
+    children_complete: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1571,6 +1896,10 @@ class Report:
     #: The roots of a report over several, in the caller's order, each with its label and
     #: canonical path; ``None`` over one root.
     roots: tuple[ReportRoot, ...] | None = None
+    #: Per-section schema versions map emitted in ``fdu.report/15+`` (empty on ``/14``).
+    section_versions: MappingProxyType[str, int] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
     def as_dict(self) -> dict[str, JsonValue]:
         """Return an independent copy of the exact CLI JSON schema."""
@@ -2028,6 +2357,9 @@ def rollup_from_dict(value: dict[str, Any], provenance: Provenance | None = None
         newest_changed_ns=int(value["newest_changed_ns"]),
         by_extension=MappingProxyType(tallies),
         provenance=provenance,
+        symlinks=int(value.get("symlinks", 0)),
+        others=int(value.get("others", 0)),
+        incomplete_dirs=int(value.get("incomplete_dirs", 0)),
     )
 
 
@@ -2410,6 +2742,113 @@ def _tree_remainder(value: object) -> TreeRemainder | None:
     )
 
 
+def _optional_portable_path(value: Mapping[str, Any]) -> PortablePath | None:
+    raw = value.get("portable_path")
+    if raw is None:
+        return None
+    from ._api import PortablePath
+
+    return PortablePath._from_native(str(raw))
+
+
+#: Maximum ``fdu.report`` envelope version this package understands.
+_SUPPORTED_ENVELOPE_VERSION = 15
+
+#: Maximum supported per-section schema revision for each report section.
+_SUPPORTED_SECTION_VERSIONS: dict[str, int] = {
+    "list": 15,
+    "tree": 15,
+    "extensions": 15,
+    "files": 15,
+    "largest": 15,
+    "recent": 15,
+    "summary": 15,
+    "types": 14,
+    "families": 14,
+    "languages": 14,
+    "code": 14,
+    "documents": 14,
+    "ages": 14,
+    "volumes": 14,
+}
+
+
+def validate_report_schema(
+    wire: Mapping[str, Any],
+    *,
+    consumed_sections: Sequence[str] | None = None,
+) -> tuple[int, dict[str, int]]:
+    """Validate a report document's ``schema`` and ``section_versions`` contract.
+
+    Accepts both legacy ``fdu.report/14`` documents (without ``section_versions``) and
+    ``fdu.report/15+`` documents carrying a valid ``section_versions`` map whose envelope
+    version and consumed section versions are supported by this reader. Future schema
+    revisions that bump only unconsumed sections are accepted.
+    """
+
+    raw_schema = wire.get("schema")
+    if not isinstance(raw_schema, str) or not raw_schema.startswith("fdu.report/"):
+        raise ValueError(f"unsupported report schema: {raw_schema!r}")
+    suffix = raw_schema.removeprefix("fdu.report/")
+    if not suffix.isdigit():
+        raise ValueError(f"invalid report schema version: {raw_schema!r}")
+    schema_version = int(suffix)
+    if schema_version < 14:
+        raise ValueError(f"unsupported legacy report schema: {raw_schema!r}")
+    if schema_version == 14:
+        return 14, {}
+
+    raw_versions = wire.get("section_versions")
+    if not isinstance(raw_versions, Mapping):
+        raise ValueError(f"{raw_schema} requires a section_versions mapping")
+    parsed: dict[str, int] = {}
+    for key, val in raw_versions.items():
+        if (
+            not isinstance(key, str)
+            or isinstance(val, bool)
+            or not isinstance(val, int)
+            or val <= 0
+        ):
+            raise ValueError(f"invalid section_versions entry {key!r}: {val!r}")
+        parsed[key] = val
+    envelope_version = parsed.get("envelope")
+    if envelope_version is None:
+        raise ValueError(f"{raw_schema} section_versions must include 'envelope'")
+    if envelope_version > _SUPPORTED_ENVELOPE_VERSION:
+        raise ValueError(
+            f"unsupported report envelope version {envelope_version} "
+            f"(max supported: {_SUPPORTED_ENVELOPE_VERSION})"
+        )
+
+    if consumed_sections is not None:
+        to_check = list(consumed_sections)
+    else:
+        raw_reports = wire.get("reports")
+        if isinstance(raw_reports, list):
+            to_check = [
+                str(section["view"])
+                for section in raw_reports
+                if isinstance(section, Mapping) and "view" in section
+            ]
+        else:
+            to_check = [key for key in parsed if key != "envelope"]
+
+    for section in to_check:
+        if section not in parsed:
+            raise ValueError(
+                f"{raw_schema} section_versions is missing consumed section {section!r}"
+            )
+        supported = _SUPPORTED_SECTION_VERSIONS.get(section)
+        if supported is None:
+            raise ValueError(f"unsupported report section {section!r}")
+        if parsed[section] > supported:
+            raise ValueError(
+                f"unsupported report section {section!r} version {parsed[section]} "
+                f"(max supported: {supported})"
+            )
+    return schema_version, parsed
+
+
 def _tree(value: dict[str, Any]) -> TreeNode:
     stack: list[tuple[dict[str, Any], bool]] = [(value, False)]
     built: dict[int, TreeNode] = {}
@@ -2447,6 +2886,12 @@ def _tree(value: dict[str, Any]) -> TreeNode:
             metrics=_row_metrics(raw.get("metrics")),
             estimates=_row_estimates(raw.get("estimates")),
             type_mix=_type_mix(raw.get("type_mix")),
+            portable_path=_optional_portable_path(raw),
+            symlinks=int(raw.get("symlinks", 0)),
+            others=int(raw.get("others", 0)),
+            incomplete_dirs=int(raw.get("incomplete_dirs", 0)),
+            children_complete=_optional_bool(raw.get("children_complete")),
+            ignored_from=IgnoredFrom.from_wire(raw.get("ignored_from")),
         )
     return built[id(value)]
 
@@ -2471,6 +2916,10 @@ def _tree_total(value: object) -> TreeTotal | None:
         complete=bool(complete),
         age_ns=_optional_int(raw["age_ns"]),
         time_at=_row_instant(raw["time_ns"], complete),
+        symlinks=int(raw.get("symlinks", 0)),
+        others=int(raw.get("others", 0)),
+        incomplete_dirs=int(raw.get("incomplete_dirs", 0)),
+        children_complete=_optional_bool(raw.get("children_complete")),
     )
 
 
@@ -2534,6 +2983,8 @@ def report_from_dict(wire: dict[str, Any], notes: tuple[str, ...] = ()) -> Repor
     rendered from and passes them in.
     """
 
+    _, section_versions = validate_report_schema(wire)
+
     def _bound(raw: dict[str, Any]) -> SectionBound | None:
         value = raw.get("bound")
         if value is None:
@@ -2564,6 +3015,16 @@ def report_from_dict(wire: dict[str, Any], notes: tuple[str, ...] = ()) -> Repor
                         allocated=int(row["allocated"]),
                         newest_file_time_ns=_optional_int(row["newest_file_time_ns"]),
                         ignored=_ignored_tally(row["ignored"]),
+                        symlinks=int(row["symlinks"]) if "symlinks" in row else 0,
+                        others=int(row["others"]) if "others" in row else 0,
+                        incomplete_dirs=(
+                            int(row["incomplete_dirs"]) if "incomplete_dirs" in row else 0
+                        ),
+                        children_complete=(
+                            _optional_bool(row["children_complete"])
+                            if "children_complete" in row
+                            else None
+                        ),
                     ),
                 )
             )
@@ -2592,6 +3053,11 @@ def report_from_dict(wire: dict[str, Any], notes: tuple[str, ...] = ()) -> Repor
                     ),
                     _bound(raw),
                     share_omitted=int(raw["share_omitted"]),
+                    level=(
+                        ExtensionLevel(str(raw["level"]))
+                        if "level" in raw and raw["level"] is not None
+                        else ExtensionLevel.RAW
+                    ),
                 )
             )
         elif "files" in raw and view in (
@@ -2633,6 +3099,12 @@ def report_from_dict(wire: dict[str, Any], notes: tuple[str, ...] = ()) -> Repor
                                 _row_estimates(row["estimates"]) if "estimates" in row else None
                             ),
                             type_mix=_type_mix(row["type_mix"]) if "type_mix" in row else None,
+                            portable_path=_optional_portable_path(row),
+                            ignored_from=(
+                                IgnoredFrom.from_wire(row["ignored_from"])
+                                if "ignored_from" in row
+                                else None
+                            ),
                         )
                         for row in rows
                     ),
@@ -2716,6 +3188,12 @@ def report_from_dict(wire: dict[str, Any], notes: tuple[str, ...] = ()) -> Repor
         views=tuple(View(str(name)) for name in raw_request["views"]),
         omitted_views=tuple(View(str(name)) for name in raw_request["omitted_views"]),
         type_mix=_request_type_mix(raw_request),
+        extension_level=(
+            ExtensionLevel(str(raw_request["extension_level"]))
+            if raw_request.get("extension_level") is not None
+            else ExtensionLevel.RAW
+        ),
+        include_ignored_from=bool(raw_request.get("include_ignored_from", False)),
     )
     raw_analysis = wire.get("analysis")
     analysis = None
@@ -2747,6 +3225,7 @@ def report_from_dict(wire: dict[str, Any], notes: tuple[str, ...] = ()) -> Repor
         _wire=cast(dict[str, JsonValue], wire),
         selected=_entry_totals(wire["selected"]),
         scanned=_entry_totals(wire["scanned"]),
+        section_versions=MappingProxyType(section_versions),
     )
 
 

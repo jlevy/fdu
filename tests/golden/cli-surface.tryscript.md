@@ -58,28 +58,57 @@ SCOPE
                                      include]
 
 SELECTION
-      --include <GLOB>       Report only entries matching this glob; repeatable
-      --exclude <GLOB>       Exclude entries matching this glob; repeatable, and wins over --include
-      --min-size <SIZE>      Report only entries at least this large, as 512, 10M, or 1.5GiB
-      --since <WHEN>         Report only entries whose time is at or after this, as 2h or an RFC
-                             3339 stamp
-      --before <WHEN>        Report only entries whose time is before this
-      --time <CLOCK>         Which clock every time reads: changed (default) or modified
-      --kind <LIST>          Entry kinds to report: file, dir, symlink, other
-  -d, --depth <N>            Directory levels to show; does not limit scanning. Accepts `all` [tree
-                             default: 5]
-  -n, --limit <N>            Maximum data rows per section. Accepts `all` [default: all;
-                             largest/recent: 20]
-      --breadth <N>          Maximum children per directory. Accepts `all` [default: all]
-      --type-mix <N>         Break each directory row down by file type, N ranked by share and the
-                             rest summed; machine output only. Accepts `all` [default: off]
-      --min-share <PERCENT>  Minimum percentage of the selected root measure [tree default: 1%]
-      --full                 Show all rows: --depth=all --breadth=all --limit=all --min-share=0%.
-                             Explicit bounds override this shorthand
-      --sort <KEY>           Order results: size, count, time, name, or a requested metric such as
-                             `code_lines`
-      --reverse              Reverse the ordering
-      --size <METRIC>        Which size metric to report: allocated or apparent [default: allocated]
+      --include <GLOB>             Report only entries matching this glob; repeatable
+      --exclude <GLOB>             Exclude entries matching this glob; repeatable, and wins over
+                                   --include
+      --min-size <SIZE>            Report only entries at least this large, as 512, 10M, or 1.5GiB
+      --max-size <SIZE>            Report only entries at most this large, as 512, 10M, or 1.5GiB
+      --subtree <PATH>             Restrict selection to a relative subtree directory; native
+                                   literal path
+      --subtree-include-self       Include the --subtree directory itself when --kind admits
+                                   directories
+      --path-prefix <PREFIX>       Restrict selection to entries whose canonical portable path
+                                   begins with this prefix
+      --directory-metrics <BASIS>  How size and time bounds evaluate directories: subtree (default)
+                                   or own
+      --ancestor-name <NAME>       Report only entries under an ancestor directory with this exact
+                                   name; repeatable
+      --exact-name <NAME>          Report only entries with this exact basename; repeatable
+      --logical-ext <EXT>          Report only files with this logical extension (with leading dot,
+                                   e.g. `.tar.gz`); repeatable
+      --terminal-ext <EXT>         Report only files with this lowercase terminal suffix (with
+                                   leading dot, e.g. `.gz`); repeatable
+      --kind-id <ID>               Report only files matching this registry kind ID (e.g. `rust`,
+                                   `python`); repeatable
+      --family-id <ID>             Report only files matching this registry family ID (e.g. `code`,
+                                   `prose`); repeatable
+      --group-id <ID>              Report only files matching this registry group ID; repeatable
+      --extension-level <LEVEL>    Extension level for `--view extensions`: raw (default), logical,
+                                   or canonical
+      --ignored-from               Include opt-in 0-based `ignored_from` ancestor depth on machine
+                                   list and tree rows
+      --since <WHEN>               Report only entries whose time is at or after this, as 2h or an
+                                   RFC 3339 stamp
+      --before <WHEN>              Report only entries whose time is before this
+      --time <CLOCK>               Which clock every time reads: changed (default) or modified
+      --kind <LIST>                Entry kinds to report: file, dir, symlink, other
+  -d, --depth <N>                  Directory levels to show; does not limit scanning. Accepts `all`
+                                   [tree default: 5]
+  -n, --limit <N>                  Maximum data rows per section. Accepts `all` [default: all;
+                                   largest/recent: 20]
+      --breadth <N>                Maximum children per directory. Accepts `all` [default: all]
+      --type-mix <N>               Break each directory row down by file type, N ranked by share and
+                                   the rest summed; machine output only. Accepts `all` [default:
+                                   off]
+      --min-share <PERCENT>        Minimum percentage of the selected root measure [tree default:
+                                   1%]
+      --full                       Show all rows: --depth=all --breadth=all --limit=all
+                                   --min-share=0%. Explicit bounds override this shorthand
+      --sort <KEY>                 Order results: size, count, time, name, or a requested metric
+                                   such as `code_lines`
+      --reverse                    Reverse the ordering
+      --size <METRIC>              Which size metric to report: allocated or apparent [default:
+                                   allocated]
 
 VIEWS
       --view <LIST>         Views: list, tree, files, extensions, types, families, languages, code,
@@ -419,7 +448,7 @@ There are no subcommands: the grammar is always “report on a path”.
 | --- | --- | --- |
 | Scope | What is scanned and cached? | `PATH...`, `--scan-depth N`, `--one-filesystem`, `--gitignore-budget SIZE\|all`, `--gitignore-line-limit SIZE\|all`, `--no-gitignore`, `--ignored=include\|exclude\|only` |
 | Content | Which file bodies are read beyond what the views imply? | `--analyze none\|lines\|code\|words\|all\|metrics` |
-| Selection | Which entries does this query consider? | `--include`, `--exclude`, `--min-size`, `--since`, `--before`, `--time`, `--kind`, `--depth`, `--min-share`, `--breadth`, `-n/--limit`, `--full`, `--sort`, `--reverse`, `--size`, `--type-mix` |
+| Selection | Which entries does this query consider? | `--include`, `--exclude`, `--min-size`, `--max-size`, `--since`, `--before`, `--time`, `--kind`, `--subtree`, `--subtree-include-self`, `--path-prefix`, `--directory-metrics`, `--ancestor-name`, `--exact-name`, `--logical-ext`, `--terminal-ext`, `--kind-id`, `--family-id`, `--group-id`, `--extension-level`, `--ignored-from`, `--depth`, `--min-share`, `--breadth`, `-n/--limit`, `--full`, `--sort`, `--reverse`, `--size`, `--type-mix` |
 | View | Which roll-up is reported? | `--view list,summary,volumes,ages,tree,families,types,extensions,languages,code,documents,largest,recent,files`, or `--view full` |
 | Format | How is it serialized? | `--format text\|tree\|paths\|long\|json\|jsonl\|yaml`, `--color`, `--progress` |
 | Mode | How is work performed? | `--cache auto\|on\|off`, `--stale-ok`, `--cache-dir DIR`, `--watch`, `--workers N` |
@@ -902,12 +931,16 @@ fdu . --extract=metadata-graph --format=json                 # paths and metadat
 
 Check the process exit status and these fields:
 
-- `schema` before parsing anything else: reports carry `fdu.report/14`, watch change
-  records carry `fdu.stream/3`, `--cache-status` carries `fdu.cache/4`, and `--extract`
-  graphs carry `fdu.graph/1`. A Files watch first emits an ordinary report, then change
-  records; aggregate views repaint reports.
-  An `invalidate` change requires rebuilding or resynchronizing the inventory.
-  Treat unknown schemas as unsupported instead of guessing at fields.
+- `schema` and `section_versions` before parsing anything else: reports carry
+  `fdu.report/15` with a per-section `section_versions` map (`envelope` plus each
+  emitted section’s last-changed schema revision), watch change records carry
+  `fdu.stream/3`, `--cache-status` carries `fdu.cache/4`, and `--extract` graphs carry
+  `fdu.graph/1`. Prefer checking `section_versions["envelope"]` and the versions of
+  sections your tool actually reads over hardcoding a single `schema` string so
+  unrelated section bumps do not break consumers.
+  A Files watch first emits an ordinary report, then change records; aggregate views
+  repaint reports. An `invalidate` change requires rebuilding or resynchronizing the
+  inventory. Treat unknown schemas as unsupported instead of guessing at fields.
   Read the
   [machine-output reference](https://github.com/jlevy/fdu/blob/main/docs/machine-output.md)
   before implementing a stream consumer.
@@ -1271,8 +1304,11 @@ SIX AXES, AND EVERY OPTION BELONGS TO EXACTLY ONE
              --gitignore-budget, --gitignore-line-limit, --no-gitignore, --ignored
   Content    --analyze none|lines|code|words|all|metrics
              which file bodies are read beyond what the views imply
-  Selection  --include, --exclude, --min-size, --kind   which entries are considered
-             --since, --before, --time, --sort, --reverse
+  Selection  --include, --exclude, --min-size, --max-size, --kind
+             --since, --before, --time, --subtree, --subtree-include-self
+             --path-prefix, --directory-metrics, --ancestor-name, --exact-name
+             --logical-ext, --terminal-ext, --kind-id, --family-id, --group-id
+             --extension-level, --ignored-from, --sort, --reverse
              --depth, --limit, --breadth, --min-share, --full
              --size, --type-mix
   View       list,summary,volumes,ages,tree,families,types,extensions,languages,code,
@@ -1363,7 +1399,8 @@ IGNORE RULES
   sizes stay exact, gitignored shares under that directory do not.
 
 OUTPUT AND AUTOMATION
-  Every machine report uses fdu.report/14; watch changes use fdu.stream/3;
+  Every machine report uses fdu.report/15 (with a per-section `section_versions`
+  map alongside `schema`); watch changes use fdu.stream/3;
   graph exports use fdu.graph/1.
   A Files watch emits an initial ordinary report, then change records;
   aggregate views repaint reports. An invalidate change requires rebuilding

@@ -270,12 +270,12 @@ fn coherent_projections_and_continuations() -> SessionTrace {
                 ReadProjection::rollup(PathBuf::new()),
                 ReadProjection::tree(PathBuf::new(), crate::query::Bound::Limit(1), true, page),
                 ReadProjection::Flat {
-                    selection: crate::query::EntrySelection::default(),
+                    filter: crate::query::Filter::default(),
                     shape: RowShape::Full,
                     page: PageRequest { limit: 2, max_work: 16 },
                 },
                 ReadProjection::Aggregate {
-                    selection: crate::query::EntrySelection::default(),
+                    filter: crate::query::Filter::default(),
                     count_cap: 2,
                     max_work: 16,
                 },
@@ -313,7 +313,7 @@ fn coherent_projections_and_continuations() -> SessionTrace {
         &mut trace,
         ReadRequest {
             projections: vec![ReadProjection::Flat {
-                selection: crate::query::EntrySelection::default(),
+                filter: crate::query::Filter::default(),
                 shape: RowShape::Compact,
                 page,
             }],
@@ -339,7 +339,7 @@ fn coherent_projections_and_continuations() -> SessionTrace {
         &mut trace,
         ReadRequest {
             projections: vec![ReadProjection::Flat {
-                selection: crate::query::EntrySelection::default(),
+                filter: crate::query::Filter::default(),
                 shape: RowShape::Compact,
                 page,
             }],
@@ -374,7 +374,7 @@ fn coherent_projections_and_continuations() -> SessionTrace {
         &mut trace,
         ReadRequest {
             projections: vec![ReadProjection::Flat {
-                selection: crate::query::EntrySelection::default(),
+                filter: crate::query::Filter::default(),
                 shape: RowShape::Compact,
                 page: PageRequest { limit: 2, max_work: 1 },
             }],
@@ -420,13 +420,20 @@ fn coherent_projections_and_continuations() -> SessionTrace {
     // A valid selection can exceed the continuation payload bound even though its
     // first page is tiny. Record the exact generator instead of thousands of repetitive
     // strings; the response below is still the unmodified production read result.
-    let mut exact_names = vec!["a.txt".to_string(), "b.txt".to_string()];
-    exact_names.extend((0..4_000).map(|number| format!("unused-{number:05}.txt")));
+    let mut names = vec![
+        crate::query::NamePredicate::ExactName("a.txt".to_string()),
+        crate::query::NamePredicate::ExactName("b.txt".to_string()),
+    ];
+    names.extend(
+        (0..4_000).map(|number| {
+            crate::query::NamePredicate::ExactName(format!("unused-{number:05}.txt"))
+        }),
+    );
     trace.record_text("action.read.record-limit", "Flat { exact_names: [a.txt, b.txt] + unused-{00000..03999}.txt, shape: Compact, page: { limit: 1, max_work: 16 } }, Lookup { path: b.txt }");
     let oversized = opened.read(ReadRequest {
         projections: vec![
             ReadProjection::Flat {
-                selection: crate::query::EntrySelection { exact_names, ..Default::default() },
+                filter: crate::query::Filter { names, ..crate::query::Filter::default() },
                 shape: RowShape::Compact,
                 page,
             },
@@ -718,7 +725,7 @@ fn final_read(opened: &OpenedIndex, trace: &mut SessionTrace) {
                     PageRequest { limit: 4_096, max_work: 1_000_000 },
                 ),
                 ReadProjection::Flat {
-                    selection: crate::query::EntrySelection::default(),
+                    filter: crate::query::Filter::default(),
                     shape: RowShape::Full,
                     page: PageRequest { limit: 4_096, max_work: 1_000_000 },
                 },

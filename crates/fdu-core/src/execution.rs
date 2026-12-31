@@ -104,7 +104,7 @@ impl TreeRetention {
             .admitted_parts_bound()
             .and_then(|bound| u32::try_from(bound).ok())
             .filter(|bound| *bound <= Self::MAX_FILES)?;
-        Some(Self { largest_files, size: query.selection.size })
+        Some(Self { largest_files, size: query.selection.filter.size })
     }
 }
 
@@ -1820,14 +1820,13 @@ impl SummaryFold {
                         );
                     }
                     EntryKind::Dir => self.all.dirs += 1,
-                    EntryKind::Symlink | EntryKind::Other => {}
+                    EntryKind::Symlink => self.all.symlinks += 1,
+                    EntryKind::Other => self.all.others += 1,
                 }
                 let Some(controls) = &mut self.controls else { return };
                 if controls.classify(path, *kind) {
                     return;
                 }
-                // The index's contribution of an unignored entry: a file's sizes, one
-                // directory, nothing for any other kind.
                 match kind {
                     EntryKind::File => {
                         controls.unignored.files += 1;
@@ -1835,7 +1834,8 @@ impl SummaryFold {
                         controls.unignored.allocated += attrs.allocated;
                     }
                     EntryKind::Dir => controls.unignored.dirs += 1,
-                    EntryKind::Symlink | EntryKind::Other => {}
+                    EntryKind::Symlink => controls.unignored.symlinks += 1,
+                    EntryKind::Other => controls.unignored.others += 1,
                 }
             }
             crate::Op::ControlUpsert { path, source } => {
@@ -1862,13 +1862,51 @@ impl SummaryFold {
     ///
     /// `errors` are the walk's, normalized, as the index records them.
     fn finish(
-        self,
+        mut self,
         root: &std::path::Path,
         errors: &[Error],
     ) -> Result<(SummaryRow, crate::control::ControlCoverage, bool)> {
         if let Some(error) = self.unrepresentable {
             return Err(error);
         }
+        let mut root_complete = true;
+        if !errors.is_empty() {
+            let mut failed_dirs = std::collections::BTreeSet::new();
+            let mut unscoped = false;
+            for error in errors {
+                match crate::Issue::from_error_under(root, error).path {
+                    Some(path) if !path.is_absolute() && !path.as_os_str().is_empty() => {
+                        let mut boundary = path;
+                        while !root
+                            .join(&boundary)
+                            .symlink_metadata()
+                            .is_ok_and(|meta| meta.is_dir())
+                        {
+                            if !boundary.pop() {
+                                break;
+                            }
+                        }
+                        if boundary.as_os_str().is_empty() {
+                            root_complete = false;
+                        } else {
+                            failed_dirs.insert(boundary);
+                        }
+                    }
+                    _ => {
+                        unscoped = true;
+                        break;
+                    }
+                }
+            }
+            if unscoped {
+                root_complete = false;
+                self.all.incomplete_dirs = self.all.dirs;
+            } else {
+                self.all.incomplete_dirs =
+                    u64::try_from(failed_dirs.len()).unwrap_or(u64::MAX).min(self.all.dirs);
+            }
+        }
+        self.all.children_complete = Some(root_complete);
         let Some(controls) = self.controls else {
             return Ok((
                 SummaryRow { ignored: None, ..self.all },
@@ -1885,6 +1923,9 @@ impl SummaryFold {
         let all = crate::index::RollUpScalars {
             files: self.all.files,
             dirs: self.all.dirs,
+            symlinks: self.all.symlinks,
+            others: self.all.others,
+            incomplete_dirs: self.all.incomplete_dirs,
             bytes: self.all.bytes,
             allocated: self.all.allocated,
             newest_mtime_ns: self.all.newest_file.map_or(0, |times| times.modified),
@@ -2743,7 +2784,7 @@ mod tests {
         assert_eq!(planned(&off, &several_views).retained, RetainedState::FullIndex);
 
         let mut filtered = summary_query();
-        filtered.selection.include.push(Pattern::parse("*.rs").expect("pattern"));
+        filtered.selection.filter.include.push(Pattern::parse("*.rs").expect("pattern"));
         assert_eq!(planned(&off, &filtered).retained, RetainedState::FullIndex);
 
         // Changed deliberately by fdu-1ovb. The reducer classifies each entry with the
@@ -2757,7 +2798,7 @@ mod tests {
         // Selecting by ignored state is a filter, and a narrowed population is one retained
         // in the scope as well: both still need the index, whose traversal answers them.
         let mut by_ignored = summary_query();
-        by_ignored.selection.ignored = IgnoredEntries::Exclude;
+        by_ignored.selection.filter.ignored = IgnoredEntries::Exclude;
         assert_eq!(planned(&observing, &by_ignored).retained, RetainedState::FullIndex);
         for population in [IgnoredEntries::Exclude, IgnoredEntries::Only] {
             let narrowed = OpenFixture {
@@ -2765,7 +2806,7 @@ mod tests {
                 ..config(CachePolicy::Off, None)
             };
             let mut query = summary_query();
-            query.selection.ignored = population;
+            query.selection.filter.ignored = population;
             assert_eq!(planned(&narrowed, &query).retained, RetainedState::FullIndex);
         }
     }
@@ -3222,7 +3263,7 @@ mod tests {
         fs::write(root.path().join(".gitignore"), b"*.log\n").expect("control file");
         fs::write(root.path().join("debug.log"), b"ignored").expect("ignored file");
         let mut only = summary_query();
-        only.selection.ignored = IgnoredEntries::Only;
+        only.selection.filter.ignored = IgnoredEntries::Only;
 
         // Refused by the request model before anything is scanned: the compact summary
         // tier this request would take reaches no reader, so a check made there would not
@@ -3871,7 +3912,7 @@ mod tests {
         let mut query = Query { views, format, ..Query::default() };
         query.selection.min_share =
             Some(crate::query::ShareThreshold::parse(share).expect("a share"));
-        query.selection.size = size;
+        query.selection.filter.size = size;
         query
     }
 
@@ -3884,7 +3925,7 @@ mod tests {
 
         let off = config(CachePolicy::Off, None);
         let list = Query { views: vec![ViewSpec::List], ..Query::default() };
-        let size = list.selection.size;
+        let size = list.selection.filter.size;
         let kept = |largest_files, size| RetainedState::Tree(TreeRetention { largest_files, size });
 
         // `fdu PATH`: the list rendered as a tree, at the tree's own 1% share.
@@ -3908,7 +3949,7 @@ mod tests {
         }
         // Either clock: a tree row carries both, so the clock selects nothing.
         let mut by_modification = list.clone();
-        by_modification.selection.time = crate::TimeBasis::Modified;
+        by_modification.selection.filter.time = crate::TimeBasis::Modified;
         by_modification.selection.sort = Some(SortKey::Time);
         folded.push(by_modification);
         for bound in [Bound::Limit(0), Bound::Limit(2), Bound::All] {
@@ -3965,32 +4006,32 @@ mod tests {
         ];
         // Any filter, which measures rows against what it selects rather than the root.
         let mut filtered = list.clone();
-        filtered.selection.include.push(Pattern::parse("*.rs").expect("pattern"));
+        filtered.selection.filter.include.push(Pattern::parse("*.rs").expect("pattern"));
         full.push(filtered);
         let mut excluded = list.clone();
-        excluded.selection.exclude.push(Pattern::parse("target").expect("pattern"));
+        excluded.selection.filter.exclude.push(Pattern::parse("target").expect("pattern"));
         full.push(excluded);
         let mut sized = list.clone();
-        sized.selection.min_size = Some(1);
+        sized.selection.filter.min_size = Some(1);
         full.push(sized);
         let mut kinds = list.clone();
-        kinds.selection.kinds = vec![EntryKind::Dir];
+        kinds.selection.filter.kinds = vec![EntryKind::Dir];
         full.push(kinds);
         let mut files = list.clone();
-        files.selection.kinds = vec![EntryKind::File];
+        files.selection.filter.kinds = vec![EntryKind::File];
         full.push(files);
         let mut since = list.clone();
-        since.selection.window.since = Some(0);
+        since.selection.filter.window.since = Some(0);
         let mut modified = since.clone();
-        modified.selection.time = crate::TimeBasis::Modified;
+        modified.selection.filter.time = crate::TimeBasis::Modified;
         full.extend([since, modified]);
         let mut by_ignored = list.clone();
-        by_ignored.selection.ignored = IgnoredEntries::Exclude;
+        by_ignored.selection.filter.ignored = IgnoredEntries::Exclude;
         full.push(by_ignored);
         // `-d 2 -n 30 --sort size --min-size 300M` (fdu-6o5o): its bounds and sort fold
         // alone, and its minimum size does not.
         let mut reported = list.clone();
-        reported.selection.min_size = Some(300 << 20);
+        reported.selection.filter.min_size = Some(300 << 20);
         reported.selection.sort = Some(SortKey::Size);
         reported.selection.depth = Some(Bound::Limit(2));
         reported.selection.limit = Some(Bound::Limit(30));
@@ -4017,7 +4058,7 @@ mod tests {
                 ..off.clone()
             };
             let mut query = list.clone();
-            query.selection.ignored = population;
+            query.selection.filter.ignored = population;
             assert_eq!(planned(&narrowed, &query).retained, RetainedState::FullIndex);
         }
         // Every route but a one-shot report keeps its index.
@@ -4401,7 +4442,7 @@ mod tests {
         }
         // A tree row's time on the other clock, which the roll-ups maintain beside it.
         let mut by_modification = list.clone();
-        by_modification.selection.time = crate::TimeBasis::Modified;
+        by_modification.selection.filter.time = crate::TimeBasis::Modified;
         by_modification.selection.sort = Some(SortKey::Time);
         queries.push(by_modification);
         let bounds: [(Option<Bound>, Option<Bound>, Option<Bound>); 12] = [
@@ -4697,7 +4738,7 @@ mod tests {
         let off = config(CachePolicy::Off, None);
         let unfiltered = tree_query(vec![ViewSpec::Tree], Format::Json, "1%", SizeMetric::Apparent);
         let mut filtered = unfiltered.clone();
-        filtered.selection.min_size = Some(1_000);
+        filtered.selection.filter.min_size = Some(1_000);
         assert_eq!(planned(&off, &filtered).retained, RetainedState::FullIndex);
         let root_of = |query: &Query| {
             let (report, pending, _) = prepared(tree.path(), &off, query).expect("a report");
@@ -4727,11 +4768,8 @@ mod tests {
     }
 
     /// One selection by each filter a one-shot tree takes, and compositions of them.
-    ///
-    /// A maximum size filters opened-root reads alone ([`crate::query::EntrySelection`]), so
-    /// no one-shot tree has one to compare.
     fn filtered_selections() -> Vec<(&'static str, crate::query::Selection)> {
-        use crate::query::{Selection, TimeWindow};
+        use crate::query::{Filter, Selection, TimeWindow};
         let at = |offset: u64| {
             i64::try_from((FIXTURE_MINUTE + offset) * 60 * 1_000_000_000).expect("nanoseconds")
         };
@@ -4739,46 +4777,64 @@ mod tests {
             sources.iter().map(|source| Pattern::parse(source).expect("pattern")).collect()
         };
         let window = |since, before| TimeWindow { since, before };
-        let none = Selection::default;
-        let modified = || Selection { time: crate::TimeBasis::Modified, ..none() };
+        let with = |filter: Filter| Selection { filter, ..Selection::default() };
+        let modified = || Filter { time: crate::TimeBasis::Modified, ..Filter::default() };
         vec![
-            ("a minimum size", Selection { min_size: Some(1_000), ..none() }),
-            ("a minimum every nonempty file passes", Selection { min_size: Some(1), ..none() }),
-            ("included names", Selection { include: globs(&["*.rs", "*.skip"]), ..none() }),
-            ("included directories", Selection { include: globs(&["hit", "d00*"]), ..none() }),
-            ("excluded names", Selection { exclude: globs(&["*.log", "*.skip"]), ..none() }),
+            ("a minimum size", with(Filter { min_size: Some(1_000), ..Filter::default() })),
+            (
+                "a minimum every nonempty file passes",
+                with(Filter { min_size: Some(1), ..Filter::default() }),
+            ),
+            (
+                "included names",
+                with(Filter { include: globs(&["*.rs", "*.skip"]), ..Filter::default() }),
+            ),
+            (
+                "included directories",
+                with(Filter { include: globs(&["hit", "d00*"]), ..Filter::default() }),
+            ),
+            (
+                "excluded names",
+                with(Filter { exclude: globs(&["*.log", "*.skip"]), ..Filter::default() }),
+            ),
             (
                 "excluded directories",
-                Selection { exclude: globs(&["u0*", "d001", "many"]), ..none() },
+                with(Filter { exclude: globs(&["u0*", "d001", "many"]), ..Filter::default() }),
             ),
             (
                 "included and excluded",
-                Selection {
+                with(Filter {
                     include: globs(&["*.rs", "hit"]),
                     exclude: globs(&["many", "*.tmp"]),
-                    ..none()
-                },
+                    ..Filter::default()
+                }),
             ),
             // The fixture stamps modification times; its change times are when it was
             // written, so the windows read the modification clock.
-            ("modified since", Selection { window: window(Some(at(2)), None), ..modified() }),
-            ("modified before", Selection { window: window(None, Some(at(2))), ..modified() }),
+            ("modified since", with(Filter { window: window(Some(at(2)), None), ..modified() })),
+            ("modified before", with(Filter { window: window(None, Some(at(2))), ..modified() })),
             (
                 "a modified window",
-                Selection { window: window(Some(at(1)), Some(at(3))), ..modified() },
+                with(Filter { window: window(Some(at(1)), Some(at(3))), ..modified() }),
             ),
-            ("files", Selection { kinds: vec![EntryKind::File], ..none() }),
-            ("directories", Selection { kinds: vec![EntryKind::Dir], ..none() }),
-            ("symlinks", Selection { kinds: vec![EntryKind::Symlink], ..none() }),
-            ("unignored entries", Selection { ignored: IgnoredEntries::Exclude, ..none() }),
-            ("ignored entries", Selection { ignored: IgnoredEntries::Only, ..none() }),
+            ("files", with(Filter { kinds: vec![EntryKind::File], ..Filter::default() })),
+            ("directories", with(Filter { kinds: vec![EntryKind::Dir], ..Filter::default() })),
+            ("symlinks", with(Filter { kinds: vec![EntryKind::Symlink], ..Filter::default() })),
+            (
+                "unignored entries",
+                with(Filter { ignored: IgnoredEntries::Exclude, ..Filter::default() }),
+            ),
+            (
+                "ignored entries",
+                with(Filter { ignored: IgnoredEntries::Only, ..Filter::default() }),
+            ),
             (
                 "a minimum size among included names",
-                Selection {
+                with(Filter {
                     min_size: Some(1_000),
                     include: globs(&["*.bin", "*.rs", "top-*"]),
-                    ..none()
-                },
+                    ..Filter::default()
+                }),
             ),
         ]
     }
@@ -4796,11 +4852,10 @@ mod tests {
         use crate::report_format::Format;
         let filtered = |views, format| {
             let mut query = tree_query(views, format, share, size);
-            query.selection = crate::query::Selection {
-                min_share: query.selection.min_share.clone(),
-                size,
-                ..selection.clone()
-            };
+            let mut sel = selection.clone();
+            sel.min_share = query.selection.min_share.clone();
+            sel.filter.size = size;
+            query.selection = sel;
             query
         };
         let list = filtered(vec![ViewSpec::List], Format::Text);
@@ -4855,7 +4910,7 @@ mod tests {
     /// selection must change the tree's answer, so that no comparison agrees for want of a
     /// filter.
     fn assert_filtered_reports_match(root: &Path, scan: &ScanConfig, label: &str) {
-        use crate::query::{Selection, SizeMetric};
+        use crate::query::SizeMetric;
         use crate::report_format::Format;
         let root = root.canonicalize().expect("canonical root");
         let fixture = OpenFixture { scan: scan.clone(), ..config(CachePolicy::Off, None) };
@@ -4874,14 +4929,13 @@ mod tests {
         for (name, selection) in filtered_selections() {
             // A selection by ignored state over a tree whose `.gitignore` went unread has no
             // answer on any route.
-            let refused = !scan.read_controls && selection.ignored != IgnoredEntries::Include;
-            let every_row = Query {
-                selection: Selection {
-                    min_share: whole.selection.min_share.clone(),
-                    size: whole.selection.size,
-                    ..selection.clone()
-                },
-                ..whole.clone()
+            let refused =
+                !scan.read_controls && selection.filter.ignored != IgnoredEntries::Include;
+            let every_row = {
+                let mut sel = selection.clone();
+                sel.min_share = whole.selection.min_share.clone();
+                sel.filter.size = whole.selection.filter.size;
+                Query { selection: sel, ..whole.clone() }
             };
             match answer(&every_row) {
                 Ok(filtered) => {
@@ -6874,7 +6928,7 @@ mod tests {
     fn the_pool_attempts_roots_only_given_enough_of_them_for_its_workers() {
         let tree = Query { views: vec![ViewSpec::Tree], ..Query::default() };
         let mut narrowed_tree = tree.clone();
-        narrowed_tree.selection.ignored = crate::query::IgnoredEntries::Exclude;
+        narrowed_tree.selection.filter.ignored = crate::query::IgnoredEntries::Exclude;
         let narrowed = OpenFixture {
             scan: ScanConfig {
                 population: crate::query::IgnoredEntries::Exclude,

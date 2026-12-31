@@ -22,19 +22,29 @@ from ._api import (
     FilesystemError,
     InvalidArgumentError,
     PortablePath,
+    PortablePathPrefix,
     _bound,
     _epoch_nanos,
+    _filter_wire_fields,
     _query_kwargs,
 )
 from ._models import (
     Bound,
     ControlObservation,
     ControlRefusalReason,
+    DirectoryMetricBasis,
     EntryKind,
+    ExtensionLevel,
+    Filter,
     Freshness,
+    IgnoredFrom,
+    IgnoredFromState,
+    NamePredicate,
+    NamePredicateKind,
     Query,
     Report,
     Selection,
+    SubtreeScope,
     ValueSource,
     _check_control_limits,
     control_observation_from_dict,
@@ -79,6 +89,7 @@ __all__ = [
     "CoverageState",
     "Diagnostics",
     "DiagnosticsResult",
+    "DirectoryMetricBasis",
     "DirectoryRollUp",
     "DiscoveryProgress",
     "EffectiveChange",
@@ -87,11 +98,14 @@ __all__ = [
     "Entry",
     "EntryKind",
     "EntryScope",
-    "EntrySelection",
+    "ExtensionLevel",
+    "Filter",
     "Flat",
     "FlatPage",
     "FlatResult",
     "Freshness",
+    "IgnoredFrom",
+    "IgnoredFromState",
     "Impact",
     "ImpactDomain",
     "InvalidateReason",
@@ -106,6 +120,8 @@ __all__ = [
     "Lookup",
     "LookupResult",
     "NameClassification",
+    "NamePredicate",
+    "NamePredicateKind",
     "OpenedIndex",
     "OpenedIndexClosedError",
     "OpenedIndexError",
@@ -117,6 +133,7 @@ __all__ = [
     "Page",
     "PartitionRollUpSummary",
     "PortablePath",
+    "PortablePathPrefix",
     "Projection",
     "ProjectionResult",
     "Query",
@@ -138,6 +155,7 @@ __all__ = [
     "SemanticIdentity",
     "StateTransition",
     "StateTransitionKind",
+    "SubtreeScope",
     "Tree",
     "TreePage",
     "TreeResult",
@@ -280,6 +298,8 @@ class ImpactDomain(StrEnum):
 class RowShape(StrEnum):
     COMPACT = "compact"
     FULL = "full"
+    COMPACT_WITH_IGNORED_FROM = "compact_with_ignored_from"
+    FULL_WITH_IGNORED_FROM = "full_with_ignored_from"
 
 
 class KnowledgeKind(StrEnum):
@@ -517,6 +537,9 @@ class RollUpSummary:
     #: The newest descendant file's change time, the newer of modification and status
     #: change, or ``None`` with none.
     newest_changed_ns: int | None
+    symlinks: int = 0
+    others: int = 0
+    incomplete_dirs: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -559,6 +582,7 @@ class Entry:
     classification: NameClassification | None
     rollup: PartitionRollUpSummary | None
     children_complete: bool | None
+    ignored_from: IgnoredFrom | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -603,18 +627,26 @@ class Page:
 @dataclass(frozen=True, slots=True)
 class Lookup:
     path: PortablePath | Path | str
+    include_ignored_from: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(cast(object, self.include_ignored_from), bool):
+            raise TypeError("Lookup.include_ignored_from must be a bool")
 
     @classmethod
-    def portable(cls, path: PortablePath | str) -> Lookup:
+    def portable(cls, path: PortablePath | str, *, include_ignored_from: bool = False) -> Lookup:
         """Look up by validated canonical portable path."""
 
-        return cls(path if isinstance(path, PortablePath) else PortablePath.parse(path))
+        return cls(
+            path if isinstance(path, PortablePath) else PortablePath.parse(path),
+            include_ignored_from=include_ignored_from,
+        )
 
     @classmethod
-    def native(cls, path: Path | str) -> Lookup:
+    def native(cls, path: Path | str, *, include_ignored_from: bool = False) -> Lookup:
         """Look up by literal native path without percent-unescaping."""
 
-        return cls(Path(path))
+        return cls(Path(path), include_ignored_from=include_ignored_from)
 
 
 @dataclass(frozen=True, slots=True)
@@ -648,6 +680,7 @@ class Tree:
     page: Page = field(default_factory=Page)
     depth: int | Bound = 1
     include_ignored: bool = True
+    include_ignored_from: bool = False
 
     @classmethod
     def portable(
@@ -657,6 +690,7 @@ class Tree:
         page: Page | None = None,
         depth: int | Bound = 1,
         include_ignored: bool = True,
+        include_ignored_from: bool = False,
     ) -> Tree:
         """List descendants of a directory named by validated canonical portable path."""
 
@@ -665,6 +699,7 @@ class Tree:
             page=page if page is not None else Page(),
             depth=depth,
             include_ignored=include_ignored,
+            include_ignored_from=include_ignored_from,
         )
 
     @classmethod
@@ -675,6 +710,7 @@ class Tree:
         page: Page | None = None,
         depth: int | Bound = 1,
         include_ignored: bool = True,
+        include_ignored_from: bool = False,
     ) -> Tree:
         """List descendants of a directory named by literal native path."""
 
@@ -683,6 +719,7 @@ class Tree:
             page=page if page is not None else Page(),
             depth=depth,
             include_ignored=include_ignored,
+            include_ignored_from=include_ignored_from,
         )
 
     def __post_init__(self) -> None:
@@ -695,77 +732,21 @@ class Tree:
         include_ignored = cast(object, self.include_ignored)
         if not isinstance(include_ignored, bool):
             raise TypeError("tree include_ignored must be a bool")
-
-
-@dataclass(frozen=True, slots=True)
-class EntrySelection:
-    """Portable opened-root row predicates composed with the one-shot query selection.
-
-    Every axis, including the globs in ``query``, matches an entry's portable identity:
-    the escaped ``/``-joined spelling a page row carries as ``Entry.portable_path``, never
-    the native path. ``100%.txt`` is ``100%25.txt`` to every predicate, and a path taken
-    from a page can be passed back into a filter unchanged. A ``ReportProjection``'s
-    selection inside an opened read follows the same rule; ``fdu.report`` and
-    ``Index.report`` keep native names.
-
-    Terminal suffixes and ancestor names are checked here, refusing what the MetaBrowser
-    ``CatalogQuery`` contract refuses, and the engine checks them again.
-    """
-
-    query: Selection = field(default_factory=Selection)
-    max_size: int | None = None
-    exclude_ignored: bool = False
-    #: Extensions to admit at the File Rollup logical level, with the leading dot, matched
-    #: against ``NameClassification.logical_extension`` rather than the raw or canonical
-    #: level: ``.v2.zip`` admits ``release.v2.zip`` and ``.zip`` does not. See
-    #: "Classification and Extension Levels" in
-    #: docs/project/architecture/fdu-engine-architecture.md.
-    logical_extensions: tuple[str, ...] = ()
-    exact_names: tuple[str, ...] = ()
-    #: Lowercase final dotted components to admit, with the leading dot. This is none of
-    #: the three extension levels: only the last component counts, so ``.zip`` admits
-    #: ``release.v2.zip`` and ``.c++`` admits ``file.c++``.
-    terminal_extensions: tuple[str, ...] = ()
-    ancestor_names: tuple[str, ...] = ()
-
-    def __post_init__(self) -> None:
-        if self.max_size is not None and self.max_size < 0:
-            raise ValueError("entry selection max_size must be nonnegative")
-        for label, values in (
-            ("terminal_extensions", self.terminal_extensions),
-            ("ancestor_names", self.ancestor_names),
-        ):
-            if isinstance(values, str):
-                raise TypeError(f"{label} must be a tuple of strings, not a string")
-        suffixes = self.terminal_extensions
-        if len(set(suffixes)) != len(suffixes):
-            raise ValueError("terminal_extensions entries must be unique")
-        if any(not value.startswith(".") for value in suffixes):
-            raise ValueError("terminal_extensions entries must start with a dot")
-        if any(value != value.lower() for value in suffixes):
-            raise ValueError("terminal_extensions entries must be lowercase")
-        if any(
-            len(value) < 2 or "/" in value or "\\" in value or "." in value[1:]
-            for value in suffixes
-        ):
-            raise ValueError("terminal_extensions entries must be canonical terminal suffixes")
-        names = self.ancestor_names
-        if len(set(names)) != len(names):
-            raise ValueError("ancestor_names entries must be unique")
-        if any(not name or name in {".", ".."} or "/" in name or "\\" in name for name in names):
-            raise ValueError("ancestor_names entries must be exact path-component names")
+        include_ignored_from = cast(object, self.include_ignored_from)
+        if not isinstance(include_ignored_from, bool):
+            raise TypeError("tree include_ignored_from must be a bool")
 
 
 @dataclass(frozen=True, slots=True)
 class Flat:
-    selection: EntrySelection = field(default_factory=EntrySelection)
+    filter: Filter = field(default_factory=Filter)
     shape: RowShape = RowShape.COMPACT
     page: Page = field(default_factory=Page)
 
 
 @dataclass(frozen=True, slots=True)
 class Aggregate:
-    selection: EntrySelection = field(default_factory=EntrySelection)
+    filter: Filter = field(default_factory=Filter)
     count_cap: int = DEFAULT_COUNT_CAP
     #: Portable index rows to inspect at most, inclusive: a count that needs exactly
     #: ``max_work`` rows is exact, as :attr:`Page.max_work` states.
@@ -1123,6 +1104,9 @@ def _rollup(value: object) -> RollUpSummary:
         newest_changed_ns=(
             int(raw["newest_changed_ns"]) if raw["newest_changed_ns"] is not None else None
         ),
+        symlinks=int(raw.get("symlinks", 0)),
+        others=int(raw.get("others", 0)),
+        incomplete_dirs=int(raw.get("incomplete_dirs", 0)),
     )
 
 
@@ -1133,7 +1117,7 @@ def _partition_rollup(value: object) -> PartitionRollUpSummary:
 
 _ENTRY_KINDS: dict[str, EntryKind] = {kind.value: kind for kind in EntryKind}
 
-type _RollUpWire = tuple[int, int, int, int, int | None, int | None]
+type _RollUpWire = tuple[int, int, int, int, int, int, int, int | None, int | None]
 type _ClassificationWire = tuple[str | None, str | None, str | None, str | None, str | None, str]
 type _EntryWire = tuple[
     str,
@@ -1144,23 +1128,49 @@ type _EntryWire = tuple[
     _ClassificationWire | None,
     tuple[_RollUpWire, _RollUpWire] | None,
     bool | None,
+    str | int | None,
 ]
 
 
-def _entry(value: object) -> Entry:
-    """Build one row from the positional tuple the native module writes for it.
-
-    A read returns rows in bulk, so they cross as nested tuples in ``Entry``'s field order
-    rather than as dictionaries, and each field arrives already a ``str``, ``int``,
-    ``bool``, or ``None``. The native module ships in this wheel, so nothing here looks up
-    a key or converts a field again: those steps were most of what a page of rows cost a
-    caller. ``tests/test_opened_rows.py`` checks the order, with a value for every field of
-    a row that no other field has.
-    """
-
-    path, portable_path, kind, attrs, ignored, classification, rollup, complete = cast(
-        _EntryWire, value
+def _rollup_from_tuple(wire: _RollUpWire) -> RollUpSummary:
+    (
+        files,
+        dirs,
+        symlinks,
+        others,
+        incomplete_dirs,
+        bytes_,
+        allocated,
+        newest_mtime_ns,
+        newest_changed_ns,
+    ) = wire
+    return RollUpSummary(
+        files=files,
+        dirs=dirs,
+        bytes=bytes_,
+        allocated=allocated,
+        newest_mtime_ns=newest_mtime_ns,
+        newest_changed_ns=newest_changed_ns,
+        symlinks=symlinks,
+        others=others,
+        incomplete_dirs=incomplete_dirs,
     )
+
+
+def _entry(value: object) -> Entry:
+    """Build one row from the positional tuple the native module writes for it."""
+
+    (
+        path,
+        portable_path,
+        kind,
+        attrs,
+        ignored,
+        classification,
+        rollup,
+        complete,
+        ignored_from,
+    ) = cast(_EntryWire, value)
     return Entry(
         Path(path),
         PortablePath._from_native(portable_path),
@@ -1169,11 +1179,12 @@ def _entry(value: object) -> Entry:
         ignored,
         NameClassification(*classification) if classification is not None else None,
         (
-            PartitionRollUpSummary(RollUpSummary(*rollup[0]), RollUpSummary(*rollup[1]))
+            PartitionRollUpSummary(_rollup_from_tuple(rollup[0]), _rollup_from_tuple(rollup[1]))
             if rollup is not None
             else None
         ),
         complete,
+        IgnoredFrom.from_wire(ignored_from),
     )
 
 
@@ -1481,27 +1492,8 @@ def _page_wire(page: Page) -> dict[str, int]:
     return {"limit": page.limit, "max_work": page.max_work}
 
 
-def _selection_wire(selection: Selection) -> dict[str, object]:
-    values = _query_kwargs(Query(selection=selection))
-    values.pop("views")
-    values.pop("words_per_page")
-    values.pop("format")
-    return values
-
-
-def _entry_selection_wire(selection: EntrySelection) -> dict[str, object]:
-    values = _selection_wire(selection.query)
-    values.update(
-        {
-            "max_size": selection.max_size,
-            "exclude_ignored": selection.exclude_ignored,
-            "logical_extensions": selection.logical_extensions,
-            "exact_names": selection.exact_names,
-            "terminal_extensions": selection.terminal_extensions,
-            "ancestor_names": selection.ancestor_names,
-        }
-    )
-    return values
+def _filter_wire(filt: Filter) -> dict[str, object]:
+    return _filter_wire_fields(filt)
 
 
 def _entry_path_wire(path: PortablePath | Path | str) -> dict[str, object]:
@@ -1515,7 +1507,11 @@ def _entry_path_wire(path: PortablePath | Path | str) -> dict[str, object]:
 
 def _projection_wire(projection: object) -> dict[str, object]:
     if isinstance(projection, Lookup):
-        return {"kind": "lookup", "path": _entry_path_wire(projection.path)}
+        return {
+            "kind": "lookup",
+            "path": _entry_path_wire(projection.path),
+            "include_ignored_from": projection.include_ignored_from,
+        }
     if isinstance(projection, DirectoryRollUp):
         return {"kind": "rollup", "path": _entry_path_wire(projection.path)}
     if isinstance(projection, Tree):
@@ -1526,19 +1522,20 @@ def _projection_wire(projection: object) -> dict[str, object]:
             if isinstance(projection.depth, Bound)
             else projection.depth,
             "include_ignored": projection.include_ignored,
+            "include_ignored_from": projection.include_ignored_from,
             "page": _page_wire(projection.page),
         }
     if isinstance(projection, Flat):
         return {
             "kind": "flat",
-            "selection": _entry_selection_wire(projection.selection),
+            "filter": _filter_wire(projection.filter),
             "shape": projection.shape.value,
             "page": _page_wire(projection.page),
         }
     if isinstance(projection, Aggregate):
         return {
             "kind": "aggregate",
-            "selection": _entry_selection_wire(projection.selection),
+            "filter": _filter_wire(projection.filter),
             "count_cap": projection.count_cap,
             "max_work": projection.max_work,
         }

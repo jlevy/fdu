@@ -623,6 +623,32 @@ impl TypeRegistry {
         self.families.iter().find(|family| family.id == id)
     }
 
+    /// Whether this registry defines a file-type rule with identifier `id`.
+    pub fn has_kind(&self, id: &str) -> bool {
+        self.rules.iter().any(|rule| &*rule.id == id)
+    }
+
+    /// Whether this registry has no File Rollup display families and therefore maps
+    /// `family_ids` filter values to [`ContentFamily`] labels (`code`, `prose`, `markup`,
+    /// `data`, `binary`, `unknown`).
+    pub fn uses_content_families(&self) -> bool {
+        self.families.is_empty()
+    }
+
+    /// Whether `id` is a valid family identifier in this registry.
+    pub fn has_family(&self, id: &str) -> bool {
+        if self.families.is_empty() {
+            family_from_name(id).is_some()
+        } else {
+            self.families.iter().any(|family| family.id == id)
+        }
+    }
+
+    /// Whether `id` is a valid browsing group identifier in this registry.
+    pub fn has_group(&self, id: &str) -> bool {
+        self.groups.iter().any(|group| group.id == id)
+    }
+
     /// How many `[[kind]]` rules it holds.
     pub fn rule_count(&self) -> usize {
         self.rules.len()

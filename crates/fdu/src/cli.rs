@@ -366,8 +366,11 @@ SIX AXES, AND EVERY OPTION BELONGS TO EXACTLY ONE
              --gitignore-budget, --gitignore-line-limit, --no-gitignore, --ignored
   Content    --analyze none|lines|code|words|all|metrics
              which file bodies are read beyond what the views imply
-  Selection  --include, --exclude, --min-size, --kind   which entries are considered
-             --since, --before, --time, --sort, --reverse
+  Selection  --include, --exclude, --min-size, --max-size, --kind
+             --since, --before, --time, --subtree, --subtree-include-self
+             --path-prefix, --directory-metrics, --ancestor-name, --exact-name
+             --logical-ext, --terminal-ext, --kind-id, --family-id, --group-id
+             --extension-level, --ignored-from, --sort, --reverse
              --depth, --limit, --breadth, --min-share, --full
              --size, --type-mix
   View       list,summary,volumes,ages,tree,families,types,extensions,languages,code,
@@ -462,7 +465,8 @@ IGNORE RULES
   sizes stay exact, gitignored shares under that directory do not.
 
 OUTPUT AND AUTOMATION
-  Every machine report uses fdu.report/14; watch changes use fdu.stream/3;
+  Every machine report uses fdu.report/15 (with a per-section `section_versions`
+  map alongside `schema`); watch changes use fdu.stream/3;
   graph exports use fdu.graph/1.
   A Files watch emits an initial ordinary report, then change records;
   aggregate views repaint reports. An invalidate change requires rebuilding
@@ -725,6 +729,62 @@ pub struct Cli {
     /// Report only entries at least this large, as 512, 10M, or 1.5GiB.
     #[arg(long, value_name = "SIZE", help_heading = "SELECTION")]
     pub min_size: Option<String>,
+
+    /// Report only entries at most this large, as 512, 10M, or 1.5GiB.
+    #[arg(long, value_name = "SIZE", help_heading = "SELECTION")]
+    pub max_size: Option<String>,
+
+    /// Restrict selection to a relative subtree directory; native literal path.
+    #[arg(long, value_name = "PATH", help_heading = "SELECTION")]
+    pub subtree: Option<String>,
+
+    /// Include the --subtree directory itself when --kind admits directories.
+    #[arg(long, action = ArgAction::SetTrue, requires = "subtree", help_heading = "SELECTION")]
+    pub subtree_include_self: bool,
+
+    /// Restrict selection to entries whose canonical portable path begins with this prefix.
+    #[arg(long, value_name = "PREFIX", help_heading = "SELECTION")]
+    pub path_prefix: Option<String>,
+
+    /// How size and time bounds evaluate directories: subtree (default) or own.
+    #[arg(long, value_name = "BASIS", help_heading = "SELECTION")]
+    pub directory_metrics: Option<String>,
+
+    /// Report only entries under an ancestor directory with this exact name; repeatable.
+    #[arg(long, value_name = "NAME", help_heading = "SELECTION")]
+    pub ancestor_name: Vec<String>,
+
+    /// Report only entries with this exact basename; repeatable.
+    #[arg(long, value_name = "NAME", help_heading = "SELECTION")]
+    pub exact_name: Vec<String>,
+
+    /// Report only files with this logical extension (with leading dot, e.g. `.tar.gz`); repeatable.
+    #[arg(long, value_name = "EXT", help_heading = "SELECTION")]
+    pub logical_ext: Vec<String>,
+
+    /// Report only files with this lowercase terminal suffix (with leading dot, e.g. `.gz`); repeatable.
+    #[arg(long, value_name = "EXT", help_heading = "SELECTION")]
+    pub terminal_ext: Vec<String>,
+
+    /// Report only files matching this registry kind ID (e.g. `rust`, `python`); repeatable.
+    #[arg(long, value_name = "ID", help_heading = "SELECTION")]
+    pub kind_id: Vec<String>,
+
+    /// Report only files matching this registry family ID (e.g. `code`, `prose`); repeatable.
+    #[arg(long, value_name = "ID", help_heading = "SELECTION")]
+    pub family_id: Vec<String>,
+
+    /// Report only files matching this registry group ID; repeatable.
+    #[arg(long, value_name = "ID", help_heading = "SELECTION")]
+    pub group_id: Vec<String>,
+
+    /// Extension level for `--view extensions`: raw (default), logical, or canonical.
+    #[arg(long, value_name = "LEVEL", help_heading = "SELECTION")]
+    pub extension_level: Option<String>,
+
+    /// Include opt-in 0-based `ignored_from` ancestor depth on machine list and tree rows.
+    #[arg(long, action = ArgAction::SetTrue, help_heading = "SELECTION")]
+    pub ignored_from: bool,
 
     /// Report only entries whose time is at or after this, as 2h or an RFC 3339 stamp.
     #[arg(long, value_name = "WHEN", help_heading = "SELECTION")]
@@ -1254,7 +1314,7 @@ impl Cli {
                         report.roots.as_deref(),
                         &report.ignore_rules,
                         report_started.elapsed(),
-                        request.request().query.selection.size,
+                        request.request().query.selection.filter.size,
                         diagnostic_color,
                     ),
                     STYLE_PERFORMANCE,
@@ -1354,7 +1414,7 @@ impl Cli {
                 terminal.stderr_is_terminal,
             )
             .enabled(),
-            size: request.query.selection.size,
+            size: request.query.selection.filter.size,
         }
     }
 
@@ -1859,6 +1919,20 @@ impl Cli {
         spec.read.include = &self.include;
         spec.read.exclude = &self.exclude;
         spec.read.min_size = self.min_size.as_deref();
+        spec.read.max_size = self.max_size.as_deref();
+        spec.read.extension_level = self.extension_level.as_deref();
+        spec.read.include_ignored_from = self.ignored_from;
+        spec.read.subtree = self.subtree.as_deref();
+        spec.read.subtree_include_self = self.subtree_include_self;
+        spec.read.path_prefix = self.path_prefix.as_deref();
+        spec.read.directory_metrics = self.directory_metrics.as_deref();
+        spec.read.ancestor_names = &self.ancestor_name;
+        spec.read.exact_names = &self.exact_name;
+        spec.read.logical_extensions = &self.logical_ext;
+        spec.read.terminal_extensions = &self.terminal_ext;
+        spec.read.kind_ids = &self.kind_id;
+        spec.read.family_ids = &self.family_id;
+        spec.read.group_ids = &self.group_id;
         spec.read.since = self.since.as_deref();
         spec.read.before = self.before.as_deref();
         spec.read.time = self.time.as_deref();
@@ -2697,14 +2771,14 @@ mod tests {
     #[test]
     fn the_ignored_population_axis_accepts_modes_and_rejects_bad_values() {
         assert_eq!(
-            cli().resolved_query().expect("parses").selection.ignored,
+            cli().resolved_query().expect("parses").selection.filter.ignored,
             IgnoredEntries::Include
         );
         let exclude =
             Cli { ignored: Some("exclude".into()), ..cli() }.resolved_query().expect("parses");
-        assert_eq!(exclude.selection.ignored, IgnoredEntries::Exclude);
+        assert_eq!(exclude.selection.filter.ignored, IgnoredEntries::Exclude);
         let only = Cli { ignored: Some("only".into()), ..cli() }.resolved_query().expect("parses");
-        assert_eq!(only.selection.ignored, IgnoredEntries::Only);
+        assert_eq!(only.selection.filter.ignored, IgnoredEntries::Only);
         assert_eq!(
             query_error(&Cli { ignored: Some("invalid".into()), ..cli() }),
             "invalid --ignored \"invalid\": expected one of include, exclude, only"
@@ -2956,6 +3030,20 @@ mod tests {
             include: Vec::new(),
             exclude: Vec::new(),
             min_size: None,
+            max_size: None,
+            subtree: None,
+            subtree_include_self: false,
+            path_prefix: None,
+            directory_metrics: None,
+            ancestor_name: Vec::new(),
+            exact_name: Vec::new(),
+            logical_ext: Vec::new(),
+            terminal_ext: Vec::new(),
+            kind_id: Vec::new(),
+            family_id: Vec::new(),
+            group_id: Vec::new(),
+            extension_level: None,
+            ignored_from: false,
             since: None,
             before: None,
             time: None,
@@ -3394,8 +3482,8 @@ mod tests {
         }
         .resolved_query()
         .expect("patterns parse");
-        assert_eq!(parsed.selection.include.len(), 2);
-        assert_eq!(parsed.selection.exclude.len(), 1);
+        assert_eq!(parsed.selection.filter.include.len(), 2);
+        assert_eq!(parsed.selection.filter.exclude.len(), 1);
     }
 
     #[test]
@@ -3416,13 +3504,13 @@ mod tests {
             Cli { since: Some("@1000".to_string()), before: Some("@2000".to_string()), ..cli() }
                 .resolved_query()
                 .expect("window parses");
-        assert_eq!(parsed.selection.window.since, Some(1_000_000_000_000));
-        assert_eq!(parsed.selection.window.before, Some(2_000_000_000_000));
-        assert_eq!(parsed.selection.time, TimeBasis::Changed, "change time is the default");
+        assert_eq!(parsed.selection.filter.window.since, Some(1_000_000_000_000));
+        assert_eq!(parsed.selection.filter.window.before, Some(2_000_000_000_000));
+        assert_eq!(parsed.selection.filter.time, TimeBasis::Changed, "change time is the default");
         let modified = Cli { time: Some("modified".to_string()), ..cli() }
             .resolved_query()
             .expect("clock parses");
-        assert_eq!(modified.selection.time, TimeBasis::Modified);
+        assert_eq!(modified.selection.filter.time, TimeBasis::Modified);
         let unknown = query_error(&Cli { time: Some("born".to_string()), ..cli() });
         assert_eq!(unknown, "invalid --time \"born\": expected one of changed, modified");
     }
@@ -3438,9 +3526,9 @@ mod tests {
         }
         .resolved_query()
         .expect("parses");
-        assert_eq!(parsed.selection.kinds, vec![EntryKind::File, EntryKind::Dir]);
+        assert_eq!(parsed.selection.filter.kinds, vec![EntryKind::File, EntryKind::Dir]);
         assert_eq!(parsed.selection.sort, Some(SortKey::Time));
-        assert_eq!(parsed.selection.size, SizeMetric::Apparent);
+        assert_eq!(parsed.selection.filter.size, SizeMetric::Apparent);
         assert!(parsed.selection.reverse);
     }
 
@@ -3811,7 +3899,11 @@ mod tests {
             .expect("run content report");
         assert_eq!(outcome, RunOutcome::Complete);
         let output = String::from_utf8(output).expect("UTF-8 JSON");
-        assert!(output.contains("\"schema\": \"fdu.report/14\""), "{output}");
+        assert!(output.contains("\"schema\": \"fdu.report/15\""), "{output}");
+        assert!(
+            output.contains("\"section_versions\": {\"envelope\": 15, \"documents\": 14}"),
+            "{output}"
+        );
         assert!(output.contains("\"physical_lines\": 3"), "{output}");
         assert!(output.contains("\"raw_words\": 3"), "{output}");
         assert!(output.contains("\"words_per_page\": 250"), "{output}");
@@ -3934,7 +4026,8 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&json_diagnostic), "");
         let json = String::from_utf8(json_out).expect("UTF-8 JSON");
         assert!(json.trim().starts_with('{') && json.trim().ends_with('}'));
-        assert!(json.contains("\"schema\": \"fdu.report/14\""));
+        assert!(json.contains("\"schema\": \"fdu.report/15\""));
+        assert!(json.contains("\"section_versions\":"));
         assert!(json.contains("\"view\": \"summary\""));
     }
 

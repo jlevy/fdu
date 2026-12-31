@@ -1,11 +1,44 @@
 # Machine Output and Directory Inventories
 
-All reports use `fdu.report/14`, including metadata-only and content-analyzed reports.
+All reports use `fdu.report/15`, including metadata-only and content-analyzed reports.
 Cache status uses `fdu.cache/4`, raw watch changes use `fdu.stream/3`, and graph exports
-use `fdu.graph/1`. Check the schema before decoding.
+use `fdu.graph/1`. Check `schema` and `section_versions` before decoding.
 See the
 [schema version rubric](project/guides/release-process.md#machine-output-schema-versions)
 for compatibility and version decisions.
+
+## Report Schema and Section Versions
+
+Every `fdu.report/15` document carries a `section_versions` map in its JSON and YAML
+envelope and in its JSONL header record.
+The map records `"envelope"` (the common status, provenance, request, coverage, bounds,
+totals, and row-measure contract) alongside each emitted section’s view name, valued by
+the report revision in which that section’s contract last changed.
+
+Strict consumers should accept both `fdu.report/14` (no `section_versions` map) and
+`fdu.report/15` or newer envelopes by checking `section_versions["envelope"]` and
+`section_versions[view]` only for the sections they consume.
+A future envelope that bumps only unconsumed sections or adds new sections remains
+readable without waiting for a consumer update.
+
+| Component | Version | Last change |
+| --- | --- | --- |
+| `envelope` | `15` | `section_versions`, `request.extension_level`, `request.include_ignored_from` |
+| `list` | `15` | `portable_path` and optional `ignored_from` on rows; tree projection adds node fields |
+| `summary` | `15` | `symlinks`, `others`, `incomplete_dirs`, and owner `children_complete` |
+| `volumes` | `14` | Unchanged from `fdu.report/14` |
+| `ages` | `14` | Unchanged from `fdu.report/14` |
+| `tree` | `15` | `portable_path`, `symlinks`, `others`, `incomplete_dirs`, `children_complete`, optional `ignored_from`, and explicit symlink or other leaves |
+| `families` | `14` | Unchanged from `fdu.report/14` |
+| `types` | `14` | Unchanged from `fdu.report/14` |
+| `extensions` | `15` | `level` (`raw`, `logical`, or `canonical`) |
+| `languages` | `14` | Unchanged from `fdu.report/14` |
+| `code` | `14` | Unchanged from `fdu.report/14` |
+| `documents` | `14` | Unchanged from `fdu.report/14` |
+| `largest` | `15` | `portable_path` and optional `ignored_from` |
+| `recent` | `15` | `portable_path` and optional `ignored_from` |
+| `files` | `15` | `portable_path` and optional `ignored_from` |
+
 Content analysis does not select another schema.
 `request.analyze` lists the analyzers the request enabled, whether `--analyze` named
 them or a content view implied them, so `--view=code` and `--analyze=code` serialize one
@@ -74,6 +107,7 @@ projection as a `tree` object, so inspect the payload key as well as `view`.
 | Field | Meaning |
 | --- | --- |
 | `path`, optional `path_raw` | Relative path and lossless platform-tagged identity for non-Unicode paths |
+| `portable_path` | Canonical root-relative portable path (`/` separator, `%` as `%25`, backslash as `%5C`) |
 | `kind` | `file`, `dir`, `symlink`, or `other` |
 | `bytes` | Apparent bytes; a directory sums eligible regular-file contents |
 | `allocated` | Allocated bytes under the same accounting |
@@ -85,6 +119,7 @@ projection as a `tree` object, so inspect the payload key as well as `view`.
 | `mtime_ns` | Modification time in signed epoch nanoseconds, whatever the report’s clock; a directory uses the newest of the entries `time_ns` counts |
 | `changed_ns` | Change time, the newer of modification and status change, in signed epoch nanoseconds, whatever the report’s clock; a directory uses the newest of the entries `time_ns` counts; null for any other entry whose status change was not observed, as in a watch record |
 | `ignored` | Boolean classification, or null when rules were unobserved or governing classification is unknown |
+| `ignored_from` | Present when requested (`--ignored-from` / `include_ignored_from=True`): `"unknown"`, `"not_ignored"`, or 0-based depth of the first effectively ignored component |
 | `sort_value` | Value of the requested content sort metric, or null when absent/unavailable |
 | `classification` | For a regular file: stable file type, family, detection source/confidence, and generated/vendor/documentation flags; null for other kinds |
 | `metrics` | Present when the request enabled content analysis: a measure object per population ([below](#row-measures)); null for a symlink or other entry |
@@ -142,10 +177,15 @@ section’s sort order.
 | --- | --- |
 | `name` | Final path component, or `.` for the root |
 | `path`, optional `path_raw` | Relative path, empty for the root, and lossless platform-tagged identity for non-Unicode paths |
-| `kind` | `dir` or `file` |
+| `portable_path` | Canonical root-relative portable path, empty for the root |
+| `kind` | `dir`, `file`, or `symlink` / `other` when explicitly named in `--kind` / `Filter.kinds` |
 | `entry_ignored` | This entry’s own `.gitignore` classification, or null when its governing controls were not observed or could not be verified |
-| `bytes`, `allocated` | Apparent and allocated bytes of the regular files the row counts |
+| `ignored_from` | Present when requested: `"unknown"`, `"not_ignored"`, or 0-based depth of the first effectively ignored component |
+| `bytes`, `allocated` | Apparent and allocated bytes of the regular files the row counts (or the entry’s own bytes for an explicit symlink or other leaf) |
 | `files`, `dirs` | Regular files and directories the row counts beneath it; a file counts itself |
+| `symlinks`, `others` | Descendant symlinks and other non-regular entries counted beneath a directory (or self for an explicit leaf) |
+| `incomplete_dirs` | Descendant directories whose listing is incomplete; combine with `children_complete` for the owner directory itself |
+| `children_complete` | Whether this directory’s own direct listing completed; null for non-directories |
 | `ignored` | The part of those tallies `.gitignore` rules ignore, or null when governing rules were unobserved or unverified |
 | `newest_file_time_ns` | Newest time, on the report’s clock, among the regular files the row counts, or null when it counts none |
 | `time_ns` | Newest time, on the report’s clock, among every entry the row counts, of any kind; null when it counts none |
@@ -416,7 +456,7 @@ require one compatible list section.
 Largest/recent retain their file ranking and support Paths and Long.
 Cache-status human aliases render its table.
 A List watch repaints snapshots.
-A Files watch first writes an ordinary report (`fdu.report/14` in machine formats), then
+A Files watch first writes an ordinary report (`fdu.report/15` in machine formats), then
 streams raw changes (`fdu.stream/3`) in Text or machine formats; explicit Tree, Paths,
 and Long repaint snapshots instead.
 Aggregate views also repaint reports.

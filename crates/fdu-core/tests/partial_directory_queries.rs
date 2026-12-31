@@ -48,7 +48,7 @@ fn partial_cold_list_keeps_healthy_age_and_refuses_unknown_modification_times() 
         format: fdu_core::report_format::Format::Json,
         ..Query::default()
     };
-    query.selection.kinds = vec![EntryKind::Dir];
+    query.selection.filter.kinds = vec![EntryKind::Dir];
     let mut request = Request::new(basis, query, now);
     let answer = fdu_core::query::report(&index, &request, now, None).expect("list report");
     assert!(!answer.status.complete, "root remains partial");
@@ -70,8 +70,8 @@ fn partial_cold_list_keeps_healthy_age_and_refuses_unknown_modification_times() 
             TimeWindow { since: Some(0), before: None },
             TimeWindow { since: None, before: Some(i64::MAX) },
         ] {
-            request.query.selection.window = window;
-            request.query.selection.time = time;
+            request.query.selection.filter.window = window;
+            request.query.selection.filter.time = time;
             let filtered =
                 fdu_core::query::report(&index, &request, now, None).expect("time-bounded list");
             let Section::Files { rows, .. } = &filtered.sections[0] else {
@@ -124,7 +124,7 @@ fn cached_partial_directory_rows_match_cold_and_pruned_subtrees_remain_complete(
         format: fdu_core::report_format::Format::Json,
         ..Query::default()
     };
-    query.selection.kinds = vec![EntryKind::Dir];
+    query.selection.filter.kinds = vec![EntryKind::Dir];
     let mut request = Request::new(basis, query, now);
     for (position, result) in results.into_iter().enumerate() {
         let (index, report) = result.expect("partial answer");
@@ -137,7 +137,7 @@ fn cached_partial_directory_rows_match_cold_and_pruned_subtrees_remain_complete(
             }
         );
         assert!(!report.is_complete());
-        request.query.selection.exclude.clear();
+        request.query.selection.filter.exclude.clear();
         let answer = fdu_core::query::report(&index, &request, now, None).expect("rows");
         let Section::Files { rows, .. } = &answer.sections[0] else {
             panic!("list");
@@ -151,6 +151,7 @@ fn cached_partial_directory_rows_match_cold_and_pruned_subtrees_remain_complete(
         request
             .query
             .selection
+            .filter
             .exclude
             .push(fdu_core::query::Pattern::parse("blocked").expect("pattern"));
         let pruned = fdu_core::query::report(&index, &request, now, None).expect("pruned rows");

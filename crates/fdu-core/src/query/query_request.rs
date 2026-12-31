@@ -24,7 +24,8 @@ use crate::engine_contract::{EntryKind, TimeBasis};
 use crate::query::query_glob::Pattern;
 use crate::query::query_report::{AxisNames, Query, ViewList, ViewSpec};
 use crate::query::query_selection::{
-    Bound, IgnoredEntries, Selection, ShareThreshold, SizeMetric, SortKey,
+    Bound, DirectoryMetricBasis, ExtensionLevel, FilterEvaluationMode, IgnoredEntries,
+    NameIdentity, PortablePathPrefix, Selection, ShareThreshold, SizeMetric, SortKey, SubtreeScope,
 };
 use crate::query::query_values::{
     parse_control_budget, parse_control_line_limit, parse_size, parse_when, system_time_to_nanos,
@@ -845,7 +846,7 @@ pub struct Request {
     /// The instant relative time windows were resolved against, and the reference every
     /// age in the answer is measured from.
     ///
-    /// The window is resolved when the request is built, so [`Selection::window`] is
+    /// The window is resolved when the request is built, so [`Filter::window`](crate::query::Filter::window) is
     /// absolute and a watch that builds its request once at start never slides its window.
     /// After that this field is only the age reference: a watch session reads each repaint
     /// with a copy whose `now` is that repaint's instant, so ages stay current over a long
@@ -1000,6 +1001,34 @@ pub struct ReadSpec<'a> {
     pub size: Option<&'a str>,
     /// File types per directory row's type mix: a whole number or `all`.
     pub type_mix: Option<&'a str>,
+    /// Largest size, as `512`, `10M`, or `1.5GiB`.
+    pub max_size: Option<&'a str>,
+    /// Extension level for the `extensions` view: `raw`, `logical`, or `canonical`.
+    pub extension_level: Option<&'a str>,
+    /// Whether rows include opt-in 0-based `ignored_from` provenance.
+    pub include_ignored_from: bool,
+    /// Optional subtree directory path scope (relative path; native literal on CLI).
+    pub subtree: Option<&'a str>,
+    /// Whether a non-root `subtree` directory itself is selectable when `kinds` admits dirs.
+    pub subtree_include_self: bool,
+    /// Optional lexical portable-path prefix.
+    pub path_prefix: Option<&'a str>,
+    /// Optional directory metric basis: `own` or `subtree`.
+    pub directory_metrics: Option<&'a str>,
+    /// Exact ancestor component names to admit.
+    pub ancestor_names: &'a [String],
+    /// Logical extensions to admit (with leading dot).
+    pub logical_extensions: &'a [String],
+    /// Canonical lowercase terminal suffixes to admit (with leading dot).
+    pub terminal_extensions: &'a [String],
+    /// Exact basenames to admit.
+    pub exact_names: &'a [String],
+    /// Registry kind IDs to admit.
+    pub kind_ids: &'a [String],
+    /// Registry family IDs to admit.
+    pub family_ids: &'a [String],
+    /// Registry group IDs to admit.
+    pub group_ids: &'a [String],
 }
 
 impl ReadSpec<'_> {
@@ -1025,6 +1054,20 @@ impl ReadSpec<'_> {
             reverse: false,
             size: None,
             type_mix: None,
+            max_size: None,
+            extension_level: None,
+            include_ignored_from: false,
+            subtree: None,
+            subtree_include_self: false,
+            path_prefix: None,
+            directory_metrics: None,
+            ancestor_names: &[],
+            logical_extensions: &[],
+            terminal_extensions: &[],
+            exact_names: &[],
+            kind_ids: &[],
+            family_ids: &[],
+            group_ids: &[],
         }
     }
 }
@@ -1198,6 +1241,18 @@ impl Request {
         Self::read_held(crate::OpenedIndex::basis(), spec, now, axes, BasisHolder::OpenedRoot)
     }
 
+    /// Validate a read against an opened root that holds a custom [`TypeRegistry`](crate::classify::TypeRegistry).
+    pub fn read_opened_with_types(
+        spec: &ReadSpec<'_>,
+        types: Option<std::sync::Arc<crate::classify::TypeRegistry>>,
+        now: SystemTime,
+        axes: &'static AxisNames,
+    ) -> Result<Self, RequestError> {
+        let mut basis = crate::OpenedIndex::basis();
+        basis.scope.types = types;
+        Self::read_held(basis, spec, now, axes, BasisHolder::OpenedRoot)
+    }
+
     /// The read both held constructors share, refused in `holder`'s words.
     fn read_held(
         basis: Basis,
@@ -1209,7 +1264,7 @@ impl Request {
         let views = parse_views(spec.views, axes)?;
         let mut query = build_query(basis.content, views, spec, now, axes)?;
         if spec.ignored.is_none() {
-            query.selection.ignored = basis.scope.population;
+            query.selection.filter.ignored = basis.scope.population;
         }
         let request = Self::new(basis, query, now);
         request.validate_against(&request.basis, holder)?;
@@ -1245,7 +1300,7 @@ impl Request {
         let content = named.union(views.implies());
         let query = build_query(content, views, &spec.read, now, axes)?;
         let mut scope = parse_scope(spec, axes)?;
-        scope.population = query.selection.ignored;
+        scope.population = query.selection.filter.ignored;
         Ok(Self {
             origin: Origin::Built { named, implied_by },
             ..Self::new(Basis { root: spec.root.to_path_buf(), scope, content }, query, now)
@@ -1511,15 +1566,52 @@ impl Request {
             return Err(invalid(self.query.axes.min_share, "", "requires an additive view"));
         }
         check_observation(basis.scope.population, basis.scope.read_controls)?;
-        check_observation(self.query.selection.ignored, basis.scope.read_controls)?;
+        check_observation(self.query.selection.filter.ignored, basis.scope.read_controls)?;
         if basis.scope.population != IgnoredEntries::Include
-            && self.query.selection.ignored != basis.scope.population
+            && self.query.selection.filter.ignored != basis.scope.population
         {
             return Err(RequestError::PopulationMismatch {
                 held: basis.scope.population,
-                requested: self.query.selection.ignored,
+                requested: self.query.selection.filter.ignored,
             });
         }
+        let registry = basis
+            .scope
+            .types
+            .as_deref()
+            .unwrap_or_else(|| crate::classify::TypeRegistry::compiled());
+        self.query
+            .selection
+            .filter
+            .compile(
+                FilterEvaluationMode::Report,
+                basis.scope.read_controls,
+                registry,
+                NameIdentity::Native,
+            )
+            .map_err(|error| match error {
+                crate::Error::InvalidValue { kind, value, hint } => {
+                    let axis = match kind {
+                        "kind_id" => self.query.axes.kind_id,
+                        "family_id" => self.query.axes.family_id,
+                        "group_id" => self.query.axes.group_id,
+                        "directory_metrics" => self.query.axes.directory_metrics,
+                        "ancestor name" => self.query.axes.ancestor_name,
+                        "terminal extension" => self.query.axes.terminal_ext,
+                        "logical extension" => self.query.axes.logical_ext,
+                        "exact name" => self.query.axes.exact_name,
+                        "portable path prefix" => self.query.axes.path_prefix,
+                        "size range" => self.query.axes.max_size,
+                        "time window" => self.query.axes.since,
+                        _ => kind,
+                    };
+                    invalid(axis, value, hint)
+                }
+                crate::Error::ControlStateNotObserved => {
+                    RequestError::IgnoredWithoutObservation(self.query.selection.filter.ignored)
+                }
+                other => invalid("filter", "", other.to_string()),
+            })?;
         Ok(())
     }
 }
@@ -1629,38 +1721,91 @@ fn build_query(
         type_mix: spec.type_mix.map(|value| parse_bound(value, axes.type_mix)).transpose()?,
         limit: spec.limit.map(|value| parse_bound(value, axes.limit)).transpose()?,
         reverse: spec.reverse,
-        size: spec
-            .size
-            .map_or(Ok(Request::DEFAULTS.size), |value| parse_size_metric(value, axes.size))?,
+        extension_level: spec.extension_level.map_or(Ok(ExtensionLevel::Raw), |value| {
+            ExtensionLevel::parse(value)
+                .map_err(|expected| invalid(axes.extension_level, value, expected))
+        })?,
+        include_ignored_from: spec.include_ignored_from,
         ..Selection::default()
     };
+    selection.filter.size = spec
+        .size
+        .map_or(Ok(Request::DEFAULTS.size), |value| parse_size_metric(value, axes.size))?;
     for pattern in spec.include {
-        selection.include.push(Pattern::parse(pattern).map_err(grammar_refusal)?);
+        selection.filter.include.push(Pattern::parse(pattern).map_err(grammar_refusal)?);
     }
     for pattern in spec.exclude {
-        selection.exclude.push(Pattern::parse(pattern).map_err(grammar_refusal)?);
+        selection.filter.exclude.push(Pattern::parse(pattern).map_err(grammar_refusal)?);
     }
     if let Some(value) = spec.min_size {
-        selection.min_size = Some(parse_size(value).map_err(grammar_refusal)?);
+        selection.filter.min_size = Some(parse_size(value).map_err(grammar_refusal)?);
+    }
+    if let Some(value) = spec.max_size {
+        selection.filter.max_size = Some(parse_size(value).map_err(grammar_refusal)?);
     }
     if let Some(value) = spec.since {
         let when = parse_when(value, now).map_err(grammar_refusal)?;
-        selection.window.since = Some(bound_nanos(value, when, axes.since)?);
+        selection.filter.window.since = Some(bound_nanos(value, when, axes.since)?);
     }
     if let Some(value) = spec.before {
         let when = parse_when(value, now).map_err(grammar_refusal)?;
-        selection.window.before = Some(bound_nanos(value, when, axes.before)?);
+        selection.filter.window.before = Some(bound_nanos(value, when, axes.before)?);
     }
     if let Some(value) = spec.time {
-        selection.time = parse_time_basis(value, axes.time)?;
+        selection.filter.time = parse_time_basis(value, axes.time)?;
     }
     if let Some(value) = spec.kinds {
-        selection.kinds = parse_kinds(value, axes.kind)?;
+        selection.filter.kinds = parse_kinds(value, axes.kind)?;
     }
     if let Some(value) = spec.sort {
         selection.sort = Some(parse_sort(value, axes.sort)?);
     }
-    selection.ignored = parse_population(spec.ignored, axes)?;
+    selection.filter.ignored = parse_population(spec.ignored, axes)?;
+    if let Some(value) = spec.subtree {
+        selection.filter.subtree = Some(
+            SubtreeScope::new(crate::EntryPath::native(value))
+                .with_include_self(spec.subtree_include_self),
+        );
+    }
+    if let Some(value) = spec.path_prefix {
+        selection.filter.path_prefix = Some(
+            PortablePathPrefix::parse(value)
+                .map_err(|error| invalid(axes.path_prefix, value, error.to_string()))?,
+        );
+    }
+    if let Some(value) = spec.directory_metrics {
+        selection.filter.directory_metrics = Some(
+            DirectoryMetricBasis::parse(value)
+                .map_err(|expected| invalid(axes.directory_metrics, value, expected))?,
+        );
+    }
+    for value in spec.ancestor_names {
+        selection
+            .filter
+            .admit_ancestor_name(value.clone())
+            .map_err(|error| invalid(axes.ancestor_name, value, error.to_string()))?;
+    }
+    for value in spec.logical_extensions {
+        selection
+            .filter
+            .admit_logical_extension(value.clone())
+            .map_err(|error| invalid(axes.logical_ext, value, error.to_string()))?;
+    }
+    for value in spec.terminal_extensions {
+        selection
+            .filter
+            .admit_terminal_extension(value.clone())
+            .map_err(|error| invalid(axes.terminal_ext, value, error.to_string()))?;
+    }
+    for value in spec.exact_names {
+        selection
+            .filter
+            .admit_exact_name(value.clone())
+            .map_err(|error| invalid(axes.exact_name, value, error.to_string()))?;
+    }
+    selection.filter.kind_ids = spec.kind_ids.to_vec();
+    selection.filter.family_ids = spec.family_ids.to_vec();
+    selection.filter.group_ids = spec.group_ids.to_vec();
     let words_per_page =
         spec.words_per_page.map_or(Ok(Request::DEFAULTS.words_per_page), |value| {
             value
@@ -2909,11 +3054,16 @@ mod tests {
             content: AnalysisSet::NONE,
         };
         assert_eq!(
-            read(include.clone(), Some("exclude")).expect("narrow exclude").query.selection.ignored,
+            read(include.clone(), Some("exclude"))
+                .expect("narrow exclude")
+                .query
+                .selection
+                .filter
+                .ignored,
             IgnoredEntries::Exclude
         );
         assert_eq!(
-            read(include, Some("only")).expect("narrow only").query.selection.ignored,
+            read(include, Some("only")).expect("narrow only").query.selection.filter.ignored,
             IgnoredEntries::Only
         );
 
@@ -2923,7 +3073,7 @@ mod tests {
             content: AnalysisSet::NONE,
         };
         assert_eq!(
-            read(excluded.clone(), None).expect("basis default").query.selection.ignored,
+            read(excluded.clone(), None).expect("basis default").query.selection.filter.ignored,
             IgnoredEntries::Exclude
         );
         assert!(matches!(
@@ -3016,7 +3166,7 @@ mod tests {
         assert_eq!(request.query.views, vec![defaults.report_view(defaults.content)]);
         assert_eq!(request.query.omitted_views, Vec::<crate::query::ViewSpec>::new());
         assert_eq!(request.query.words_per_page, defaults.words_per_page);
-        assert_eq!(request.query.selection.size, defaults.size);
+        assert_eq!(request.query.selection.filter.size, defaults.size);
         assert!(request.query.selection.is_unfiltered());
         let selection = &request.query.selection;
         assert_eq!((selection.depth, selection.limit, selection.sort), (None, None, None));
@@ -3027,7 +3177,7 @@ mod tests {
 
         // The other homes of these defaults read the table rather than restating it.
         assert_eq!(SizeMetric::default(), defaults.size);
-        assert_eq!(Selection::default().size, defaults.size);
+        assert_eq!(Selection::default().filter.size, defaults.size);
         assert_eq!(Query::default().words_per_page, defaults.words_per_page);
         assert_eq!(ScanConfig::default().read_controls, defaults.read_controls);
         assert_eq!(ScanConfig::default().control_limits, defaults.control_limits);
@@ -3066,6 +3216,7 @@ mod tests {
                 reverse: true,
                 size: Some("apparent"),
                 type_mix: Some("4"),
+                ..ReadSpec::new()
             },
             ..RequestSpec::new(root())
         };
@@ -3080,19 +3231,19 @@ mod tests {
         assert_eq!(request.query.words_per_page, 300);
         assert_eq!(*request.query.axes, AxisNames::FLAGS);
         let selection = &request.query.selection;
-        assert_eq!(selection.include.len(), 1);
-        assert_eq!(selection.exclude.len(), 1);
-        assert_eq!(selection.min_size, Some(1024));
-        assert_eq!(selection.window.since, Some(1_700_000_000_000_000_000));
-        assert_eq!(selection.window.before, Some(1_800_000_000_000_000_000));
-        assert_eq!(selection.time, TimeBasis::Modified);
-        assert_eq!(selection.kinds, vec![EntryKind::File, EntryKind::Dir]);
-        assert_eq!(selection.ignored, IgnoredEntries::Include);
+        assert_eq!(selection.filter.include.len(), 1);
+        assert_eq!(selection.filter.exclude.len(), 1);
+        assert_eq!(selection.filter.min_size, Some(1024));
+        assert_eq!(selection.filter.window.since, Some(1_700_000_000_000_000_000));
+        assert_eq!(selection.filter.window.before, Some(1_800_000_000_000_000_000));
+        assert_eq!(selection.filter.time, TimeBasis::Modified);
+        assert_eq!(selection.filter.kinds, vec![EntryKind::File, EntryKind::Dir]);
+        assert_eq!(selection.filter.ignored, IgnoredEntries::Include);
         assert_eq!(selection.depth, Some(Bound::All));
         assert_eq!(selection.limit, Some(Bound::Limit(5)));
         assert_eq!(selection.sort, Some(SortKey::Name));
         assert!(selection.reverse);
-        assert_eq!(selection.size, SizeMetric::Apparent);
+        assert_eq!(selection.filter.size, SizeMetric::Apparent);
         assert_eq!(selection.type_mix, Some(Bound::Limit(4)));
     }
 
@@ -3205,15 +3356,21 @@ mod tests {
         let now = system_time_to_nanos(instant()).expect("representable");
         let two_hours = 2 * 60 * 60 * 1_000_000_000;
         assert_eq!(request.now, instant());
-        assert_eq!(request.query.selection.window.since, Some(now - two_hours));
-        assert_eq!(request.query.selection.window.before, Some(now));
-        assert_eq!(request.query.selection.time, TimeBasis::Changed, "the default clock");
+        assert_eq!(request.query.selection.filter.window.since, Some(now - two_hours));
+        assert_eq!(request.query.selection.filter.window.before, Some(now));
+        assert_eq!(request.query.selection.filter.time, TimeBasis::Changed, "the default clock");
 
         let later = instant() + Duration::from_secs(60);
         let moved = Request::build(&spec, later, &AxisNames::FIELDS).expect("parses");
-        assert_eq!(moved.query.selection.window.since, Some(now - two_hours + 60_000_000_000));
+        assert_eq!(
+            moved.query.selection.filter.window.since,
+            Some(now - two_hours + 60_000_000_000)
+        );
         let again = built(&spec);
-        assert_eq!(again.query.selection.window.since, request.query.selection.window.since);
+        assert_eq!(
+            again.query.selection.filter.window.since,
+            request.query.selection.filter.window.since
+        );
     }
 
     /// Each refusal `build` raises reads exactly as the path it replaces does today, in
@@ -3756,8 +3913,20 @@ mod tests {
     /// reader keeps the library-path half, its typed refusal of an unvalidated query.
     #[test]
     fn a_scope_that_observes_no_control_state_refuses_selection_by_ignored_state() {
-        let exclude = Selection { ignored: IgnoredEntries::Exclude, ..Selection::default() };
-        let only = Selection { ignored: IgnoredEntries::Only, ..Selection::default() };
+        let exclude = Selection {
+            filter: crate::query::Filter {
+                ignored: IgnoredEntries::Exclude,
+                ..crate::query::Filter::default()
+            },
+            ..Selection::default()
+        };
+        let only = Selection {
+            filter: crate::query::Filter {
+                ignored: IgnoredEntries::Only,
+                ..crate::query::Filter::default()
+            },
+            ..Selection::default()
+        };
         let blind = basis(AnalysisSet::NONE, false);
 
         let refused = request_with(&[ViewSpec::Summary], exclude.clone(), blind.clone())

@@ -10,7 +10,7 @@ live change feed, the Rust and Python libraries, speed, and comparison with othe
 ## Use fdu
 
 - [Command-line usage](usage.md)
-- [Machine output and schemas](machine-output.md): `fdu.report/14`, `fdu.stream/3`,
+- [Machine output and schemas](machine-output.md): `fdu.report/15`, `fdu.stream/3`,
   `fdu.cache/4`, and `fdu.graph/1`
 - [Code-structure graph extraction](project/guides/graph-extraction.md): Python,
   JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4 across CLI, Python, and Rust

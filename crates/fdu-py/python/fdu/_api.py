@@ -23,12 +23,16 @@ from ._models import (
     ChangeSet,
     Child,
     ClearSummary,
+    DirectoryMetricBasis,
     EntryKind,
+    ExtensionLevel,
     ExtractionLimits,
+    Filter,
     Format,
     Freshness,
     GraphExportReport,
     IgnoredEntries,
+    NamePredicateKind,
     Provenance,
     Query,
     RefreshResult,
@@ -250,6 +254,33 @@ class PortablePath(str):
         return f"PortablePath({super().__repr__()})"
 
 
+class PortablePathPrefix(str):
+    """Validated canonical lexical prefix over portable paths."""
+
+    __slots__ = ()
+
+    def __new__(cls, value: str) -> PortablePathPrefix:
+        raw = cast(object, value)
+        if not isinstance(raw, str):
+            raise TypeError("PortablePathPrefix requires a str")
+        if isinstance(raw, PortablePathPrefix):
+            return raw
+        try:
+            canonical = _native.parse_portable_path_prefix(raw)
+        except ValueError as error:
+            raise InvalidArgumentError(str(error)) from error
+        return super().__new__(cls, canonical)
+
+    @classmethod
+    def parse(cls, value: str) -> PortablePathPrefix:
+        """Validate and construct a canonical ``PortablePathPrefix``."""
+
+        return cls(value)
+
+    def __repr__(self) -> str:
+        return f"PortablePathPrefix({super().__repr__()})"
+
+
 class FilesystemError(OSError, FduError):
     """A filesystem failure that prevented an operation from producing a result.
 
@@ -284,15 +315,78 @@ def _bound(value: int | Bound | str | None) -> str | None:
     return value.value if isinstance(value, Bound) else str(value)
 
 
-def _when(value: datetime | str | None) -> str | None:
-    if isinstance(value, datetime):
+def _when_split(value: datetime | int | str | None, name: str) -> tuple[str | None, int | None]:
+    if value is None:
+        return None, None
+    raw = cast(object, value)
+    if isinstance(raw, bool):
+        raise InvalidArgumentError(
+            f"invalid {name}: bool is not a valid nanosecond timestamp; pass an int, datetime, or str"
+        )
+    if isinstance(raw, int):
+        if raw < -(2**63) or raw > 2**63 - 1:
+            raise InvalidArgumentError(
+                f"invalid {name}: nanosecond timestamp must fit in signed 64-bit integer range"
+            )
+        return None, raw
+    if isinstance(raw, datetime):
         # The engine's time grammar requires an explicit UTC offset because it has no
         # time-zone database of its own. Python does, and a naive datetime means local
         # time (as in `datetime.timestamp()`), so resolve it here instead of handing
         # the native layer a timestamp it must reject.
-        aware = value.astimezone() if value.tzinfo is None else value
-        return aware.isoformat()
-    return value
+        aware = raw.astimezone() if raw.tzinfo is None else raw
+        return aware.isoformat(), None
+    if isinstance(raw, str):
+        return raw, None
+    raise TypeError(f"{name} must be a datetime, int, str, or None")
+
+
+def _entry_path_dict(path: PortablePath | Path | str) -> dict[str, object]:
+    raw = cast(object, path)
+    if isinstance(raw, PortablePath):
+        return {"portable": str(raw)}
+    if isinstance(raw, (Path, str)):
+        return {"native": raw}
+    raise TypeError(f"path must be PortablePath, Path, or str, got {type(raw).__name__}")
+
+
+def _filter_wire_fields(filt: Filter) -> dict[str, object]:
+    since_str, since_ns = _when_split(filt.since, "since")
+    before_str, before_ns = _when_split(filt.before, "before")
+    logical = [
+        pred.value for pred in filt.names if pred.kind is NamePredicateKind.LOGICAL_EXTENSION
+    ]
+    terminal = [pred.value for pred in filt.names if pred.kind is NamePredicateKind.TERMINAL_SUFFIX]
+    exact = [pred.value for pred in filt.names if pred.kind is NamePredicateKind.EXACT_NAME]
+    return {
+        "include": list(filt.include),
+        "exclude": list(filt.exclude),
+        "min_size": str(filt.min_size) if filt.min_size is not None else None,
+        "max_size": str(filt.max_size) if filt.max_size is not None else None,
+        "since": since_str,
+        "since_ns": since_ns,
+        "before": before_str,
+        "before_ns": before_ns,
+        "time": TimeBasis(filt.time).value if filt.time is not None else None,
+        "kind": [kind.value for kind in filt.kinds],
+        "size": filt.size.value,
+        "ignored": filt.ignored.value if filt.ignored is not None else None,
+        "subtree": _entry_path_dict(filt.subtree.path) if filt.subtree is not None else None,
+        "subtree_include_self": filt.subtree.include_self if filt.subtree is not None else False,
+        "path_prefix": str(filt.path_prefix) if filt.path_prefix is not None else None,
+        "directory_metrics": (
+            DirectoryMetricBasis(filt.directory_metrics).value
+            if filt.directory_metrics is not None
+            else None
+        ),
+        "ancestor_names": list(filt.ancestor_names),
+        "logical_extensions": logical,
+        "terminal_extensions": terminal,
+        "exact_names": exact,
+        "kind_ids": list(filt.kind_ids),
+        "family_ids": list(filt.family_ids),
+        "group_ids": list(filt.group_ids),
+    }
 
 
 def _call(function: Any, /, *args: object, **kwargs: object) -> Any:
@@ -308,43 +402,29 @@ def _call(function: Any, /, *args: object, **kwargs: object) -> Any:
 
 def _query_kwargs(query: Query) -> dict[str, object]:
     selection = query.selection
-    return {
-        # `None` rather than an empty list: the binding distinguishes "the caller named
-        # no view" -- derive one from the analyzers -- from "the caller named none", which
-        # would be a report with no sections.
-        # A raw spec goes through as one element: the binding joins the list with commas
-        # before handing it to the library, so a spec with its own commas survives intact
-        # and is parsed by the one grammar.
-        "views": (
-            [query.views]
-            if isinstance(query.views, str)
-            else [view.value for view in query.views] or None
-        ),
-        "include": list(selection.include),
-        "exclude": list(selection.exclude),
-        "min_size": str(selection.min_size) if selection.min_size is not None else None,
-        "since": _when(selection.since),
-        "before": _when(selection.before),
-        # Through `TimeBasis`, as `sort` goes through `SortKey` below: the sort refusal
-        # names `time=modified`, so a raw token here has to be read, not fail as a missing
-        # attribute on a string.
-        "time": TimeBasis(selection.time).value if selection.time is not None else None,
-        "kind": [kind.value for kind in selection.kinds],
-        "depth": _bound(selection.depth),
-        "limit": _bound(selection.limit),
-        "breadth": _bound(selection.breadth),
-        "type_mix": _bound(selection.type_mix),
-        "min_share": selection.min_share,
-        # Through `SortKey`, so a raw token in the field is read by the library's grammar
-        # and a key it refuses is refused in its words, here rather than as a missing
-        # attribute on a string.
-        "sort": SortKey(selection.sort).value if selection.sort is not None else None,
-        "reverse": selection.reverse,
-        "size": selection.size.value,
-        "ignored": selection.ignored.value if selection.ignored is not None else None,
-        "words_per_page": query.words_per_page,
-        "format": query.format.value,
-    }
+    filt = selection.effective_filter()
+    kwargs = _filter_wire_fields(filt)
+    kwargs.update(
+        {
+            "views": (
+                [query.views]
+                if isinstance(query.views, str)
+                else [view.value for view in query.views] or None
+            ),
+            "depth": _bound(selection.depth),
+            "limit": _bound(selection.limit),
+            "breadth": _bound(selection.breadth),
+            "type_mix": _bound(selection.type_mix),
+            "min_share": selection.min_share,
+            "sort": SortKey(selection.sort).value if selection.sort is not None else None,
+            "reverse": selection.reverse,
+            "extension_level": ExtensionLevel(selection.extension_level).value,
+            "include_ignored_from": selection.include_ignored_from,
+            "words_per_page": query.words_per_page,
+            "format": query.format.value,
+        }
+    )
+    return kwargs
 
 
 class Watch(Iterator[tuple[Change, ...]]):

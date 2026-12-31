@@ -39,7 +39,7 @@ def test_tree_rows_carry_measures_estimates_classification_and_a_type_mix(
     selection = fdu.Selection(type_mix=1, min_share="0%")
     query = fdu.Query(views=(fdu.View.TREE,), selection=selection)
     report = fdu.report(tmp_path, query, analysis=ANALYSIS, cache=fdu.CachePolicy.OFF)
-    assert report.schema == "fdu.report/14"
+    assert report.schema == "fdu.report/15"
     assert report.request.type_mix == 1
     section = report.sections[0]
     assert isinstance(section, fdu.TreeSection) and section.tree is not None

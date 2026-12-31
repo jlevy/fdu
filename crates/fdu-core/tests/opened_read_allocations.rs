@@ -16,7 +16,7 @@
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use fdu_core::query::EntrySelection;
+use fdu_core::query::Filter;
 use fdu_core::{
     CountResult, EntryKind, LifecyclePhase, OpenOptions, OpenedIndex, PageRequest,
     ProjectionResult, ReadProjection, ReadRequest, RowShape,
@@ -75,10 +75,10 @@ fn open_settled(root: &Path) -> OpenedIndex {
     }
 }
 
-fn files_only() -> EntrySelection {
-    let mut selection = EntrySelection::default();
-    selection.query.kinds = vec![EntryKind::File];
-    selection
+fn files_only() -> Filter {
+    let mut filter = Filter::default();
+    filter.kinds = vec![EntryKind::File];
+    filter
 }
 
 /// Allocations and reallocations one read makes on this thread, beside what it returned.
@@ -123,7 +123,7 @@ fn small_and_large(projection: &ReadProjection) -> [(u64, ProjectionResult); 2] 
 
 fn full_page_of_files() -> ReadProjection {
     ReadProjection::Flat {
-        selection: files_only(),
+        filter: files_only(),
         shape: RowShape::Full,
         page: PageRequest { limit: fdu_core::MAX_PAGE_ROWS, max_work: fdu_core::MAX_PAGE_WORK },
     }
@@ -132,7 +132,7 @@ fn full_page_of_files() -> ReadProjection {
 #[test]
 fn a_selected_count_allocates_nothing_per_entry() {
     let projection = ReadProjection::Aggregate {
-        selection: files_only(),
+        filter: files_only(),
         count_cap: fdu_core::MAX_COUNT_CAP,
         max_work: fdu_core::MAX_PAGE_WORK,
     };

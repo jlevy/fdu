@@ -99,16 +99,16 @@ pub use crate::control::{
 pub use crate::engine_contract::{
     Attrs, ChangeOutcome, ChangePoll, ChangeRequest, Clock, Commit, ContinuationId, CountResult,
     Coverage, CoverageReason, DEFAULT_COUNT_CAP, DiscoveryProgress, EffectiveChange, EngineVersion,
-    EntryKind, EntryPath, EntryValue, Error, Expectation, Fingerprint, FlatPage, Freshness, Impact,
-    ImpactDomain, IndexState, InvalidateReason, Issue, IssueKind, IssueSummary, Knowledge,
-    LifecyclePhase, LimitedProjection, MAX_CONTINUATION_RECORD_BYTES, MAX_CONTINUATIONS,
-    MAX_COUNT_CAP, MAX_DIRTY_PATHS, MAX_ISSUE_MESSAGE_BYTES, MAX_ISSUE_PATH_BYTES, MAX_PAGE_ROWS,
-    MAX_PAGE_WORK, MAX_READ_PROJECTIONS, MAX_REPORT_VIEWS, MAX_RETAINED_ISSUES,
-    MIN_JOURNAL_CAPACITY_BYTES, Observation, ObservationOp, Op, PageRequest, PathExpectation,
-    PathState, PortablePath, ProjectionRefusal, ProjectionResult, Provenance, QueryLimit,
-    ReadDiagnostics, ReadProjection, ReadRequest, ReadResponse, RefreshRejection, RefreshResult,
-    RejectedRefreshPath, ReportRequest, Result, RowShape, ScanScope, SemanticIdentity, SessionId,
-    Source, StateTransition, Status, TimeBasis, Times, TreePage, Work,
+    EntryKind, EntryPath, EntryValue, Error, Expectation, Fingerprint, FlatPage, Freshness,
+    IgnoredFrom, Impact, ImpactDomain, IndexState, InvalidateReason, Issue, IssueKind,
+    IssueSummary, Knowledge, LifecyclePhase, LimitedProjection, MAX_CONTINUATION_RECORD_BYTES,
+    MAX_CONTINUATIONS, MAX_COUNT_CAP, MAX_DIRTY_PATHS, MAX_ISSUE_MESSAGE_BYTES,
+    MAX_ISSUE_PATH_BYTES, MAX_PAGE_ROWS, MAX_PAGE_WORK, MAX_READ_PROJECTIONS, MAX_REPORT_VIEWS,
+    MAX_RETAINED_ISSUES, MIN_JOURNAL_CAPACITY_BYTES, Observation, ObservationOp, Op, PageRequest,
+    PathExpectation, PathState, PortablePath, ProjectionRefusal, ProjectionResult, Provenance,
+    QueryLimit, ReadDiagnostics, ReadProjection, ReadRequest, ReadResponse, RefreshRejection,
+    RefreshResult, RejectedRefreshPath, ReportRequest, Result, RowShape, ScanScope,
+    SemanticIdentity, SessionId, Source, StateTransition, Status, TimeBasis, Times, TreePage, Work,
 };
 pub use crate::index::{
     ApplyOutcome, ApplyStats, ChildSnapshot, DEFAULT_JOURNAL_CAPACITY_BYTES, EntryId, ExtTally,
@@ -477,7 +477,7 @@ pub fn open_with_pending_save(
     delivery: &query::Delivery,
 ) -> Result<(std::sync::Arc<Index>, OpenReport, PendingSave)> {
     let mut query = query::Query::default();
-    query.selection.ignored = basis.scope.population;
+    query.selection.filter.ignored = basis.scope.population;
     let request = query::Request::new(basis.clone(), query, std::time::SystemTime::now());
     // A cache directory names this root's snapshot, as on every route.
     let delivery = delivery.for_root(&basis.root)?;
@@ -502,7 +502,7 @@ pub fn refresh(
     delivery: &query::Delivery,
 ) -> Result<ReconcileReport> {
     let mut query = query::Query::default();
-    query.selection.ignored = basis.scope.population;
+    query.selection.filter.ignored = basis.scope.population;
     let request = query::Request::new(basis.clone(), query, std::time::SystemTime::now());
     let delivery = &delivery.for_root(&basis.root)?;
     let plan = plan(&request, delivery, Route::Refresh).map_err(Error::InvalidRequest)?;

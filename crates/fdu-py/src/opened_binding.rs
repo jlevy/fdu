@@ -21,11 +21,11 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyList, PyModule};
 
-use fdu_core::query::{EntrySelection, Query, Selection};
+use fdu_core::query::{Filter, PortablePathPrefix, Query};
 use fdu_core::{
     ChangeCancel, ChangeOutcome, ChangePoll, ChangeRequest, ContinuationId, CountResult, Coverage,
     CoverageReason, EffectiveChange, EngineVersion, EntryKind, EntryPath, EntryScope, EntryValue,
-    Freshness, Impact, ImpactDomain, IndexState, Issue, Knowledge, LifecyclePhase,
+    Freshness, IgnoredFrom, Impact, ImpactDomain, IndexState, Issue, Knowledge, LifecyclePhase,
     LimitedProjection, OpenOptions, OpenedIndex, PageRequest, PortablePath, ProjectionRefusal,
     ProjectionResult, ReadDiagnostics, ReadProjection, ReadRequest, ReadResponse, RefreshResult,
     RollUpSummary, RowShape, SemanticIdentity, Source, StateTransition, Work,
@@ -119,10 +119,11 @@ struct SelectionValues {
     sort: Option<String>,
     reverse: bool,
     size: Option<String>,
+    extra: super::ReadExtraArgs,
 }
 
 impl SelectionValues {
-    /// Every axis a selection mapping may carry, or none at all when it is absent.
+    /// Every axis a selection or filter mapping may carry, or none at all when it is absent.
     fn read(dict: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let Some(dict) = dict else {
             return Ok(Self {
@@ -141,19 +142,90 @@ impl SelectionValues {
                 min_share: None,
                 sort: None,
                 reverse: false,
-                // Absent means the caller named no metric, so the request model's default
-                // applies, as it does on every other surface.
                 size: None,
+                extra: super::ReadExtraArgs::default(),
             });
+        };
+        let min_size = match dict.get_item("min_size")? {
+            Some(value) if !value.is_none() => {
+                if let Ok(text) = value.extract::<String>() {
+                    Some(text)
+                } else {
+                    Some(value.extract::<u64>()?.to_string())
+                }
+            }
+            _ => None,
+        };
+        let max_size = match dict.get_item("max_size")? {
+            Some(value) if !value.is_none() => {
+                if let Ok(text) = value.extract::<String>() {
+                    Some(text)
+                } else {
+                    Some(value.extract::<u64>()?.to_string())
+                }
+            }
+            _ => None,
+        };
+        let since_ns =
+            super::extract_optional_i64_ns(dict.get_item("since_ns")?.as_ref(), "since")?;
+        let before_ns =
+            super::extract_optional_i64_ns(dict.get_item("before_ns")?.as_ref(), "before")?;
+        let subtree = dict
+            .get_item("subtree")?
+            .filter(|value| !value.is_none())
+            .map(|value| parse_entry_path(&value))
+            .transpose()?;
+        let subtree_include_self = dict
+            .get_item("subtree_include_self")?
+            .filter(|value| !value.is_none())
+            .map(|value| value.extract::<bool>())
+            .transpose()?
+            .unwrap_or(false);
+        let include_ignored_from = dict
+            .get_item("include_ignored_from")?
+            .filter(|value| !value.is_none())
+            .map(|value| value.extract::<bool>())
+            .transpose()?
+            .unwrap_or(false);
+        let mut logical_extensions =
+            optional_strings(dict, "logical_extensions")?.unwrap_or_default();
+        let mut terminal_extensions =
+            optional_strings(dict, "terminal_extensions")?.unwrap_or_default();
+        let mut exact_names = optional_strings(dict, "exact_names")?.unwrap_or_default();
+        if let Some(names_any) = dict.get_item("names")?
+            && !names_any.is_none()
+        {
+            let names_list: Bound<'_, PyList> = names_any
+                .cast_into()
+                .map_err(|_| PyValueError::new_err("names must be a list of predicate objects"))?;
+            for item in names_list.iter() {
+                let pred = mapping(item, "name predicate")?;
+                let kind: String = required(&pred, "kind")?.extract()?;
+                let value: String = required(&pred, "value")?.extract()?;
+                match kind.as_str() {
+                    "logical_extension" => logical_extensions.push(value),
+                    "terminal_suffix" => terminal_extensions.push(value),
+                    "exact_name" => exact_names.push(value),
+                    other => {
+                        return Err(PyValueError::new_err(format!(
+                            "invalid name predicate kind {other:?}: expected logical_extension, terminal_suffix, or exact_name"
+                        )));
+                    }
+                }
+            }
+        }
+        let kind = match optional_strings(dict, "kind")? {
+            Some(values) => Some(values),
+            None => optional_strings(dict, "kinds")?,
         };
         Ok(Self {
             include: optional_strings(dict, "include")?,
             exclude: optional_strings(dict, "exclude")?,
-            min_size: optional_string(dict, "min_size")?,
+            min_size,
             since: optional_string(dict, "since")?,
             before: optional_string(dict, "before")?,
             time: optional_string(dict, "time")?,
-            kind: optional_strings(dict, "kind")?,
+            kind,
             ignored: optional_string(dict, "ignored")?,
             depth: optional_string(dict, "depth")?,
             limit: optional_string(dict, "limit")?,
@@ -166,21 +238,33 @@ impl SelectionValues {
                 .map(|value| value.extract::<bool>())
                 .transpose()?
                 .unwrap_or(false),
-            size: dict.get_item("size")?.map(|value| value.extract::<String>()).transpose()?,
+            size: optional_string(dict, "size")?,
+            extra: super::ReadExtraArgs {
+                max_size,
+                since_ns,
+                before_ns,
+                extension_level: optional_string(dict, "extension_level")?,
+                include_ignored_from,
+                subtree,
+                subtree_include_self,
+                path_prefix: optional_string(dict, "path_prefix")?,
+                directory_metrics: optional_string(dict, "directory_metrics")?,
+                ancestor_names: optional_strings(dict, "ancestor_names")?.unwrap_or_default(),
+                logical_extensions,
+                terminal_extensions,
+                exact_names,
+                kind_ids: optional_strings(dict, "kind_ids")?.unwrap_or_default(),
+                family_ids: optional_strings(dict, "family_ids")?.unwrap_or_default(),
+                group_ids: optional_strings(dict, "group_ids")?.unwrap_or_default(),
+            },
         })
     }
 }
 
 /// One opened-root read, built by the one request model.
-///
-/// Every route into an opened root comes through here -- a bare selection, a flat
-/// projection, a report -- so a rule is worded once for all of them. An opened root holds
-/// no analyzers and always observes control state, and
-/// [`OpenedIndex::basis`](fdu_core::OpenedIndex::basis) is where that is stated; a read it
-/// cannot answer is refused against that basis, not against a stronger one, in words
-/// that say an opened root runs no analyzer.
 fn opened_read(
     selection: Option<&Bound<'_, PyDict>>,
+    types: Option<Arc<fdu_core::classify::TypeRegistry>>,
     views: Option<Vec<String>>,
     format: Option<&str>,
     words_per_page: u64,
@@ -189,7 +273,7 @@ fn opened_read(
     let values = SelectionValues::read(selection)?;
     Ok(super::build_request(
         now,
-        super::RequestBasis::Opened,
+        super::RequestBasis::Opened(types),
         views,
         format,
         values.include,
@@ -209,50 +293,29 @@ fn opened_read(
         values.reverse,
         values.size.as_deref(),
         words_per_page,
+        values.extra,
     )?
     .query)
 }
 
-fn parse_selection(dict: Option<&Bound<'_, PyDict>>, now: SystemTime) -> PyResult<Selection> {
-    let Some(dict) = dict else {
-        return Ok(Selection::default());
-    };
-    Ok(opened_read(Some(dict), None, None, fdu_core::query::Request::DEFAULTS.words_per_page, now)?
-        .selection)
-}
-
-fn parse_entry_selection(
+fn parse_filter(
     dict: Option<&Bound<'_, PyDict>>,
+    types: Option<Arc<fdu_core::classify::TypeRegistry>>,
     now: SystemTime,
-) -> PyResult<EntrySelection> {
+) -> PyResult<Filter> {
     let Some(dict) = dict else {
-        return Ok(EntrySelection::default());
+        return Ok(Filter::default());
     };
-    let mut selection = EntrySelection {
-        query: parse_selection(Some(dict), now)?,
-        max_size: dict
-            .get_item("max_size")?
-            .filter(|value| !value.is_none())
-            .map(|value| value.extract())
-            .transpose()?,
-        exclude_ignored: dict
-            .get_item("exclude_ignored")?
-            .map(|value| value.extract())
-            .transpose()?
-            .unwrap_or(false),
-        logical_extensions: optional_strings(dict, "logical_extensions")?.unwrap_or_default(),
-        exact_names: optional_strings(dict, "exact_names")?.unwrap_or_default(),
-        ..EntrySelection::default()
-    };
-    // Through the engine's admitting constructors, so the binding refuses exactly what a
-    // Rust caller is refused, with the same message.
-    for value in optional_strings(dict, "terminal_extensions")?.unwrap_or_default() {
-        selection.admit_terminal_extension(value).map_err(opened_py_err)?;
-    }
-    for value in optional_strings(dict, "ancestor_names")?.unwrap_or_default() {
-        selection.admit_ancestor_name(value).map_err(opened_py_err)?;
-    }
-    Ok(selection)
+    Ok(opened_read(
+        Some(dict),
+        types,
+        None,
+        None,
+        fdu_core::query::Request::DEFAULTS.words_per_page,
+        now,
+    )?
+    .selection
+    .filter)
 }
 
 fn parse_scope(dict: &Bound<'_, PyDict>) -> PyResult<EntryScope> {
@@ -342,7 +405,10 @@ fn system_time_from_nanos(nanos: i64) -> PyResult<SystemTime> {
     }
 }
 
-fn parse_report(dict: &Bound<'_, PyDict>) -> PyResult<fdu_core::ReportRequest> {
+fn parse_report(
+    dict: &Bound<'_, PyDict>,
+    types: Option<Arc<fdu_core::classify::TypeRegistry>>,
+) -> PyResult<fdu_core::ReportRequest> {
     let generated_at = system_time_from_nanos(required(dict, "generated_at_ns")?.extract()?)?;
     let selection =
         dict.get_item("selection")?.map(|value| mapping(value, "selection")).transpose()?;
@@ -357,14 +423,20 @@ fn parse_report(dict: &Bound<'_, PyDict>) -> PyResult<fdu_core::ReportRequest> {
     // drifts tomorrow, and this one already said `words_per_page must be positive` where
     // every other route said `invalid words_per_page "0"`.
     let format: Option<String> = optional_string(dict, "format")?;
-    let query =
-        opened_read(selection.as_ref(), views, format.as_deref(), words_per_page, generated_at)?;
+    let query = opened_read(
+        selection.as_ref(),
+        types,
+        views,
+        format.as_deref(),
+        words_per_page,
+        generated_at,
+    )?;
     // The instant this read resolves against, which is also what it reports as its
     // `generated_at`; the wire field keeps its name.
     Ok(fdu_core::ReportRequest::new(query, generated_at, required(dict, "max_work")?.extract()?))
 }
 
-fn parse_entry_path(value: &Bound<'_, PyAny>) -> PyResult<EntryPath> {
+pub(super) fn parse_entry_path(value: &Bound<'_, PyAny>) -> PyResult<EntryPath> {
     if let Ok(dict) = value.cast::<PyDict>() {
         let portable = dict.get_item("portable")?;
         let native = dict.get_item("native")?;
@@ -387,7 +459,11 @@ fn parse_entry_paths(values: &Bound<'_, PyList>) -> PyResult<Vec<EntryPath>> {
     values.iter().map(|value| parse_entry_path(&value)).collect()
 }
 
-fn parse_projection(value: Bound<'_, PyAny>, now: SystemTime) -> PyResult<ReadProjection> {
+fn parse_projection(
+    value: Bound<'_, PyAny>,
+    types: Option<Arc<fdu_core::classify::TypeRegistry>>,
+    now: SystemTime,
+) -> PyResult<ReadProjection> {
     let dict = mapping(value, "projection")?;
     let kind: String = required(&dict, "kind")?.extract()?;
     let path = || required(&dict, "path").and_then(|value| parse_entry_path(&value));
@@ -395,8 +471,20 @@ fn parse_projection(value: Bound<'_, PyAny>, now: SystemTime) -> PyResult<ReadPr
         let value = mapping(required(&dict, "page")?, "page")?;
         parse_page(&value)
     };
+    let include_ignored_from = || -> PyResult<bool> {
+        Ok(dict
+            .get_item("include_ignored_from")?
+            .filter(|value| !value.is_none())
+            .map(|value| value.extract::<bool>())
+            .transpose()?
+            .unwrap_or(false))
+    };
     match kind.as_str() {
-        "lookup" => Ok(ReadProjection::lookup(path()?)),
+        "lookup" => Ok(if include_ignored_from()? {
+            ReadProjection::lookup_with_ignored_from(path()?)
+        } else {
+            ReadProjection::lookup(path()?)
+        }),
         "rollup" => Ok(ReadProjection::rollup(path()?)),
         "tree" => {
             // Both default to what a caller gets today if they say nothing: one level,
@@ -410,11 +498,21 @@ fn parse_projection(value: Bound<'_, PyAny>, now: SystemTime) -> PyResult<ReadPr
                 Some(value) => value.extract::<bool>()?,
                 None => true,
             };
-            Ok(ReadProjection::tree(path()?, depth, include_ignored, page()?))
+            Ok(if include_ignored_from()? {
+                ReadProjection::tree_with_ignored_from(path()?, depth, include_ignored, page()?)
+            } else {
+                ReadProjection::tree(path()?, depth, include_ignored, page()?)
+            })
         }
         "flat" => {
-            let selection =
-                dict.get_item("selection")?.map(|value| mapping(value, "selection")).transpose()?;
+            let filter = match dict.get_item("filter")? {
+                Some(value) if !value.is_none() => Some(mapping(value, "filter")?),
+                _ => dict
+                    .get_item("selection")?
+                    .filter(|value| !value.is_none())
+                    .map(|value| mapping(value, "selection"))
+                    .transpose()?,
+            };
             let shape = match dict
                 .get_item("shape")?
                 .map(|value| value.extract::<String>())
@@ -423,30 +521,38 @@ fn parse_projection(value: Bound<'_, PyAny>, now: SystemTime) -> PyResult<ReadPr
             {
                 None | Some("compact") => RowShape::Compact,
                 Some("full") => RowShape::Full,
+                Some("compact_with_ignored_from") => RowShape::CompactWithIgnoredFrom,
+                Some("full_with_ignored_from") => RowShape::FullWithIgnoredFrom,
                 Some(other) => {
                     return Err(PyValueError::new_err(format!(
-                        "invalid row shape {other:?}: expected compact or full"
+                        "invalid row shape {other:?}: expected compact, full, compact_with_ignored_from, or full_with_ignored_from"
                     )));
                 }
             };
             Ok(ReadProjection::Flat {
-                selection: parse_entry_selection(selection.as_ref(), now)?,
+                filter: parse_filter(filter.as_ref(), types, now)?,
                 shape,
                 page: page()?,
             })
         }
         "aggregate" => {
-            let selection =
-                dict.get_item("selection")?.map(|value| mapping(value, "selection")).transpose()?;
+            let filter = match dict.get_item("filter")? {
+                Some(value) if !value.is_none() => Some(mapping(value, "filter")?),
+                _ => dict
+                    .get_item("selection")?
+                    .filter(|value| !value.is_none())
+                    .map(|value| mapping(value, "selection"))
+                    .transpose()?,
+            };
             Ok(ReadProjection::Aggregate {
-                selection: parse_entry_selection(selection.as_ref(), now)?,
+                filter: parse_filter(filter.as_ref(), types, now)?,
                 count_cap: required(&dict, "count_cap")?.extract()?,
                 max_work: required(&dict, "max_work")?.extract()?,
             })
         }
         "report" => {
             let request = mapping(required(&dict, "request")?, "report request")?;
-            Ok(ReadProjection::Report(parse_report(&request)?))
+            Ok(ReadProjection::Report(parse_report(&request, types)?))
         }
         "continue" => {
             let continuation = mapping(required(&dict, "continuation")?, "continuation")?;
@@ -459,9 +565,12 @@ fn parse_projection(value: Bound<'_, PyAny>, now: SystemTime) -> PyResult<ReadPr
     }
 }
 
-fn parse_projections(values: &Bound<'_, PyList>) -> PyResult<Vec<ReadProjection>> {
+fn parse_projections(
+    values: &Bound<'_, PyList>,
+    types: Option<&Arc<fdu_core::classify::TypeRegistry>>,
+) -> PyResult<Vec<ReadProjection>> {
     let now = SystemTime::now();
-    values.iter().map(|value| parse_projection(value, now)).collect()
+    values.iter().map(|value| parse_projection(value, types.cloned(), now)).collect()
 }
 
 fn source_label(value: Source) -> &'static str {
@@ -658,11 +767,23 @@ fn rollup_summary_dict(py: Python<'_>, rollup: RollUpSummary) -> PyResult<Bound<
     let out = PyDict::new(py);
     out.set_item("files", rollup.files)?;
     out.set_item("dirs", rollup.dirs)?;
+    out.set_item("symlinks", rollup.symlinks)?;
+    out.set_item("others", rollup.others)?;
+    out.set_item("incomplete_dirs", rollup.incomplete_dirs)?;
     out.set_item("bytes", rollup.bytes)?;
     out.set_item("allocated", rollup.allocated)?;
     out.set_item("newest_mtime_ns", rollup.newest_mtime_ns)?;
     out.set_item("newest_changed_ns", rollup.newest_changed_ns)?;
     Ok(out)
+}
+
+fn ignored_from_py(py: Python<'_>, value: Option<IgnoredFrom>) -> PyResult<Bound<'_, PyAny>> {
+    match value {
+        None => Ok(py.None().into_bound(py)),
+        Some(IgnoredFrom::NotIgnored) => Ok("not_ignored".into_pyobject(py)?.into_any()),
+        Some(IgnoredFrom::Depth(depth)) => Ok(depth.into_pyobject(py)?.into_any()),
+        Some(_) => Ok("unknown".into_pyobject(py)?.into_any()),
+    }
 }
 
 fn partition_rollup_dict(
@@ -702,6 +823,9 @@ fn entry_row<'py>(py: Python<'py>, entry: &EntryValue) -> PyResult<Bound<'py, Py
         (
             rollup.files,
             rollup.dirs,
+            rollup.symlinks,
+            rollup.others,
+            rollup.incomplete_dirs,
             rollup.bytes,
             rollup.allocated,
             rollup.newest_mtime_ns,
@@ -709,6 +833,7 @@ fn entry_row<'py>(py: Python<'py>, entry: &EntryValue) -> PyResult<Bound<'py, Py
         )
     };
     let rollup = entry.rollup.map(|rollup| (summary(rollup.all), summary(rollup.unignored)));
+    let ignored_from = ignored_from_py(py, entry.ignored_from)?;
     let row = (
         entry.path.as_os_str(),
         entry.portable_path.as_str(),
@@ -718,6 +843,7 @@ fn entry_row<'py>(py: Python<'py>, entry: &EntryValue) -> PyResult<Bound<'py, Py
         classification,
         rollup,
         entry.children_complete,
+        ignored_from,
     );
     Ok(row.into_pyobject(py)?.into_any())
 }
@@ -1304,7 +1430,8 @@ impl PyOpenedIndex {
         projections: &Bound<'py, PyList>,
         expected: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let projections = parse_projections(projections)?;
+        let types = self.inner.types();
+        let projections = parse_projections(projections, Some(&types))?;
         let expected = expected.map(parse_version).transpose()?;
         let response = py
             .detach(|| self.inner.read(ReadRequest { projections, expected }))
@@ -1387,11 +1514,18 @@ fn parse_portable_path(value: &str) -> PyResult<String> {
     PortablePath::parse(value).map(PortablePath::into_string).map_err(opened_py_err)
 }
 
+/// Validate a canonical portable path prefix string using `fdu_core::query::PortablePathPrefix::parse`.
+#[pyfunction]
+fn parse_portable_path_prefix(value: &str) -> PyResult<String> {
+    PortablePathPrefix::parse(value).map(|prefix| prefix.as_str().to_owned()).map_err(opened_py_err)
+}
+
 /// Register the opened-root class, its typed native errors, and the engine's bounds.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyOpenedIndex>()?;
     module.add_class::<PyChangeCancel>()?;
     module.add_function(wrap_pyfunction!(parse_portable_path, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_portable_path_prefix, module)?)?;
     // Each bound under the engine's own name and value, so `fdu.opened` states them once
     // and a caller sizes requests from them instead of copying numbers (fdu-bosc).
     module.add("MAX_READ_PROJECTIONS", fdu_core::MAX_READ_PROJECTIONS)?;

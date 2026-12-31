@@ -935,11 +935,11 @@ impl Session {
     /// Whether the path-shaped parts of the selection admit a path.
     fn admits_by_path(&self, path: &std::path::Path, name: &str) -> bool {
         let selection = self.selection();
-        if selection.exclude.iter().any(|pattern| pattern.matches(path, name)) {
+        if selection.filter.exclude.iter().any(|pattern| pattern.matches(path, name)) {
             return false;
         }
-        selection.include.is_empty()
-            || selection.include.iter().any(|pattern| pattern.matches(path, name))
+        selection.filter.include.is_empty()
+            || selection.filter.include.iter().any(|pattern| pattern.matches(path, name))
     }
 
     fn selection(&self) -> &Selection {
@@ -1266,7 +1266,13 @@ mod tests {
                 content: crate::content::AnalysisSet::NONE,
             },
             Query {
-                selection: Selection { min_size: Some(4), ..Selection::default() },
+                selection: Selection {
+                    filter: crate::query::Filter {
+                        min_size: Some(4),
+                        ..crate::query::Filter::default()
+                    },
+                    ..Selection::default()
+                },
                 ..Query::default()
             },
             std::time::SystemTime::now(),
@@ -1791,8 +1797,11 @@ mod tests {
         let query = Query {
             views: vec![crate::query::ViewSpec::Summary],
             selection: Selection {
-                size: crate::query::SizeMetric::Apparent,
-                min_size: Some(4096),
+                filter: crate::query::Filter {
+                    size: crate::query::SizeMetric::Apparent,
+                    min_size: Some(4096),
+                    ..crate::query::Filter::default()
+                },
                 ..Selection::default()
             },
             ..Query::default()
@@ -1941,7 +1950,7 @@ mod tests {
         // which the fixture stamps; its status changes are its writes, made just now.
         let built = written + Duration::from_hours(25);
         let mut query = tree_query();
-        query.selection.time = crate::TimeBasis::Modified;
+        query.selection.filter.time = crate::TimeBasis::Modified;
         let (mut session, sender) =
             scripted_session_built(root.path(), query, ScanConfig::default(), built);
         let at = |session: &mut Session, instant| {

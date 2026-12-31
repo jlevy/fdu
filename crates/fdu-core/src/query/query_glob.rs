@@ -39,7 +39,7 @@ use crate::engine_contract::{Error, Result};
 const MAX_ALTERNATIVES: usize = 1_024;
 
 /// A compiled glob pattern.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pattern {
     /// Brace-free alternatives; the pattern matches when any of them does.
     alternatives: Vec<Alternative>,
@@ -50,13 +50,13 @@ pub struct Pattern {
 }
 
 /// One brace-free alternative, split into path components.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Alternative {
     components: Vec<Component>,
 }
 
 /// One path component of a pattern.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Component {
     /// `**`: zero or more whole components.
     AnyComponents,
@@ -65,7 +65,7 @@ enum Component {
 }
 
 /// One matching unit inside a component.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Token {
     /// A literal character.
     Literal(char),

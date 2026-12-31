@@ -250,7 +250,7 @@ There are no subcommands: the grammar is always “report on a path”.
 | --- | --- | --- |
 | Scope | What is scanned and cached? | `PATH...`, `--scan-depth N`, `--one-filesystem`, `--gitignore-budget SIZE\|all`, `--gitignore-line-limit SIZE\|all`, `--no-gitignore`, `--ignored=include\|exclude\|only` |
 | Content | Which file bodies are read beyond what the views imply? | `--analyze none\|lines\|code\|words\|all\|metrics` |
-| Selection | Which entries does this query consider? | `--include`, `--exclude`, `--min-size`, `--since`, `--before`, `--time`, `--kind`, `--depth`, `--min-share`, `--breadth`, `-n/--limit`, `--full`, `--sort`, `--reverse`, `--size`, `--type-mix` |
+| Selection | Which entries does this query consider? | `--include`, `--exclude`, `--min-size`, `--max-size`, `--since`, `--before`, `--time`, `--kind`, `--subtree`, `--subtree-include-self`, `--path-prefix`, `--directory-metrics`, `--ancestor-name`, `--exact-name`, `--logical-ext`, `--terminal-ext`, `--kind-id`, `--family-id`, `--group-id`, `--extension-level`, `--ignored-from`, `--depth`, `--min-share`, `--breadth`, `-n/--limit`, `--full`, `--sort`, `--reverse`, `--size`, `--type-mix` |
 | View | Which roll-up is reported? | `--view list,summary,volumes,ages,tree,families,types,extensions,languages,code,documents,largest,recent,files`, or `--view full` |
 | Format | How is it serialized? | `--format text\|tree\|paths\|long\|json\|jsonl\|yaml`, `--color`, `--progress` |
 | Mode | How is work performed? | `--cache auto\|on\|off`, `--stale-ok`, `--cache-dir DIR`, `--watch`, `--workers N` |
@@ -733,12 +733,16 @@ fdu . --extract=metadata-graph --format=json                 # paths and metadat
 
 Check the process exit status and these fields:
 
-- `schema` before parsing anything else: reports carry `fdu.report/14`, watch change
-  records carry `fdu.stream/3`, `--cache-status` carries `fdu.cache/4`, and `--extract`
-  graphs carry `fdu.graph/1`. A Files watch first emits an ordinary report, then change
-  records; aggregate views repaint reports.
-  An `invalidate` change requires rebuilding or resynchronizing the inventory.
-  Treat unknown schemas as unsupported instead of guessing at fields.
+- `schema` and `section_versions` before parsing anything else: reports carry
+  `fdu.report/15` with a per-section `section_versions` map (`envelope` plus each
+  emitted section’s last-changed schema revision), watch change records carry
+  `fdu.stream/3`, `--cache-status` carries `fdu.cache/4`, and `--extract` graphs carry
+  `fdu.graph/1`. Prefer checking `section_versions["envelope"]` and the versions of
+  sections your tool actually reads over hardcoding a single `schema` string so
+  unrelated section bumps do not break consumers.
+  A Files watch first emits an ordinary report, then change records; aggregate views
+  repaint reports. An `invalidate` change requires rebuilding or resynchronizing the
+  inventory. Treat unknown schemas as unsupported instead of guessing at fields.
   Read the
   [machine-output reference](https://github.com/jlevy/fdu/blob/main/docs/machine-output.md)
   before implementing a stream consumer.

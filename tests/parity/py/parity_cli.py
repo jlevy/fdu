@@ -126,6 +126,24 @@ def parse_time(value: str) -> fdu.TimeBasis:
         raise UsageError(f'invalid --time "{value}": expected one of changed, modified') from None
 
 
+def parse_directory_metrics(value: str) -> fdu.DirectoryMetricBasis:
+    try:
+        return fdu.DirectoryMetricBasis(value)
+    except ValueError:
+        raise UsageError(
+            f'invalid --directory-metrics "{value}": expected one of own, subtree'
+        ) from None
+
+
+def parse_extension_level(value: str) -> fdu.ExtensionLevel:
+    try:
+        return fdu.ExtensionLevel(value)
+    except ValueError:
+        raise UsageError(
+            f'invalid --extension-level "{value}": expected one of raw, logical, canonical'
+        ) from None
+
+
 def parse_sort(value: str) -> fdu.SortKey:
     """Hand the token to the library's sort grammar and print what it says.
 
@@ -172,10 +190,22 @@ class Args:
         self.include: list[str] = []
         self.exclude: list[str] = []
         self.min_size: str | None = None
+        self.max_size: str | None = None
         self.since: str | None = None
         self.before: str | None = None
         self.time: fdu.TimeBasis | None = None
         self.kinds: list[fdu.EntryKind] = []
+        self.subtree: str | None = None
+        self.subtree_include_self = False
+        self.path_prefix: str | None = None
+        self.directory_metrics: fdu.DirectoryMetricBasis | None = None
+        self.ancestor_names: list[str] = []
+        self.names: list[fdu.NamePredicate] = []
+        self.kind_ids: list[str] = []
+        self.family_ids: list[str] = []
+        self.group_ids: list[str] = []
+        self.extension_level = fdu.ExtensionLevel.RAW
+        self.ignored_from = False
         self.depth: fdu.Bound | int | None = None
         self.limit: fdu.Bound | int | None = None
         self.breadth: fdu.Bound | int | None = None
@@ -256,6 +286,34 @@ def parse_args(argv: list[str]) -> Args:
             args.exclude.append(take())
         elif flag == "--min-size":
             args.min_size = take()
+        elif flag == "--max-size":
+            args.max_size = take()
+        elif flag == "--subtree":
+            args.subtree = take()
+        elif flag == "--subtree-include-self":
+            args.subtree_include_self = True
+        elif flag == "--path-prefix":
+            args.path_prefix = take()
+        elif flag == "--directory-metrics":
+            args.directory_metrics = parse_directory_metrics(take())
+        elif flag == "--ancestor-name":
+            args.ancestor_names.append(take())
+        elif flag == "--exact-name":
+            args.names.append(fdu.NamePredicate.exact_name(take()))
+        elif flag == "--logical-ext":
+            args.names.append(fdu.NamePredicate.logical_extension(take()))
+        elif flag == "--terminal-ext":
+            args.names.append(fdu.NamePredicate.terminal_suffix(take()))
+        elif flag == "--kind-id":
+            args.kind_ids.append(take())
+        elif flag == "--family-id":
+            args.family_ids.append(take())
+        elif flag == "--group-id":
+            args.group_ids.append(take())
+        elif flag == "--extension-level":
+            args.extension_level = parse_extension_level(take())
+        elif flag == "--ignored-from":
+            args.ignored_from = True
         elif flag == "--since":
             args.since = take()
         elif flag == "--before":
@@ -373,10 +431,25 @@ def build_query(args: Args) -> fdu.Query:
         include=tuple(args.include),
         exclude=tuple(args.exclude),
         min_size=args.min_size,
+        max_size=args.max_size,
         since=args.since,
         before=args.before,
         time=args.time,
         kinds=tuple(args.kinds),
+        subtree=(
+            fdu.SubtreeScope.native(args.subtree, include_self=args.subtree_include_self)
+            if args.subtree is not None
+            else None
+        ),
+        path_prefix=args.path_prefix,
+        directory_metrics=args.directory_metrics,
+        ancestor_names=tuple(args.ancestor_names),
+        names=tuple(args.names),
+        kind_ids=tuple(args.kind_ids),
+        family_ids=tuple(args.family_ids),
+        group_ids=tuple(args.group_ids),
+        extension_level=args.extension_level,
+        include_ignored_from=args.ignored_from,
         depth=args.depth if args.depth is not None else (fdu.Bound.ALL if args.full else None),
         limit=args.limit if args.limit is not None else (fdu.Bound.ALL if args.full else None),
         breadth=args.breadth

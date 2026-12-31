@@ -256,8 +256,8 @@ fn a_file_that_leaves_attribute_selection_arrives_as_a_remove() {
     fs::write(&path, b"12345678").expect("seed");
     fs::write(&warm, b"ready").expect("warm-up seed");
     let mut selection = Selection::default();
-    selection.min_size = Some(4);
-    selection.size = SizeMetric::Apparent;
+    selection.filter.min_size = Some(4);
+    selection.filter.size = SizeMetric::Apparent;
     let mut session = session(dir.path(), selection, vec![ViewSpec::Files]);
     establish_watch(&mut session, &warm, b"ready");
 
@@ -287,7 +287,7 @@ fn the_run_selection_filters_the_stream() {
     // the live stream too, with no separate watch grammar.
     let dir = tempfile::tempdir().expect("tempdir");
     let mut selection = Selection::default();
-    selection.include = vec![fdu_core::query::Pattern::parse("*.rs").expect("pattern")];
+    selection.filter.include = vec![fdu_core::query::Pattern::parse("*.rs").expect("pattern")];
     let mut session = session(dir.path(), selection, vec![ViewSpec::Files]);
     // The selection admits only `*.rs`, so the warm-up has to be one or it is filtered
     // out of the stream and proves nothing about delivery.
@@ -516,7 +516,7 @@ fn a_watchs_time_window_is_fixed_when_its_request_is_built() {
         Session::new(IndexHandle::new(index), request, &watching(&config), WatchConfig::default())
             .expect("session");
 
-    let window = session.query().selection.window.since.expect("a resolved lower bound");
+    let window = session.query().selection.filter.window.since.expect("a resolved lower bound");
     assert_eq!(session.request().now, started, "the session keeps the instant it was built at");
 
     // Two repaints, separated by a change the session applies.
@@ -532,7 +532,7 @@ fn a_watchs_time_window_is_fixed_when_its_request_is_built() {
     assert_eq!(second.age_reference_ns, fdu_core::query::system_time_to_nanos(second_at));
     assert_eq!(session.request().now, started, "a repaint does not re-read the request");
     assert_eq!(
-        session.query().selection.window.since,
+        session.query().selection.filter.window.since,
         Some(window),
         "the window a watch selects by is absolute"
     );
@@ -542,7 +542,7 @@ fn a_watchs_time_window_is_fixed_when_its_request_is_built() {
     let later = Request::build(&spec, started + Duration::from_secs(60), &AxisNames::FIELDS)
         .expect("the spec parses");
     assert!(
-        later.query.selection.window.since > Some(window),
+        later.query.selection.filter.window.since > Some(window),
         "a window rebuilt a minute later must have moved, or this test proves nothing"
     );
 }
