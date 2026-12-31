@@ -5,7 +5,7 @@ title: "Opened-root and graph-extraction roadmap (post-v0.8.1, #516)"
 kind: epic
 status: open
 priority: 1
-version: 16
+version: 17
 spec_path: docs/project/specs/active/plan-2026-12-30-fdu-opened-root-and-graph-roadmap.md
 labels:
   - opened-root
@@ -28,6 +28,18 @@ child_order_hints:
   - is-01mb4m7snn2mqrfx2e9j3xw41t
   - is-01mb4m7t5z1a3q1vs3157h3z17
 created_at: 2026-12-30T15:52:28.619Z
-updated_at: 2026-12-30T23:23:20.638Z
+updated_at: 2026-12-31T18:53:36.817Z
 ---
 Consolidates all post-v0.8.1 general-purpose library, CLI, and Python capabilities tracked in GitHub issue #516 (superseding #215, with Q1-Q25 resolved): Track A Core Opened-Root Embedder Gate (Milestones 1-3: pinned lock-free reads, live position-resumable paging, separator-free PortablePath escaping, unified admission Filter across Flat/Aggregate/Report/CLI/graph, honest subtree aggregates and kind-respecting trees with #251 schema compatibility, classifier extension levels, opt-in ignore provenance, batched lookups, bounded/impact-only polls, structured Impact, graceful observation degradation), Track B Graph Extraction Enablers (filtered graph export, ContentUnit::Structure sidecar caching, Python streaming graph output), and Track C non-blocking Phase 2 performance, completeness, and wheel-coverage follow-ups.
+
+## Notes
+
+2026-12-31: All 7 layers of formal GitHub Stack #521 implemented, locally verified (make check + make cross-lint across all 5 CROSS_TARGETS), pushed, and 21/21 CI GREEN on GitHub:
+- Layer 0: plan/opened-root-graph-roadmap (PR #519, d72cb0a74) — 21/21 CI green
+- Layer 1: feat/roadmap-1-portable-identity (PR #520, 34734d340) — 21/21 CI green
+- Layer 2: feat/roadmap-2-unified-filter (PR #522, 16138c0a2) — 21/21 CI green
+- Layer 3: feat/roadmap-3-live-paging-and-changes (PR #523, 393475f81) — 21/21 CI green
+- Layer 4: feat/roadmap-4-pinned-reads (PR #524, 32058db6f) — 21/21 CI green
+- Layer 5: feat/roadmap-5-graph-filter-and-cli (PR #525, 19b3129ae) — 21/21 CI green
+- Layer 6: feat/roadmap-6-graph-cache-and-stream (PR #526, 356b05442) — 21/21 CI green
+Child beads remain open with branch/PR/SHA recorded until PRs merge; 7 tentative decision beads (fdu-a1zy, fdu-ebul, fdu-5pn1, fdu-pptw, fdu-gmrw, fdu-uei0, fdu-km4w) remain in pending review awaiting maintainer sign-off.
