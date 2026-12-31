@@ -22,7 +22,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::index::{EntryId, Index};
+use crate::index::{EntryId, IndexView};
 use crate::query::{FileRow, IgnoredTally};
 use crate::{EntryKind, TimeBasis, Times};
 
@@ -182,7 +182,7 @@ impl AgedFile {
 /// A file's ignored classification is known when the rules governing its directory were
 /// read ([`Index::ignored_classification_of`]); where every rule was, no path is built at
 /// all, and otherwise only a directory's, to ask that of it.
-pub(crate) fn each_file(index: &Index, mut each: impl FnMut(AgedFile)) {
+pub(crate) fn each_file(index: IndexView<'_>, mut each: impl FnMut(AgedFile)) {
     debug_assert!(!index.is_folded(), "a folded index keeps too few files to band");
     let observes = index.observes_controls();
     let all_known = observes && index.ignored_classification_complete_below(Path::new(""));

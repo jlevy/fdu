@@ -166,6 +166,10 @@ impl Basis {
     /// are what a scope that reads no rule would have been taken under; nothing in a basis
     /// that observes no control state depends on them.
     pub fn held_by(index: &crate::Index) -> Self {
+        Self::held_by_view(index.view())
+    }
+
+    pub(crate) fn held_by_view(index: crate::index::IndexView<'_>) -> Self {
         let scope = index.scope();
         let controls = index.control_identity();
         Self {

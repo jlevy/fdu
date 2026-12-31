@@ -53,9 +53,22 @@ pub(super) fn read(opened: &OpenedIndex, request: ReadRequest) -> Result<ReadRes
         });
     }
     validate_request(&request, &opened.state.scan.types_shared())?;
-    let capacity = observe_report_capacity(opened, &request)?;
 
-    opened.state.index.read_with(|index| {
+    let has_reports = request
+        .projections
+        .iter()
+        .any(|projection| matches!(projection, crate::ReadProjection::Report(_)));
+    let lease = if has_reports {
+        match opened.state.index.acquire_pin() {
+            Ok(lease) => lease,
+            Err(crate::index::PinCancelled) => return Err(Error::OpenedIndexClosed),
+        }
+    } else {
+        None
+    };
+
+    let mut txn = ContinuationTxn::new(opened);
+    let pinned_phase = opened.state.index.read_with(|index| {
         let scope = index.scope();
         let version = EngineVersion {
             session: opened.state.session,
@@ -74,77 +87,130 @@ pub(super) fn read(opened: &OpenedIndex, request: ReadRequest) -> Result<ReadRes
 
         let state = index.state();
         let mut work = Work::default();
-        let mut results = Vec::with_capacity(request.projections.len());
-        let mut txn = ContinuationTxn::new(opened);
+        let mut slots: Vec<Option<ProjectionResult>> = vec![None; request.projections.len()];
+        let mut stashed_reports: Vec<(usize, crate::ReportRequest)> = Vec::new();
 
-        let loop_result: Result<()> = (|| {
-            for projection in request.projections {
-                match projection {
-                    crate::ReadProjection::Lookup { path, include_ignored_from } => {
+        for (slot_idx, projection) in request.projections.into_iter().enumerate() {
+            match projection {
+                crate::ReadProjection::Lookup { path, include_ignored_from } => {
+                    let path = path.to_native_normalized()?;
+                    let value = lookup_one(
+                        index,
+                        &path,
+                        state.coverage,
+                        crate::RowShape::Full,
+                        include_ignored_from,
+                        &mut work,
+                    );
+                    slots[slot_idx] = Some(ProjectionResult::Lookup(value));
+                }
+                crate::ReadProjection::LookupMany { paths, shape } => {
+                    if paths.len() > crate::MAX_LOOKUP_PATHS {
+                        return Err(Error::LookupPathLimit {
+                            attempted: paths.len(),
+                            limit: crate::MAX_LOOKUP_PATHS,
+                        });
+                    }
+                    let mut values = Vec::with_capacity(paths.len());
+                    for path in paths {
                         let path = path.to_native_normalized()?;
-                        let value = lookup_one(
+                        values.push(lookup_one(
                             index,
                             &path,
                             state.coverage,
-                            crate::RowShape::Full,
-                            include_ignored_from,
+                            shape,
+                            shape.includes_ignored_from(),
                             &mut work,
-                        );
-                        results.push(ProjectionResult::Lookup(value));
+                        ));
                     }
-                    crate::ReadProjection::LookupMany { paths, shape } => {
-                        if paths.len() > crate::MAX_LOOKUP_PATHS {
-                            return Err(Error::LookupPathLimit {
-                                attempted: paths.len(),
-                                limit: crate::MAX_LOOKUP_PATHS,
-                            });
+                    slots[slot_idx] = Some(ProjectionResult::LookupMany(values));
+                }
+                crate::ReadProjection::RollUp { path } => {
+                    let path = path.to_native_normalized()?;
+                    charge_path(&mut work, &path);
+                    work.maintained_index_work = work.maintained_index_work.saturating_add(1);
+                    // An opened root always observes control state, so this never refuses.
+                    let value = match index.partition_rollup_summary(&path)? {
+                        Some(rollup) => {
+                            work.rows_returned = work.rows_returned.saturating_add(1);
+                            Knowledge::Present(rollup)
                         }
-                        let mut values = Vec::with_capacity(paths.len());
-                        for path in paths {
-                            let path = path.to_native_normalized()?;
-                            values.push(lookup_one(
-                                index,
-                                &path,
-                                state.coverage,
-                                shape,
-                                shape.includes_ignored_from(),
-                                &mut work,
-                            ));
+                        None if index.kind(&path).is_some() => {
+                            slots[slot_idx] =
+                                Some(ProjectionResult::Refused(ProjectionRefusal::NotADirectory {
+                                    path,
+                                }));
+                            continue;
                         }
-                        results.push(ProjectionResult::LookupMany(values));
-                    }
-                    crate::ReadProjection::RollUp { path } => {
-                        let path = path.to_native_normalized()?;
-                        charge_path(&mut work, &path);
-                        work.maintained_index_work = work.maintained_index_work.saturating_add(1);
-                        // An opened root always observes control state, so this never refuses.
-                        let value = match index.partition_rollup_summary(&path)? {
-                            Some(rollup) => {
-                                work.rows_returned = work.rows_returned.saturating_add(1);
-                                Knowledge::Present(rollup)
-                            }
-                            None if index.kind(&path).is_some() => {
-                                results.push(ProjectionResult::Refused(
-                                    ProjectionRefusal::NotADirectory { path },
-                                ));
-                                continue;
-                            }
-                            None if absence_is_known(index, &path) => Knowledge::Absent,
-                            None => Knowledge::Unknown { reason: coverage_reason(state.coverage) },
-                        };
-                        results.push(ProjectionResult::RollUp(value));
-                    }
-                    crate::ReadProjection::Tree {
-                        path,
+                        None if absence_is_known(index, &path) => Knowledge::Absent,
+                        None => Knowledge::Unknown { reason: coverage_reason(state.coverage) },
+                    };
+                    slots[slot_idx] = Some(ProjectionResult::RollUp(value));
+                }
+                crate::ReadProjection::Tree {
+                    path,
+                    depth,
+                    include_ignored,
+                    include_ignored_from,
+                    page,
+                } => {
+                    validate_page(page)?;
+                    validate_depth(depth)?;
+                    let path = path.to_native_normalized()?;
+                    let result = tree_projection(
+                        opened,
+                        index,
+                        &path,
                         depth,
                         include_ignored,
                         include_ignored_from,
                         page,
-                    } => {
-                        validate_page(page)?;
-                        validate_depth(depth)?;
-                        let path = path.to_native_normalized()?;
-                        let result = tree_projection(
+                        version,
+                        version,
+                        false,
+                        state.coverage,
+                        None,
+                        &mut txn.created,
+                        &mut work,
+                    )?;
+                    slots[slot_idx] = Some(result);
+                }
+                crate::ReadProjection::Continue { continuation, page, on_moved } => {
+                    validate_page(page)?;
+                    let record = {
+                        let mut table = opened
+                            .state
+                            .continuations
+                            .lock()
+                            .map_err(|_| Error::OpenedLifecyclePoisoned)?;
+                        table.take(opened.state.session, continuation)?
+                    };
+                    let record = match record {
+                        Ok(record) => record,
+                        Err(refusal) => {
+                            slots[slot_idx] = Some(ProjectionResult::Refused(refusal));
+                            continue;
+                        }
+                    };
+                    if record.version != version && on_moved == ContinuePolicy::Fail {
+                        let requested = record.version;
+                        txn.consumed.push((continuation, record));
+                        return Err(Error::ContinuationStale {
+                            requested: Box::new(requested),
+                            current: Box::new(version),
+                        });
+                    }
+                    let first_version = record.first_version;
+                    let mixed_versions = record.mixed_versions || version != record.first_version;
+                    let retry = record.clone();
+                    let result = match record.kind {
+                        ContinuationKind::Tree {
+                            path,
+                            depth,
+                            include_ignored,
+                            include_ignored_from,
+                            next,
+                        } => tree_projection(
                             opened,
                             index,
                             &path,
@@ -152,158 +218,133 @@ pub(super) fn read(opened: &OpenedIndex, request: ReadRequest) -> Result<ReadRes
                             include_ignored,
                             include_ignored_from,
                             page,
+                            first_version,
                             version,
-                            version,
-                            false,
+                            mixed_versions,
                             state.coverage,
-                            None,
+                            Some(&next),
                             &mut txn.created,
                             &mut work,
-                        )?;
-                        results.push(result);
-                    }
-                    crate::ReadProjection::Continue { continuation, page, on_moved } => {
-                        validate_page(page)?;
-                        let record = {
-                            let mut table = opened
-                                .state
-                                .continuations
-                                .lock()
-                                .map_err(|_| Error::OpenedLifecyclePoisoned)?;
-                            table.take(opened.state.session, continuation)?
-                        };
-                        let record = match record {
-                            Ok(record) => record,
-                            Err(refusal) => {
-                                results.push(ProjectionResult::Refused(refusal));
-                                continue;
-                            }
-                        };
-                        if record.version != version && on_moved == ContinuePolicy::Fail {
-                            let requested = record.version;
-                            txn.consumed.push((continuation, record));
-                            return Err(Error::ContinuationStale {
-                                requested: Box::new(requested),
-                                current: Box::new(version),
-                            });
-                        }
-                        let first_version = record.first_version;
-                        let mixed_versions =
-                            record.mixed_versions || version != record.first_version;
-                        let retry = record.clone();
-                        let result = match record.kind {
-                            ContinuationKind::Tree {
-                                path,
-                                depth,
-                                include_ignored,
-                                include_ignored_from,
-                                next,
-                            } => tree_projection(
-                                opened,
-                                index,
-                                &path,
-                                depth,
-                                include_ignored,
-                                include_ignored_from,
-                                page,
-                                first_version,
-                                version,
-                                mixed_versions,
-                                state.coverage,
-                                Some(&next),
-                                &mut txn.created,
-                                &mut work,
-                            ),
-                            ContinuationKind::Flat { filter, shape, next } => flat_projection(
-                                opened,
-                                index,
-                                &filter,
-                                shape,
-                                page,
-                                first_version,
-                                version,
-                                mixed_versions,
-                                Some(next.as_str()),
-                                &mut txn.created,
-                                &mut work,
-                            ),
-                        };
-                        match result {
-                            Err(error) => {
-                                txn.consumed.push((continuation, retry));
-                                return Err(error);
-                            }
-                            Ok(
-                                value @ (ProjectionResult::Limit(_) | ProjectionResult::Refused(_)),
-                            ) => {
-                                // A page that did not come back as a page leaves its position
-                                // where it was, so the same continuation can be retried.
-                                let mut table = opened
-                                    .state
-                                    .continuations
-                                    .lock()
-                                    .map_err(|_| Error::OpenedLifecyclePoisoned)?;
-                                table.restore(continuation, retry);
-                                results.push(value);
-                            }
-                            Ok(value) => {
-                                txn.consumed.push((continuation, retry));
-                                results.push(value);
-                            }
-                        }
-                    }
-                    crate::ReadProjection::Flat { filter, shape, page } => {
-                        validate_page(page)?;
-                        let result = flat_projection(
+                        ),
+                        ContinuationKind::Flat { filter, shape, next } => flat_projection(
                             opened,
                             index,
                             &filter,
                             shape,
                             page,
+                            first_version,
                             version,
-                            version,
-                            false,
-                            None,
+                            mixed_versions,
+                            Some(next.as_str()),
                             &mut txn.created,
                             &mut work,
-                        )?;
-                        results.push(result);
-                    }
-                    crate::ReadProjection::Aggregate { filter, count_cap, max_work } => {
-                        validate_count(count_cap, max_work)?;
-                        results.push(aggregate_projection(
-                            index, &filter, count_cap, max_work, &mut work,
-                        )?);
-                    }
-                    crate::ReadProjection::Report(request) => {
-                        results.push(report_projection(
-                            index,
-                            &request,
-                            state,
-                            capacity.as_ref(),
-                            &mut work,
-                        )?);
-                    }
-                    crate::ReadProjection::Diagnostics => {
-                        results.push(ProjectionResult::Diagnostics(crate::ReadDiagnostics {
-                            root: index.root_path().to_path_buf(),
-                            scope,
-                            entries: index.len(),
-                            issues: index.issues().to_vec(),
-                            controls: index.control_table().observation(),
-                        }));
+                        ),
+                    };
+                    match result {
+                        Err(error) => {
+                            txn.consumed.push((continuation, retry));
+                            return Err(error);
+                        }
+                        Ok(value @ (ProjectionResult::Limit(_) | ProjectionResult::Refused(_))) => {
+                            // A page that did not come back as a page leaves its position
+                            // where it was, so the same continuation can be retried.
+                            let mut table = opened
+                                .state
+                                .continuations
+                                .lock()
+                                .map_err(|_| Error::OpenedLifecyclePoisoned)?;
+                            table.restore(continuation, retry);
+                            slots[slot_idx] = Some(value);
+                        }
+                        Ok(value) => {
+                            txn.consumed.push((continuation, retry));
+                            slots[slot_idx] = Some(value);
+                        }
                     }
                 }
+                crate::ReadProjection::Flat { filter, shape, page } => {
+                    validate_page(page)?;
+                    let result = flat_projection(
+                        opened,
+                        index,
+                        &filter,
+                        shape,
+                        page,
+                        version,
+                        version,
+                        false,
+                        None,
+                        &mut txn.created,
+                        &mut work,
+                    )?;
+                    slots[slot_idx] = Some(result);
+                }
+                crate::ReadProjection::Aggregate { filter, count_cap, max_work } => {
+                    validate_count(count_cap, max_work)?;
+                    slots[slot_idx] =
+                        Some(aggregate_projection(index, &filter, count_cap, max_work, &mut work)?);
+                }
+                crate::ReadProjection::Report(report_request) => {
+                    stashed_reports.push((slot_idx, report_request));
+                }
+                crate::ReadProjection::Diagnostics => {
+                    slots[slot_idx] = Some(ProjectionResult::Diagnostics(crate::ReadDiagnostics {
+                        root: index.root_path().to_path_buf(),
+                        scope,
+                        entries: index.len(),
+                        issues: index.issues().to_vec(),
+                        controls: index.control_table().observation(),
+                    }));
+                }
             }
-            Ok(())
-        })();
+        }
 
-        if let Err(error) = loop_result {
+        let pinned = (!stashed_reports.is_empty()).then(|| index.pin_with_lease(lease));
+        Ok((version, state, slots, work, stashed_reports, pinned))
+    })?;
+
+    let (version, state, mut slots, mut work, stashed_reports, pinned) = match pinned_phase {
+        Ok(parts) => parts,
+        Err(error) => {
             txn.rollback();
             return Err(error);
         }
-        Ok(ReadResponse { version, state, results, work, change_cursor: version })
-    })?
+    };
+
+    // Execute every Report projection and any `volumes` capacity pre-pass off-lock against
+    // the pinned version captured under the guard above (`fdu-p7q1`, `fdu-5ao5`).
+    if let Some(pinned) = pinned {
+        let off_lock_result: Result<()> = (|| {
+            let capacity = observe_pinned_capacity(opened, &pinned, &stashed_reports);
+            #[cfg(test)]
+            opened.state.test_controls.reach(super::TestPoint::DuringPinnedReportWalk);
+            let view = pinned.view();
+            for (slot_idx, report_request) in stashed_reports {
+                let result = report_projection_view(
+                    view,
+                    &report_request,
+                    state,
+                    capacity.as_ref(),
+                    &mut work,
+                )?;
+                slots[slot_idx] = Some(result);
+            }
+            Ok(())
+        })();
+        // Drop the pin before returning (or rolling back) so historical chunks release
+        // their copy-budget bytes before waiting writers resume.
+        drop(pinned);
+        if let Err(error) = off_lock_result {
+            txn.rollback();
+            return Err(error);
+        }
+    }
+
+    let results = slots
+        .into_iter()
+        .map(|slot| slot.expect("every read projection produces one result"))
+        .collect();
+    Ok(ReadResponse { version, state, results, work, change_cursor: version })
 }
 
 fn lookup_one(
@@ -362,60 +403,60 @@ fn validate_request(
     Ok(())
 }
 
-/// Observe capacity for the report projections of `request` that name `volumes`, before
-/// the read takes the guard it projects under.
-///
-/// A capacity call reads the filesystem and waits as long as the filesystem takes to
-/// answer, which for an unreachable network mount is indefinitely, so none is made while
-/// an index guard is held: a writer would wait on it, and every later reader behind the
-/// writer. Under one short guard this finds where the root enters each filesystem, the
-/// calls follow with the guard released, and the coherent read is given what they
-/// observed. A filesystem the root enters between the two has no observation, and its row
-/// says so. A report its work allowance refuses before its walk observes nothing. Only the
-/// walk, which runs under the read's guard, says how much its views can shape, so a report
-/// refused after the walk ([`report_projection`]) has already observed capacity; that is a
-/// wasted observation, never a read past the allowance.
-fn observe_report_capacity(
-    opened: &OpenedIndex,
-    request: &ReadRequest,
-) -> Result<Option<crate::query::VolumesObservation>> {
-    let reports: Vec<&crate::ReportRequest> = request
-        .projections
-        .iter()
-        .filter_map(|projection| match projection {
-            crate::ReadProjection::Report(report)
-                if report.query.views.contains(&crate::query::ViewSpec::Volumes) =>
-            {
-                Some(report)
-            }
-            _ => None,
-        })
-        .collect();
-    if reports.is_empty() {
-        return Ok(None);
-    }
-    let live = crate::query::root_devices([opened.state.root.as_path()]);
-    let entered = opened.state.index.read_with(|index| {
-        reports
-            .iter()
-            .any(|report| report_work(index, &report.query).total() <= report.max_work)
-            .then(|| {
-                let root_devices = crate::query::root_keys(&[index], &live);
-                let entries = crate::query::volume_entries(&[index], &root_devices);
-                (root_devices, entries)
-            })
-    })?;
-    let Some((root_devices, entries)) = entered else { return Ok(None) };
-    #[cfg(test)]
-    opened.state.test_controls.reach(super::TestPoint::DuringCapacityObservation);
-    Ok(Some(crate::query::observe_entries(root_devices, &live, &entries)))
+/// Off-lock capacity observation paired with the exact row count of the mount-discovery
+/// pass that ran on the pinned version (`fdu-5ao5`).
+struct PinnedCapacity {
+    observation: crate::query::VolumesObservation,
+    pass_rows: u64,
 }
 
+/// Observe capacity for the report projections that name `volumes`, off-lock over the
+/// exact [`crate::index::PinnedIndex`] version the read pinned (`fdu-p7q1`, `fdu-5ao5`).
+///
+/// Running mount discovery and `statfs` calls against `pinned` means:
+/// - No index lock is held while reading mount tables or calling `statfs`, so writers and
+///   other readers never wait on a slow or unreachable filesystem.
+/// - Mount discovery and every `volumes` report walk read the *same* pinned version, so
+///   the capacity pass row count is exact at that version and no commit can skew the two.
+fn observe_pinned_capacity(
+    opened: &OpenedIndex,
+    pinned: &crate::index::PinnedIndex,
+    reports: &[(usize, crate::ReportRequest)],
+) -> Option<PinnedCapacity> {
+    let view = pinned.view();
+    let any_volumes_fits = reports.iter().any(|(_, report)| {
+        report.query.views.contains(&crate::query::ViewSpec::Volumes)
+            && report_work_view(view, &report.query).total() <= report.max_work
+    });
+    if !any_volumes_fits {
+        return None;
+    }
+    let live = crate::query::root_devices([opened.state.root.as_path()]);
+    let root_devices = crate::query::root_keys_view(&[view], &live);
+    let entries = crate::query::volume_entries_view(&[view], &root_devices);
+    let pass_rows = capacity_pass_view(view);
+    #[cfg(test)]
+    opened.state.test_controls.reach(super::TestPoint::DuringCapacityObservation);
+    let observation = crate::query::observe_entries(root_devices, &live, &entries);
+    Some(PinnedCapacity { observation, pass_rows })
+}
+
+#[cfg(test)]
 fn report_projection(
     index: &crate::Index,
     request: &crate::ReportRequest,
+    state: crate::IndexState,
+    capacity: Option<&PinnedCapacity>,
+    work: &mut Work,
+) -> Result<ProjectionResult> {
+    report_projection_view(index.view(), request, state, capacity, work)
+}
+
+fn report_projection_view(
+    index: crate::index::IndexView<'_>,
+    request: &crate::ReportRequest,
     _state: crate::IndexState,
-    capacity: Option<&crate::query::VolumesObservation>,
+    capacity: Option<&PinnedCapacity>,
     work: &mut Work,
 ) -> Result<ProjectionResult> {
     let types = index.types_shared();
@@ -429,7 +470,7 @@ fn report_projection(
         crate::query::NameIdentity::Portable,
     )?;
 
-    let charge = report_work_compiled(index, &request.query, &compiled);
+    let charge = report_work_compiled_view(index, &request.query, &compiled);
     if charge.total() > request.max_work {
         // Refused on its prediction, before reading anything: no row was examined.
         return Ok(ProjectionResult::Limit(QueryLimit {
@@ -441,26 +482,25 @@ fn report_projection(
 
     // The same identity rule as every other projection: a report's selection inside an
     // opened read matches portable names, where a one-shot report matches native ones.
-    // Capacity was observed before this read took its guard
-    // ([`observe_report_capacity`]), and only a report that names `volumes` reads it.
+    // Capacity was observed off-lock against this exact pinned version
+    // ([`observe_pinned_capacity`]), and only a report that names `volumes` reads it.
     let read = read_request(request, types);
     let capacity = capacity.filter(|_| read.query.views.contains(&crate::query::ViewSpec::Volumes));
     // What is left once the walk and the costs no walk changes are paid is what the views
     // may shape from the walk's retained result.
-    let Some((report, shaped)) = crate::query::report_in_shaped(
+    let Some((report, shaped)) = crate::query::report_in_shaped_view(
         index,
         &read,
         request.now,
         crate::query::NameIdentity::Portable,
-        capacity,
+        capacity.map(|pinned| &pinned.observation),
         request.max_work.saturating_sub(charge.total()),
     )?
     else {
         // The walk fit, and what it retained showed the views could shape more than the
         // allowance leaves, so no section was built. The walk was read, and so was the
-        // capacity pass a `volumes` view made before this read took its guard, if it made
-        // one ([`observe_report_capacity`]); nothing else.
-        let read = charge.walk.saturating_add(capacity.map_or(0, |_| capacity_pass(index)));
+        // capacity pass at this exact pinned version (`fdu-5ao5`); nothing else.
+        let read = charge.walk.saturating_add(capacity.map_or(0, |pinned| pinned.pass_rows));
         work.rows_visited = work.rows_visited.saturating_add(read);
         return Ok(ProjectionResult::Limit(QueryLimit {
             projection: LimitedProjection::Report,
@@ -553,29 +593,34 @@ impl ReportWork {
 ///
 /// A type mix ([`crate::query::Selection::type_mix`]) is one pass more per view whose rows
 /// carry it, over every entry here and over the walk's counted files after a walk.
+#[cfg(test)]
 fn report_work(index: &crate::Index, query: &crate::query::Query) -> ReportWork {
+    report_work_view(index.view(), query)
+}
+
+fn report_work_view(index: crate::index::IndexView<'_>, query: &crate::query::Query) -> ReportWork {
     match query.selection.filter.compile(
         crate::query::FilterEvaluationMode::Report,
         index.observes_controls(),
         index.types(),
         crate::query::NameIdentity::Portable,
     ) {
-        Ok(compiled) => report_work_compiled(index, query, &compiled),
-        Err(_) => report_work_entries(index, query, index.len().saturating_sub(1)),
+        Ok(compiled) => report_work_compiled_view(index, query, &compiled),
+        Err(_) => report_work_entries_view(index, query, index.len().saturating_sub(1)),
     }
 }
 
-fn report_work_compiled(
-    index: &crate::Index,
+fn report_work_compiled_view(
+    index: crate::index::IndexView<'_>,
     query: &crate::query::Query,
     compiled: &crate::query::CompiledFilter,
 ) -> ReportWork {
-    let entries = crate::query::scope_entry_count(index, compiled);
-    report_work_entries(index, query, entries)
+    let entries = crate::query::scope_entry_count_view(index, compiled);
+    report_work_entries_view(index, query, entries)
 }
 
-fn report_work_entries(
-    index: &crate::Index,
+fn report_work_entries_view(
+    index: crate::index::IndexView<'_>,
     query: &crate::query::Query,
     entries: u64,
 ) -> ReportWork {
@@ -583,7 +628,7 @@ fn report_work_entries(
         let views = query.views.iter().fold(0_u64, |total, view| {
             let rows = match view {
                 crate::query::ViewSpec::Summary => 1,
-                crate::query::ViewSpec::Volumes => volumes_passes(index, entries),
+                crate::query::ViewSpec::Volumes => volumes_passes_view(index, entries),
                 crate::query::ViewSpec::List
                 | crate::query::ViewSpec::Tree
                 | crate::query::ViewSpec::Types
@@ -599,7 +644,7 @@ fn report_work_entries(
             };
             total.saturating_add(rows)
         });
-        let passes = if crate::query::measures_subtrees(index, query) { 2 } else { 1 };
+        let passes = if crate::query::measures_subtrees_view(index, query) { 2 } else { 1 };
         return ReportWork { walk: entries.saturating_mul(passes), views, maintained: 0 };
     }
 
@@ -619,7 +664,7 @@ fn report_work_entries(
                 }
             }
             crate::query::ViewSpec::Volumes => {
-                work.views = work.views.saturating_add(volumes_passes(index, entries));
+                work.views = work.views.saturating_add(volumes_passes_view(index, entries));
             }
             crate::query::ViewSpec::List
             | crate::query::ViewSpec::Tree
@@ -640,21 +685,21 @@ fn report_work_entries(
 }
 
 /// What a `volumes` view reads of an index of `entries` entries: the report's own pass, to
-/// count on each filesystem, and one before the capacity observation, under its own short
-/// guard, to find where the root enters each filesystem ([`observe_report_capacity`]).
+/// count on each filesystem, and one before capacity observation over the pinned version
+/// to find where the root enters each filesystem ([`observe_pinned_capacity`]).
 /// A one-filesystem walk entered none but its root's, so that is found without a pass
-/// ([`crate::query::volume_entries`]), and only the report's is charged.
-fn volumes_passes(index: &crate::Index, entries: u64) -> u64 {
+/// ([`crate::query::volume_entries_view`]), and only the report's is charged.
+fn volumes_passes_view(index: crate::index::IndexView<'_>, entries: u64) -> u64 {
     if index.scope().one_filesystem { entries } else { entries.saturating_mul(2) }
 }
 
-/// The rows of the pass [`observe_report_capacity`] makes before a `volumes` report's
-/// read, to find where the root enters each filesystem: none for a one-filesystem walk,
-/// otherwise every entry. [`volumes_passes`] charges it to a report that answers; a report
-/// refused after its walk ([`report_projection`]) has read it too.
-fn capacity_pass(index: &crate::Index) -> u64 {
+/// The rows of the pass [`observe_pinned_capacity`] makes on the pinned version to find
+/// where the root enters each filesystem: none for a one-filesystem walk, otherwise every
+/// entry. [`volumes_passes_view`] charges it to a report that answers; a report refused
+/// after its walk ([`report_projection_view`]) charges this exact pass count (`fdu-5ao5`).
+fn capacity_pass_view(index: crate::index::IndexView<'_>) -> u64 {
     let entries = index.len().saturating_sub(1);
-    volumes_passes(index, entries).saturating_sub(entries)
+    volumes_passes_view(index, entries).saturating_sub(entries)
 }
 
 fn report_rows(report: &crate::query::Report) -> u64 {
@@ -2145,10 +2190,10 @@ mod tests {
 
         index.set_initial_freshness(false);
         assert_ne!(index.state().coverage, crate::Coverage::Complete);
-        assert!(crate::query::measures_subtrees(&index, &tree));
+        assert!(crate::query::measures_subtrees_view(index.view(), &tree));
         assert_eq!(report_work(&index, &tree).walk, 2 * 2, "the measurement, and the walk");
         // A listing reads no completeness, so a files-only one measures nothing.
-        assert!(!crate::query::measures_subtrees(&index, &flat));
+        assert!(!crate::query::measures_subtrees_view(index.view(), &flat));
         assert_eq!(report_work(&index, &flat).walk, 2);
 
         // Two passes, then the root's two children.

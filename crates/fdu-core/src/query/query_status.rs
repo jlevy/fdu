@@ -72,6 +72,10 @@ impl TreeStatus {
 
     /// Derive status from the same immutable index snapshot used to build report rows.
     pub fn of(index: &Index, request: &Request) -> Self {
+        Self::of_view(index.view(), request)
+    }
+
+    pub(crate) fn of_view(index: crate::index::IndexView<'_>, request: &Request) -> Self {
         let state = index.state();
         let mut details: Vec<(PathBuf, Issue)> = Vec::with_capacity(crate::MAX_RETAINED_ISSUES);
         let mut detail_count = 0_u64;
@@ -254,6 +258,14 @@ impl ReportProvenance {
     /// Derive report provenance for the requested tiers from one immutable index snapshot.
     pub fn of(
         index: &Index,
+        content_requested: crate::content::AnalysisSet,
+        generated_at: SystemTime,
+    ) -> Self {
+        Self::of_view(index.view(), content_requested, generated_at)
+    }
+
+    pub(crate) fn of_view(
+        index: crate::index::IndexView<'_>,
         content_requested: crate::content::AnalysisSet,
         generated_at: SystemTime,
     ) -> Self {

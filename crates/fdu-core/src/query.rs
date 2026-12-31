@@ -37,8 +37,8 @@ pub use query_report::{
     report_roots,
 };
 pub(crate) use query_report::{
-    SummaryPart, measures_subtrees, read_indexes, read_indexes_with_row_measures, report_in_shaped,
-    report_summary, scope_entry_count, summary_totals_fit,
+    SummaryPart, measures_subtrees_view, read_indexes, read_indexes_with_row_measures,
+    report_in_shaped_view, report_summary, scope_entry_count_view, summary_totals_fit,
 };
 pub use query_request::{
     Basis, BasisHolder, Delivery, NamedRoot, ReadSpec, Request, RequestDefaults, RequestError,
@@ -62,8 +62,12 @@ pub use query_values::{
     format_rfc3339, parse_control_budget, parse_control_line_limit, parse_size, parse_when,
     system_time_to_nanos,
 };
+#[cfg(feature = "watch")]
+pub(crate) use query_volumes::root_keys;
 pub use query_volumes::{
     VolumeCounted, VolumeEntry, VolumeRow, VolumesObservation, VolumesSection, observe_volumes,
     volume_entries,
 };
-pub(crate) use query_volumes::{observe_entries, root_devices, root_keys};
+pub(crate) use query_volumes::{
+    observe_entries, root_devices, root_keys_view, volume_entries_view,
+};

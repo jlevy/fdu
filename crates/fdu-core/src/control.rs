@@ -333,6 +333,42 @@ impl ControlTable {
         }
     }
 
+    /// Transitive heap footprint of this control table (retained rule text, compiled
+    /// matchers, directory indices, and refused records) for copy-on-write pin budgets.
+    pub(crate) fn transitive_heap_bytes(&self) -> usize {
+        let dir_bytes: usize = self
+            .by_directory
+            .keys()
+            .map(|path| {
+                path.capacity()
+                    .saturating_add(std::mem::size_of::<(PathBuf, Arc<SharedContent>)>() + 48)
+            })
+            .sum();
+        let byte_index_bytes: usize = self
+            .by_directory_bytes
+            .keys()
+            .map(|key| {
+                key.capacity().saturating_add(
+                    std::mem::size_of::<(std::ffi::OsString, Arc<SharedContent>)>() + 16,
+                )
+            })
+            .sum();
+        let refused_bytes: usize = self
+            .refused
+            .keys()
+            .map(|path| {
+                path.capacity()
+                    .saturating_add(std::mem::size_of::<(PathBuf, ControlRefusalReason)>() + 48)
+            })
+            .sum();
+        std::mem::size_of::<Self>()
+            .saturating_add(self.retained_cost)
+            .saturating_add(self.source_bytes)
+            .saturating_add(dir_bytes)
+            .saturating_add(byte_index_bytes)
+            .saturating_add(refused_bytes)
+    }
+
     /// Insert or replace one verified control source.
     ///
     /// `path` names the control file relative to the index root. The source is retained
