@@ -73,7 +73,11 @@ registry: str = '[[kind]]\nid = "notes"\nfamily = "prose"\nextensions = ["md"]\n
 live: opened.OpenedIndex = opened.OpenedIndex.open(
     Path("."), opened.OpenedOptions(max_files=10_000, type_rules=registry)
 )
+portable_target: fdu.PortablePath = fdu.PortablePath.parse("pyproject.toml")
 live_read: opened.ReadResponse = live.read(
+    opened.Lookup(portable_target),
+    opened.Lookup.portable("pyproject.toml"),
+    opened.Lookup.native("pyproject.toml"),
     opened.Lookup("pyproject.toml"),
     opened.Tree(page=opened.Page(limit=20, max_work=10_000)),
     opened.Flat(page=opened.Page(limit=opened.MAX_PAGE_ROWS, max_work=opened.MAX_PAGE_WORK)),

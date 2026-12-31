@@ -395,7 +395,7 @@ impl SessionModel {
                             max_work: crate::MAX_PAGE_WORK,
                         },
                     },
-                    ReadProjection::RollUp { path: PathBuf::new() },
+                    ReadProjection::rollup(PathBuf::new()),
                 ],
                 expected: None,
             })

@@ -907,21 +907,22 @@ pub struct PageRequest {
 /// A retained entry's canonical POSIX-relative name, in the form ordered pages use.
 ///
 /// **This is not the filename.** It is a derived name, and it differs from the native one
-/// whenever a component holds bytes that are not valid UTF-8, or holds a literal `%`.
-/// Never open, stat, or compare a filesystem path against one of these:
-/// [`EntryValue::path`] is the identity, and this is the wire form the ordered
-/// projections are keyed and ordered by. The newtype exists so that mistake is a compile
-/// error rather than a convention, because a bare `String` here reads exactly like a path
-/// and every test tree an author thinks to write is pure UTF-8, so the substitution passes
-/// locally and fails on a real disk.
+/// whenever a component holds bytes that are not valid UTF-8, holds a literal `%`, or holds
+/// a backslash (`%5C`). Never open, stat, or compare a filesystem path against one of
+/// these directly: pass [`EntryPath::Portable`] back into fdu's APIs or decode through
+/// [`Self::to_native_path`], and use [`EntryValue::path`] for direct filesystem identity.
+/// The newtype exists so that mistake is a compile error rather than a convention, because
+/// a bare `String` here reads exactly like a path and every test tree an author thinks to
+/// write is pure UTF-8, so the substitution passes locally and fails on a real disk.
 ///
 /// Every entry has one. A native path is not obliged to be UTF-8 — Unix filenames are
-/// arbitrary non-NUL bytes, Windows filenames may hold unpaired surrogates — so the two
-/// kinds of byte that cannot be carried are percent-escaped: those that do not decode,
-/// and `%` itself. Escaping `%` is what makes the mapping injective. A file named
+/// arbitrary non-NUL bytes, Windows filenames may hold unpaired surrogates — so three kinds
+/// of byte are percent-escaped: those that do not decode, `%` itself (`%25`), and a
+/// backslash (`%5C`). Escaping `%` is what makes the mapping injective. A file named
 /// `caf%FF.txt` is valid UTF-8 and a file named `caf<0xFF>.txt` is not; escaping only the
 /// undecodable byte would give both the same wire name, which is the aliasing bug of
-/// lossy conversion in better clothes.
+/// lossy conversion in better clothes. Escaping a backslash as `%5C` keeps every portable
+/// component separator-free on every platform.
 ///
 /// Nothing else is touched. This produces a JSON string, not a URL, so spaces, `#`, `?`
 /// and every non-ASCII scalar pass through: `café/naïve.txt` is unchanged.
@@ -932,9 +933,6 @@ pub struct PageRequest {
 /// partial version that preceded it needed an omission count, bounded escaped examples,
 /// and a second completeness flag on [`TreePage`] to describe what it could not name; all
 /// three are gone.
-///
-/// Distinct from the unrelated structural question of whether a path is relative and
-/// never ascends. A path can satisfy either condition and fail the other.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PortablePath(String);
 
@@ -942,6 +940,22 @@ impl PortablePath {
     /// Wrap an already-canonical portable string.
     pub(crate) fn new(path: String) -> Self {
         Self(path)
+    }
+
+    /// Parse and validate a canonical portable path string.
+    ///
+    /// Accepts `""` for the root directory and `/`-joined canonical components otherwise,
+    /// rejecting raw backslashes, leading or trailing slashes, empty or `.`/`..` traversal
+    /// segments, non-canonical or lowercase `%XX` escapes, and escapes that cannot name a
+    /// valid native filename component on this platform.
+    pub fn parse(input: &str) -> Result<Self> {
+        crate::path_identity::parse_portable_path(input)
+    }
+
+    /// Decode this canonical portable path to its unique relative native [`PathBuf`].
+    #[must_use]
+    pub fn to_native_path(&self) -> PathBuf {
+        crate::path_identity::decode_portable_path(self)
     }
 
     /// The canonical POSIX-relative form, for transport and ordering only.
@@ -962,6 +976,89 @@ impl PortablePath {
     /// holding.
     pub(crate) fn retained_heap_bytes(&self) -> usize {
         self.0.capacity()
+    }
+}
+
+/// One caller-supplied relative entry path: either a validated [`PortablePath`] or a
+/// literal native [`PathBuf`].
+///
+/// Keeping the two explicit in the type system prevents a returned portable path such as
+/// `a%25b.py` (for a file natively named `a%b.py`) from ever aliasing a distinct file
+/// literally named `a%25b.py` on input, without guessing from `%` characters.
+///
+/// `EntryPath` intentionally does not implement `From<&str>` or `From<String>`, so callers
+/// passing a string choose explicitly between [`Self::parse_portable`] and
+/// [`Self::native`].
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
+#[non_exhaustive]
+pub enum EntryPath {
+    /// A validated canonical portable path, as returned in [`EntryValue::portable_path`].
+    Portable(PortablePath),
+    /// A literal native path relative to the opened root (never percent-unescaped).
+    Native(PathBuf),
+}
+
+impl EntryPath {
+    /// Construct from a validated [`PortablePath`].
+    pub const fn portable(path: PortablePath) -> Self {
+        Self::Portable(path)
+    }
+
+    /// Parse and validate a canonical portable path string.
+    pub fn parse_portable(input: &str) -> Result<Self> {
+        Ok(Self::Portable(PortablePath::parse(input)?))
+    }
+
+    /// Construct from a literal native path without percent-unescaping.
+    pub fn native(path: impl Into<PathBuf>) -> Self {
+        Self::Native(path.into())
+    }
+
+    /// Resolve to a normalized relative native path inside the root.
+    pub(crate) fn to_native_normalized(&self) -> Result<PathBuf> {
+        match self {
+            Self::Portable(portable) => Ok(portable.to_native_path()),
+            Self::Native(path) => crate::scan::normalize_subtree(path),
+        }
+    }
+
+    /// Resolve to a native path for [`crate::OpenedIndex::refresh`], preserving out-of-root
+    /// native paths so refresh classifies them as [`RefreshRejection::OutsideRoot`].
+    pub(crate) fn to_refresh_native(&self) -> PathBuf {
+        match self {
+            Self::Portable(portable) => portable.to_native_path(),
+            Self::Native(path) => path.clone(),
+        }
+    }
+}
+
+impl From<PortablePath> for EntryPath {
+    fn from(path: PortablePath) -> Self {
+        Self::Portable(path)
+    }
+}
+
+impl From<&PortablePath> for EntryPath {
+    fn from(path: &PortablePath) -> Self {
+        Self::Portable(path.clone())
+    }
+}
+
+impl From<PathBuf> for EntryPath {
+    fn from(path: PathBuf) -> Self {
+        Self::Native(path)
+    }
+}
+
+impl From<&PathBuf> for EntryPath {
+    fn from(path: &PathBuf) -> Self {
+        Self::Native(path.clone())
+    }
+}
+
+impl From<&Path> for EntryPath {
+    fn from(path: &Path) -> Self {
+        Self::Native(path.to_path_buf())
     }
 }
 
@@ -1046,21 +1143,24 @@ pub enum ReadProjection {
     /// Built outside the engine with [`Self::lookup`].
     #[non_exhaustive]
     Lookup {
-        /// Native path relative to the opened root.
-        path: PathBuf,
+        /// Validated portable or literal native path relative to the opened root.
+        path: EntryPath,
     },
     /// Return both maintained aggregate partitions for one directory.
+    ///
+    /// Built outside the engine with [`Self::rollup`].
+    #[non_exhaustive]
     RollUp {
-        /// Directory relative to the opened root.
-        path: PathBuf,
+        /// Validated portable or literal native directory path relative to the opened root.
+        path: EntryPath,
     },
     /// Return one page of portable descendants, level by level to `depth`.
     ///
     /// Built outside the engine with [`Self::tree`].
     #[non_exhaustive]
     Tree {
-        /// Directory relative to the opened root.
-        path: PathBuf,
+        /// Validated portable or literal native directory path relative to the opened root.
+        path: EntryPath,
         /// How many levels below `path` the page descends.
         ///
         /// `Limit(1)` is this directory's own children. Rows arrive in breadth-first
@@ -1112,14 +1212,19 @@ pub enum ReadProjection {
 
 impl ReadProjection {
     /// Look up one path relative to the opened root ([`Self::Lookup`]).
-    pub fn lookup(path: impl Into<PathBuf>) -> Self {
+    pub fn lookup(path: impl Into<EntryPath>) -> Self {
         Self::Lookup { path: path.into() }
+    }
+
+    /// Return both maintained aggregate partitions for one directory ([`Self::RollUp`]).
+    pub fn rollup(path: impl Into<EntryPath>) -> Self {
+        Self::RollUp { path: path.into() }
     }
 
     /// One page of `path`'s descendants to `depth` levels, bounded by `page`, traversing
     /// the ignored partition only when `include_ignored` is set ([`Self::Tree`]).
     pub fn tree(
-        path: impl Into<PathBuf>,
+        path: impl Into<EntryPath>,
         depth: crate::query::Bound,
         include_ignored: bool,
         page: PageRequest,
@@ -2089,6 +2194,15 @@ pub enum Error {
     #[error("path escapes the index root: {0}")]
     PathEscapesRoot(PathBuf),
 
+    /// A caller-supplied portable path string was not canonical or safe.
+    #[error("invalid portable path {input:?}: {reason}")]
+    InvalidPortablePath {
+        /// Rejected input string.
+        input: String,
+        /// Exact validation rule that failed.
+        reason: &'static str,
+    },
+
     /// A live upsert named a child below ancestry the index has not verified.
     #[error("upsert {path:?} has unknown ancestry; reconcile from {reconcile_from:?}")]
     UnknownAncestry {
@@ -2479,6 +2593,7 @@ impl Error {
             | Self::ReportViewLimit { .. } => true,
             Self::Io { .. }
             | Self::PathEscapesRoot(_)
+            | Self::InvalidPortablePath { .. }
             | Self::UnknownAncestry { .. }
             | Self::InvalidControlPath(_)
             | Self::Snapshot(_)

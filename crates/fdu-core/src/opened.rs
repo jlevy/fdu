@@ -354,7 +354,7 @@ impl OpenedIndex {
     /// [`crate::Error::PriorityPathLimit`] rather than truncated, so a caller with a longer
     /// list cannot chunk it across calls: only the last chunk would count. A prioritized
     /// path pulls its ancestors and its whole pending subtree ahead of other work.
-    pub fn prioritize(&self, paths: &[PathBuf]) -> Result<()> {
+    pub fn prioritize(&self, paths: &[crate::EntryPath]) -> Result<()> {
         self.ensure_open()?;
         if paths.len() > MAX_PRIORITY_PATHS {
             return Err(Error::PriorityPathLimit {
@@ -367,7 +367,7 @@ impl OpenedIndex {
         }
         let mut normalized = Vec::with_capacity(paths.len());
         for path in paths {
-            normalized.push(crate::scan::normalize_subtree(path)?);
+            normalized.push(path.to_native_normalized()?);
         }
         normalized.sort();
         normalized.dedup();
@@ -445,7 +445,7 @@ impl OpenedIndex {
     /// it, since a superseded walk commits nothing. A file or a missing path is verified in
     /// one step, so a refresh that walks no directory and finds nothing changed moves the
     /// version once, with no fact changed.
-    pub fn refresh(&self, paths: &[PathBuf]) -> Result<crate::RefreshResult> {
+    pub fn refresh(&self, paths: &[crate::EntryPath]) -> Result<crate::RefreshResult> {
         let _active = self.state.begin_refresh()?;
         if paths.len() > MAX_REFRESH_PATHS {
             return Err(Error::RefreshPathLimit {
@@ -453,6 +453,8 @@ impl OpenedIndex {
                 limit: MAX_REFRESH_PATHS,
             });
         }
+        let native_paths: Vec<PathBuf> =
+            paths.iter().map(crate::EntryPath::to_refresh_native).collect();
         let control = OpenedReconcileControl { state: &self.state };
         let (after, initial_state) = self.version_and_state()?;
         // A stopped partial root remains readable and may verify work that proves it
@@ -462,7 +464,7 @@ impl OpenedIndex {
             && initial_state.coverage == crate::Coverage::Partial(crate::CoverageReason::Budget);
         let report = crate::scan::reconcile_paths_handle_controlled(
             &self.state.index,
-            paths,
+            &native_paths,
             &self.state.scan,
             forbid_expansion,
             &control,
@@ -2377,7 +2379,9 @@ mod tests {
             assert_eq!(discovered.0, Some(governs), "{lookups:?}");
 
             std::fs::remove_file(root.path().join("up/.GITIGNORE")).expect("remove the variant");
-            opened.refresh(&[PathBuf::from("up/.GITIGNORE")]).expect("refresh");
+            opened
+                .refresh(&[crate::EntryPath::Native(PathBuf::from("up/.GITIGNORE"))])
+                .expect("refresh");
             let refreshed = opened.state.index.read_with(facts).expect("read");
             assert_eq!(refreshed, cold(), "{lookups:?}: refresh of the removed variant");
             assert_eq!(refreshed.0, Some(false), "{lookups:?}");
@@ -2772,7 +2776,9 @@ mod tests {
                 .expect("target completeness"),
             Some(false)
         );
-        opened.prioritize(&[PathBuf::from("target")]).expect("prioritize");
+        opened
+            .prioritize(&[crate::EntryPath::Native(PathBuf::from("target"))])
+            .expect("prioritize");
         assert_eq!(opened.state.index.clock().expect("clock"), before_priority);
         controls.gate(TestPoint::AfterRootDirectory).release();
         let state = wait_until_settled(&opened);
@@ -2921,8 +2927,12 @@ mod tests {
         let response = opened
             .read(crate::ReadRequest {
                 projections: vec![
-                    crate::ReadProjection::Lookup { path: PathBuf::from("note.txt") },
-                    crate::ReadProjection::Lookup { path: PathBuf::from("missing.txt") },
+                    crate::ReadProjection::Lookup {
+                        path: crate::EntryPath::Native(PathBuf::from("note.txt")),
+                    },
+                    crate::ReadProjection::Lookup {
+                        path: crate::EntryPath::Native(PathBuf::from("missing.txt")),
+                    },
                 ],
                 ..crate::ReadRequest::default()
             })
@@ -3464,7 +3474,7 @@ mod tests {
             opened
                 .read(crate::ReadRequest {
                     projections: vec![crate::ReadProjection::Lookup {
-                        path: PathBuf::from("known/missing"),
+                        path: crate::EntryPath::Native(PathBuf::from("known/missing")),
                     }],
                     ..crate::ReadRequest::default()
                 })
@@ -3578,7 +3588,7 @@ mod tests {
             .expect("seed tree");
         let page = crate::PageRequest { limit: 16, max_work: 64 };
         let tree = |path: &str| crate::ReadProjection::Tree {
-            path: PathBuf::from(path),
+            path: crate::EntryPath::Native(PathBuf::from(path)),
             depth: crate::query::Bound::Limit(1),
             include_ignored: true,
             page,
@@ -3597,10 +3607,16 @@ mod tests {
         let response = opened
             .read(crate::ReadRequest {
                 projections: vec![
-                    crate::ReadProjection::Lookup { path: PathBuf::from("a") },
+                    crate::ReadProjection::Lookup {
+                        path: crate::EntryPath::Native(PathBuf::from("a")),
+                    },
                     tree("dir"),
-                    crate::ReadProjection::RollUp { path: PathBuf::from("README.md") },
-                    crate::ReadProjection::Lookup { path: PathBuf::from("dir") },
+                    crate::ReadProjection::RollUp {
+                        path: crate::EntryPath::Native(PathBuf::from("README.md")),
+                    },
+                    crate::ReadProjection::Lookup {
+                        path: crate::EntryPath::Native(PathBuf::from("dir")),
+                    },
                 ],
                 ..crate::ReadRequest::default()
             })
@@ -3630,7 +3646,7 @@ mod tests {
             opened
                 .read(crate::ReadRequest {
                     projections: vec![crate::ReadProjection::RollUp {
-                        path: PathBuf::from("README.md/inner"),
+                        path: crate::EntryPath::Native(PathBuf::from("README.md/inner")),
                     }],
                     ..crate::ReadRequest::default()
                 })
@@ -4138,7 +4154,9 @@ mod tests {
         ] {
             let read = opened.read(crate::ReadRequest {
                 projections: vec![
-                    crate::ReadProjection::Lookup { path: PathBuf::new() },
+                    crate::ReadProjection::Lookup {
+                        path: crate::EntryPath::Native(PathBuf::new()),
+                    },
                     crate::ReadProjection::Aggregate { selection, count_cap: 8, max_work: 64 },
                 ],
                 ..crate::ReadRequest::default()
@@ -4180,7 +4198,9 @@ mod tests {
             .read(crate::ReadRequest {
                 projections: vec![
                     flat,
-                    crate::ReadProjection::Lookup { path: PathBuf::from("b.txt") },
+                    crate::ReadProjection::Lookup {
+                        path: crate::EntryPath::Native(PathBuf::from("b.txt")),
+                    },
                 ],
                 ..crate::ReadRequest::default()
             })
@@ -4223,7 +4243,9 @@ mod tests {
             .read(crate::ReadRequest {
                 projections: vec![
                     crate::ReadProjection::Diagnostics,
-                    crate::ReadProjection::RollUp { path: PathBuf::new() },
+                    crate::ReadProjection::RollUp {
+                        path: crate::EntryPath::Native(PathBuf::new()),
+                    },
                 ],
                 ..crate::ReadRequest::default()
             })
@@ -4271,7 +4293,7 @@ mod tests {
         let first = opened
             .read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Tree {
-                    path: PathBuf::new(),
+                    path: crate::EntryPath::Native(PathBuf::new()),
                     depth: crate::query::Bound::Limit(1),
                     include_ignored: true,
                     page: crate::PageRequest { limit: 2, max_work: 4 },
@@ -4502,7 +4524,7 @@ mod tests {
                 max_work,
             },
             _ => crate::ReadProjection::Tree {
-                path: PathBuf::new(),
+                path: crate::EntryPath::Native(PathBuf::new()),
                 depth: crate::query::Bound::All,
                 include_ignored: true,
                 page: page(max_work),
@@ -4576,7 +4598,7 @@ mod tests {
         let tree = thread::spawn(move || {
             tree_reader.read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Tree {
-                    path: PathBuf::new(),
+                    path: crate::EntryPath::Native(PathBuf::new()),
                     depth: crate::query::Bound::Limit(1),
                     include_ignored: true,
                     page: crate::PageRequest { limit: 16, max_work: 64 },
@@ -4590,7 +4612,9 @@ mod tests {
         let lookup_reader = opened.clone();
         let lookup = thread::spawn(move || {
             let _ = sender.send(lookup_reader.read(crate::ReadRequest {
-                projections: vec![crate::ReadProjection::Lookup { path: PathBuf::from("a.txt") }],
+                projections: vec![crate::ReadProjection::Lookup {
+                    path: crate::EntryPath::Native(PathBuf::from("a.txt")),
+                }],
                 ..crate::ReadRequest::default()
             }));
         });
@@ -4632,7 +4656,7 @@ mod tests {
         let page = thread::spawn(move || {
             reader.read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Tree {
-                    path: PathBuf::new(),
+                    path: crate::EntryPath::Native(PathBuf::new()),
                     depth: crate::query::Bound::Limit(1),
                     include_ignored: true,
                     page: crate::PageRequest { limit: 1, max_work: 64 },
@@ -4770,7 +4794,9 @@ mod tests {
                 .read(crate::ReadRequest {
                     projections: vec![
                         crate::ReadProjection::Continue { continuation, page },
-                        crate::ReadProjection::Lookup { path: PathBuf::from("a") },
+                        crate::ReadProjection::Lookup {
+                            path: crate::EntryPath::Native(PathBuf::from("a")),
+                        },
                     ],
                     ..crate::ReadRequest::default()
                 })
@@ -4918,7 +4944,7 @@ mod tests {
             let response = opened
                 .read(crate::ReadRequest {
                     projections: vec![crate::ReadProjection::Tree {
-                        path: PathBuf::new(),
+                        path: crate::EntryPath::Native(PathBuf::new()),
                         depth,
                         include_ignored: true,
                         page: crate::PageRequest {
@@ -5007,7 +5033,7 @@ mod tests {
         let response = opened
             .read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Tree {
-                    path: PathBuf::new(),
+                    path: crate::EntryPath::Native(PathBuf::new()),
                     depth: crate::query::Bound::All,
                     include_ignored: true,
                     page,
@@ -5111,7 +5137,7 @@ mod tests {
             loop {
                 let projection = match continuation {
                     None => crate::ReadProjection::Tree {
-                        path: PathBuf::new(),
+                        path: crate::EntryPath::Native(PathBuf::new()),
                         depth: crate::query::Bound::All,
                         include_ignored: true,
                         page,
@@ -5210,7 +5236,7 @@ mod tests {
             loop {
                 let projection = match continuation {
                     None => crate::ReadProjection::Tree {
-                        path: PathBuf::from("a/b"),
+                        path: crate::EntryPath::Native(PathBuf::from("a/b")),
                         depth: crate::query::Bound::All,
                         include_ignored: true,
                         page,
@@ -5282,7 +5308,7 @@ mod tests {
             loop {
                 let projection = match continuation {
                     None => crate::ReadProjection::Tree {
-                        path: PathBuf::new(),
+                        path: crate::EntryPath::Native(PathBuf::new()),
                         depth: crate::query::Bound::All,
                         include_ignored: true,
                         page,
@@ -5345,7 +5371,7 @@ mod tests {
         let response = opened
             .read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Tree {
-                    path: PathBuf::new(),
+                    path: crate::EntryPath::Native(PathBuf::new()),
                     depth: crate::query::Bound::All,
                     include_ignored: true,
                     page: crate::PageRequest {
@@ -5385,7 +5411,7 @@ mod tests {
         let response = opened
             .read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Tree {
-                    path: PathBuf::new(),
+                    path: crate::EntryPath::Native(PathBuf::new()),
                     depth: crate::query::Bound::All,
                     include_ignored,
                     page: crate::PageRequest {
@@ -5550,7 +5576,7 @@ mod tests {
         let response = opened
             .read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Tree {
-                    path: PathBuf::new(),
+                    path: crate::EntryPath::Native(PathBuf::new()),
                     depth: crate::query::Bound::All,
                     include_ignored: false,
                     page: crate::PageRequest {
@@ -5639,9 +5665,11 @@ mod tests {
         let response = opened
             .read(crate::ReadRequest {
                 projections: vec![
-                    crate::ReadProjection::Lookup { path: PathBuf::from("missing") },
+                    crate::ReadProjection::Lookup {
+                        path: crate::EntryPath::Native(PathBuf::from("missing")),
+                    },
                     crate::ReadProjection::Tree {
-                        path: PathBuf::new(),
+                        path: crate::EntryPath::Native(PathBuf::new()),
                         depth: crate::query::Bound::Limit(1),
                         include_ignored: true,
                         page: crate::PageRequest {
@@ -5657,7 +5685,9 @@ mod tests {
                             max_work: crate::MAX_PAGE_WORK,
                         },
                     },
-                    crate::ReadProjection::RollUp { path: PathBuf::new() },
+                    crate::ReadProjection::RollUp {
+                        path: crate::EntryPath::Native(PathBuf::new()),
+                    },
                 ],
                 ..crate::ReadRequest::default()
             })
@@ -5705,7 +5735,7 @@ mod tests {
         let after = opened
             .read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Tree {
-                    path: PathBuf::new(),
+                    path: crate::EntryPath::Native(PathBuf::new()),
                     depth: crate::query::Bound::Limit(1),
                     include_ignored: true,
                     page: crate::PageRequest {
@@ -5766,7 +5796,7 @@ mod tests {
                         page: crate::PageRequest { limit: 1, max_work: 2 },
                     },
                     crate::ReadProjection::Tree {
-                        path: PathBuf::new(),
+                        path: crate::EntryPath::Native(PathBuf::new()),
                         depth: crate::query::Bound::Limit(1),
                         include_ignored: true,
                         page: crate::PageRequest { limit: 0, max_work: 1 },
@@ -5813,7 +5843,7 @@ mod tests {
         assert!(matches!(
             opened.read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Tree {
-                    path: PathBuf::new(),
+                    path: crate::EntryPath::Native(PathBuf::new()),
                     depth: crate::query::Bound::Limit(0),
                     include_ignored: true,
                     page: crate::PageRequest { limit: 1, max_work: 1 },
@@ -5825,7 +5855,7 @@ mod tests {
         let bounded_path = opened
             .read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Tree {
-                    path: PathBuf::from("missing/deep"),
+                    path: crate::EntryPath::Native(PathBuf::from("missing/deep")),
                     depth: crate::query::Bound::Limit(1),
                     include_ignored: true,
                     page: crate::PageRequest { limit: 1, max_work: 1 },
@@ -5991,7 +6021,8 @@ mod tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         let writer = opened.clone();
         let refresh = thread::spawn(move || {
-            let _ = sender.send(writer.refresh(&[PathBuf::from("new.txt")]));
+            let _ =
+                sender.send(writer.refresh(&[crate::EntryPath::Native(PathBuf::from("new.txt"))]));
         });
         let refreshed = receiver.recv_timeout(TEST_GATE_TIMEOUT);
         controls.gate(TestPoint::DuringCapacityObservation).release();
@@ -6037,7 +6068,7 @@ mod tests {
                 .read(crate::ReadRequest {
                     projections: vec![
                         crate::ReadProjection::Tree {
-                            path: PathBuf::new(),
+                            path: crate::EntryPath::Native(PathBuf::new()),
                             depth: crate::query::Bound::Limit(1),
                             include_ignored: true,
                             page: crate::PageRequest {
@@ -6045,7 +6076,9 @@ mod tests {
                                 max_work: crate::MAX_PAGE_WORK,
                             },
                         },
-                        crate::ReadProjection::RollUp { path: PathBuf::new() },
+                        crate::ReadProjection::RollUp {
+                            path: crate::EntryPath::Native(PathBuf::new()),
+                        },
                     ],
                     ..crate::ReadRequest::default()
                 })
@@ -6226,7 +6259,7 @@ mod tests {
             Err(Error::Snapshot(_))
         ));
         assert!(matches!(
-            opened.prioritize(&[PathBuf::from("nested")]),
+            opened.prioritize(&[crate::EntryPath::Native(PathBuf::from("nested"))]),
             Err(Error::OpenedIndexStopped)
         ));
 
@@ -6266,7 +6299,9 @@ mod tests {
         let opened = open_fixture(root.path(), OpenOptions::default()).expect("opened root");
         assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
 
-        let result = opened.refresh(&[PathBuf::from("stable.txt")]).expect("refresh");
+        let result = opened
+            .refresh(&[crate::EntryPath::Native(PathBuf::from("stable.txt"))])
+            .expect("refresh");
 
         assert_eq!(result.accepted, vec![PathBuf::from("stable.txt")]);
         assert_eq!(result.rejected, Vec::<crate::RejectedRefreshPath>::new());
@@ -6278,7 +6313,8 @@ mod tests {
 
     /// The commits a refresh published, read back from the journal.
     fn refresh_commits(opened: &OpenedIndex, paths: &[&str]) -> Vec<crate::Commit> {
-        let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        let paths: Vec<crate::EntryPath> =
+            paths.iter().map(|p| crate::EntryPath::native(*p)).collect();
         let result = opened.refresh(&paths).expect("refresh");
         let poll = opened
             .changes(crate::ChangeRequest {
@@ -6533,7 +6569,7 @@ mod tests {
         let read = opened
             .read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Lookup {
-                    path: PathBuf::from("stable.txt"),
+                    path: crate::EntryPath::Native(PathBuf::from("stable.txt")),
                 }],
                 ..crate::ReadRequest::default()
             })
@@ -6561,7 +6597,8 @@ mod tests {
         assert_eq!(wait_until_settled(&opened).progress.files_retained, 1);
         std::fs::write(root.path().join("two"), b"2").expect("new file");
 
-        let result = opened.refresh(&[PathBuf::from("two")]).expect("refresh");
+        let result =
+            opened.refresh(&[crate::EntryPath::Native(PathBuf::from("two"))]).expect("refresh");
 
         assert_eq!(result.accepted, vec![PathBuf::from("two")]);
         assert_eq!(result.rejected, Vec::<crate::RejectedRefreshPath>::new());
@@ -6610,13 +6647,19 @@ mod tests {
         check("settled");
 
         write("a/b/fresh.txt", 3_000);
-        opened.refresh(&[PathBuf::from("a/b/fresh.txt")]).expect("refresh a new file");
+        opened
+            .refresh(&[crate::EntryPath::Native(PathBuf::from("a/b/fresh.txt"))])
+            .expect("refresh a new file");
         check("a newer file");
         write("a/b/fresh.txt", 10);
-        opened.refresh(&[PathBuf::from("a/b/fresh.txt")]).expect("refresh an older stamp");
+        opened
+            .refresh(&[crate::EntryPath::Native(PathBuf::from("a/b/fresh.txt"))])
+            .expect("refresh an older stamp");
         check("the newest file stamped older");
         std::fs::remove_dir_all(root.path().join("a/b")).expect("remove subtree");
-        opened.refresh(&[PathBuf::from("a/b")]).expect("refresh a removed subtree");
+        opened
+            .refresh(&[crate::EntryPath::Native(PathBuf::from("a/b"))])
+            .expect("refresh a removed subtree");
         check("a subtree removed");
         opened.close().expect("close");
     }
@@ -6669,13 +6712,17 @@ mod tests {
         };
 
         std::fs::remove_file(root.path().join("a/new.txt")).expect("remove the newest file");
-        opened.refresh(&[PathBuf::from("a/new.txt")]).expect("refresh the removal");
+        opened
+            .refresh(&[crate::EntryPath::Native(PathBuf::from("a/new.txt"))])
+            .expect("refresh the removal");
         check("the newest file removed");
 
         wait_past_modification(&root.path().join("a"));
         std::fs::rename(outside.path().join("report.pdf"), root.path().join("a/report.pdf"))
             .expect("move an old file in");
-        opened.refresh(&[PathBuf::from("a/report.pdf")]).expect("refresh the arrival");
+        opened
+            .refresh(&[crate::EntryPath::Native(PathBuf::from("a/report.pdf"))])
+            .expect("refresh the arrival");
         check("an old file moved in");
         opened.close().expect("close");
     }
@@ -6699,11 +6746,11 @@ mod tests {
 
         let result = opened
             .refresh(&[
-                PathBuf::from("visible/nested"),
-                PathBuf::from("visible"),
-                PathBuf::from("visible/nested"),
-                PathBuf::from("../escape"),
-                PathBuf::from(".hidden/leaf"),
+                crate::EntryPath::Native(PathBuf::from("visible/nested")),
+                crate::EntryPath::Native(PathBuf::from("visible")),
+                crate::EntryPath::Native(PathBuf::from("visible/nested")),
+                crate::EntryPath::Native(PathBuf::from("../escape")),
+                crate::EntryPath::Native(PathBuf::from(".hidden/leaf")),
             ])
             .expect("refresh");
 
@@ -6739,8 +6786,9 @@ mod tests {
         std::fs::write(root.path().join("parent"), b"replacement").expect("replacement file");
         let before = current_version(&opened);
 
-        let result =
-            opened.refresh(&[PathBuf::from("parent/child/leaf")]).expect("refresh widened path");
+        let result = opened
+            .refresh(&[crate::EntryPath::Native(PathBuf::from("parent/child/leaf"))])
+            .expect("refresh widened path");
         let poll = opened
             .changes(crate::ChangeRequest { after: before, timeout: std::time::Duration::ZERO })
             .expect("refresh commits");
@@ -6784,7 +6832,10 @@ mod tests {
         std::fs::write(root.path().join("good.txt"), b"after and larger").expect("mutate file");
 
         let result = opened
-            .refresh(&[PathBuf::from("shadow/child/leaf"), PathBuf::from("good.txt")])
+            .refresh(&[
+                crate::EntryPath::Native(PathBuf::from("shadow/child/leaf")),
+                crate::EntryPath::Native(PathBuf::from("good.txt")),
+            ])
             .expect("one unsafe path is a rejection, not a batch error");
 
         assert_eq!(result.accepted, vec![PathBuf::from("good.txt")]);
@@ -6815,7 +6866,10 @@ mod tests {
         std::fs::write(root.path().join("three"), b"3").expect("new file");
 
         let result = opened
-            .refresh(&[PathBuf::from("two"), PathBuf::from("three")])
+            .refresh(&[
+                crate::EntryPath::Native(PathBuf::from("two")),
+                crate::EntryPath::Native(PathBuf::from("three")),
+            ])
             .expect("bounded refresh");
 
         assert_eq!(result.accepted.len(), 2);
@@ -6830,7 +6884,9 @@ mod tests {
         assert_eq!(result.issues[0].kind, crate::IssueKind::ResourceBudget);
 
         std::fs::write(root.path().join("four"), b"4").expect("later file");
-        let stopped = opened.refresh(&[PathBuf::from("four")]).expect("stopped refresh receipt");
+        let stopped = opened
+            .refresh(&[crate::EntryPath::Native(PathBuf::from("four"))])
+            .expect("stopped refresh receipt");
         assert_eq!(stopped.accepted, Vec::<std::path::PathBuf>::new());
         assert_eq!(
             stopped.rejected,
@@ -6864,8 +6920,9 @@ mod tests {
         controls.gate(TestPoint::BeforeDiscovery).wait_reached();
         std::fs::write(root.path().join("from-refresh"), b"refresh").expect("new file");
 
-        let refreshed =
-            opened.refresh(&[PathBuf::from("from-refresh")]).expect("refresh during discovery");
+        let refreshed = opened
+            .refresh(&[crate::EntryPath::Native(PathBuf::from("from-refresh"))])
+            .expect("refresh during discovery");
         assert_eq!(refreshed.accepted, vec![PathBuf::from("from-refresh")]);
         assert_eq!(opened.state.index.total().expect("after refresh").files, 1);
         controls.gate(TestPoint::BeforeDiscovery).release();
@@ -6909,7 +6966,8 @@ mod tests {
             );
 
             std::fs::remove_dir_all(root.path().join("sub")).expect("remove sub");
-            let refreshed = opened.refresh(&[PathBuf::from("sub")]).expect("refresh");
+            let refreshed =
+                opened.refresh(&[crate::EntryPath::Native(PathBuf::from("sub"))]).expect("refresh");
             assert_eq!(refreshed.accepted, vec![PathBuf::from("sub")]);
             std::fs::create_dir(root.path().join("sub")).expect("recreate sub");
             std::fs::write(root.path().join("sub/again.txt"), b"y").expect("fixture");
@@ -6984,7 +7042,8 @@ mod tests {
         .expect("open");
         controls.gate(TestPoint::AfterRootDirectory).wait_reached();
         std::fs::write(root.path().join("b.txt"), b"b").expect("over budget");
-        let refreshed = opened.refresh(&[PathBuf::from("b.txt")]).expect("refresh");
+        let refreshed =
+            opened.refresh(&[crate::EntryPath::Native(PathBuf::from("b.txt"))]).expect("refresh");
         assert_eq!(refreshed.work.resource_refused, 1);
         assert_eq!(refreshed.state.phase, crate::LifecyclePhase::Stopped);
         controls.gate(TestPoint::AfterRootDirectory).release();
@@ -6999,7 +7058,7 @@ mod tests {
             "a listing that arrives after the stop must not land"
         );
         assert!(matches!(
-            opened.prioritize(&[PathBuf::from("emptydir")]),
+            opened.prioritize(&[crate::EntryPath::Native(PathBuf::from("emptydir"))]),
             Err(Error::OpenedIndexStopped)
         ));
         opened.close().expect("close");
@@ -7189,7 +7248,9 @@ mod tests {
         assert_eq!(diagnostics(&opened).controls.refused, 1);
 
         // A refresh over the refused directory commits too.
-        let refreshed = opened.refresh(&[PathBuf::from("a")]).expect("refresh over the refusal");
+        let refreshed = opened
+            .refresh(&[crate::EntryPath::Native(PathBuf::from("a"))])
+            .expect("refresh over the refusal");
         assert_eq!(refreshed.state.phase, watching);
 
         // Rules that fit lift the refusal and apply.
@@ -7214,7 +7275,8 @@ mod tests {
 
         std::fs::create_dir_all(root.path().join("later/deeper")).expect("fixture");
         std::fs::write(root.path().join("later/deeper/inner.txt"), b"i").expect("fixture");
-        let receipt = opened.refresh(&[PathBuf::from("later")]).expect("refresh");
+        let receipt =
+            opened.refresh(&[crate::EntryPath::Native(PathBuf::from("later"))]).expect("refresh");
         assert!(receipt.issues.is_empty(), "{:?}", receipt.issues);
 
         let index = &opened.state.index;
@@ -7226,8 +7288,12 @@ mod tests {
         let response = opened
             .read(crate::ReadRequest {
                 projections: vec![
-                    crate::ReadProjection::Lookup { path: PathBuf::from("later/missing") },
-                    crate::ReadProjection::Lookup { path: PathBuf::from("later/deeper/missing") },
+                    crate::ReadProjection::Lookup {
+                        path: crate::EntryPath::Native(PathBuf::from("later/missing")),
+                    },
+                    crate::ReadProjection::Lookup {
+                        path: crate::EntryPath::Native(PathBuf::from("later/deeper/missing")),
+                    },
                 ],
                 ..crate::ReadRequest::default()
             })
@@ -7264,7 +7330,7 @@ mod tests {
         std::fs::write(root.path().join("same"), b"same").expect("fixture");
         let opened = open_fixture(root.path(), OpenOptions::default()).expect("opened root");
         assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
-        let paths = vec![PathBuf::from("same"); MAX_REFRESH_PATHS + 2];
+        let paths = vec![crate::EntryPath::native("same"); MAX_REFRESH_PATHS + 2];
 
         assert!(matches!(
             opened.refresh(&paths),
@@ -7283,7 +7349,9 @@ mod tests {
         std::fs::write(root.path().join("race"), b"filesystem").expect("fixture");
         controls.gate(TestPoint::AfterRefreshVerification).arm();
         let refresher = opened.clone();
-        let refresh = thread::spawn(move || refresher.refresh(&[PathBuf::from("race")]));
+        let refresh = thread::spawn(move || {
+            refresher.refresh(&[crate::EntryPath::Native(PathBuf::from("race"))])
+        });
         controls.gate(TestPoint::AfterRefreshVerification).wait_reached();
         let concurrent = Observation::new(vec![
             Op::Upsert {
@@ -7321,7 +7389,9 @@ mod tests {
         std::fs::write(root.path().join("stable.txt"), b"stable").expect("fixture");
         controls.gate(TestPoint::AfterRefreshVerification).arm();
         let refresher = opened.clone();
-        let refresh = thread::spawn(move || refresher.refresh(&[PathBuf::from("")]));
+        let refresh = thread::spawn(move || {
+            refresher.refresh(&[crate::EntryPath::Native(PathBuf::from(""))])
+        });
         controls.gate(TestPoint::AfterRefreshVerification).wait_reached();
         // The held root pass keeps bounded evidence about newer passes: one entry per
         // entry present when it began. One more distinct newer scope than that retires
@@ -7389,7 +7459,10 @@ mod tests {
             .expect("make directory unreadable");
 
         let receipt = opened
-            .refresh(&[PathBuf::from("readable"), PathBuf::from("blocked")])
+            .refresh(&[
+                crate::EntryPath::Native(PathBuf::from("readable")),
+                crate::EntryPath::Native(PathBuf::from("blocked")),
+            ])
             .expect("refresh");
         std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700))
             .expect("restore directory permissions");
@@ -7462,7 +7535,7 @@ mod tests {
                 std::io::Error::new(std::io::ErrorKind::PermissionDenied, "injected child error")
             })
         });
-        let receipt = opened.refresh(&[PathBuf::new()]);
+        let receipt = opened.refresh(&[crate::EntryPath::Native(PathBuf::new())]);
         drop(hook);
         let receipt = receipt.expect("refresh");
 
@@ -7478,7 +7551,7 @@ mod tests {
         let lookup = opened
             .read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Lookup {
-                    path: PathBuf::from("fresh/missing"),
+                    path: crate::EntryPath::Native(PathBuf::from("fresh/missing")),
                 }],
                 ..crate::ReadRequest::default()
             })
@@ -7519,7 +7592,9 @@ mod tests {
         assert_eq!(failed.phase, crate::LifecyclePhase::Failed);
         assert_eq!(failed.issues.retained, 1);
 
-        let receipt = opened.refresh(&[PathBuf::from("sub")]).expect("refresh on a failed root");
+        let receipt = opened
+            .refresh(&[crate::EntryPath::Native(PathBuf::from("sub"))])
+            .expect("refresh on a failed root");
         assert_eq!(receipt.work.stale, 0);
 
         let after = opened.state.index.state().expect("state");
@@ -7538,7 +7613,9 @@ mod tests {
         std::fs::write(root.path().join("late"), b"late").expect("fixture");
         controls.gate(TestPoint::AfterRefreshVerification).arm();
         let refresher = opened.clone();
-        let refresh = thread::spawn(move || refresher.refresh(&[PathBuf::from("late")]));
+        let refresh = thread::spawn(move || {
+            refresher.refresh(&[crate::EntryPath::Native(PathBuf::from("late"))])
+        });
         controls.gate(TestPoint::AfterRefreshVerification).wait_reached();
         let closer = opened.clone();
         let close = thread::spawn(move || closer.close());
@@ -7571,7 +7648,9 @@ mod tests {
         assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
 
         std::fs::write(root.path().join(".gitignore"), b"*.log\n").expect("create control");
-        let created = opened.refresh(&[PathBuf::from(".gitignore")]).expect("create refresh");
+        let created = opened
+            .refresh(&[crate::EntryPath::Native(PathBuf::from(".gitignore"))])
+            .expect("create refresh");
         assert_eq!(created.accepted, vec![PathBuf::from(".gitignore")]);
         let image = opened.state.index.snapshot().expect("snapshot");
         assert!(
@@ -7586,7 +7665,9 @@ mod tests {
         );
 
         std::fs::write(root.path().join(".gitignore"), b"*.tmp\n").expect("edit control");
-        opened.refresh(&[PathBuf::from(".gitignore")]).expect("edit refresh");
+        opened
+            .refresh(&[crate::EntryPath::Native(PathBuf::from(".gitignore"))])
+            .expect("edit refresh");
         let image = opened.state.index.snapshot().expect("snapshot");
         assert!(
             image
@@ -7598,12 +7679,15 @@ mod tests {
             image.is_ignored(Path::new("debug.log")).expect("control state observed"),
             Some(false)
         );
-        let unchanged =
-            opened.refresh(&[PathBuf::from(".gitignore")]).expect("unchanged control refresh");
+        let unchanged = opened
+            .refresh(&[crate::EntryPath::Native(PathBuf::from(".gitignore"))])
+            .expect("unchanged control refresh");
         assert_eq!(unchanged.work.observations, 1);
 
         std::fs::remove_file(root.path().join(".gitignore")).expect("delete control");
-        opened.refresh(&[PathBuf::from(".gitignore")]).expect("delete refresh");
+        opened
+            .refresh(&[crate::EntryPath::Native(PathBuf::from(".gitignore"))])
+            .expect("delete refresh");
         let image = opened.state.index.snapshot().expect("snapshot");
         assert!(image.controls().expect("control state observed").is_empty());
         let partitions = image.partition_total().expect("control state observed");
@@ -7713,7 +7797,7 @@ mod tests {
         let response = opened
             .read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Lookup {
-                    path: PathBuf::from("blocked/missing"),
+                    path: crate::EntryPath::Native(PathBuf::from("blocked/missing")),
                 }],
                 ..crate::ReadRequest::default()
             })
@@ -7773,8 +7857,12 @@ mod tests {
         let response = opened
             .read(crate::ReadRequest {
                 projections: vec![
-                    crate::ReadProjection::Lookup { path: PathBuf::from("later/missing") },
-                    crate::ReadProjection::Lookup { path: PathBuf::from("later/deeper/missing") },
+                    crate::ReadProjection::Lookup {
+                        path: crate::EntryPath::Native(PathBuf::from("later/missing")),
+                    },
+                    crate::ReadProjection::Lookup {
+                        path: crate::EntryPath::Native(PathBuf::from("later/deeper/missing")),
+                    },
                 ],
                 ..crate::ReadRequest::default()
             })
@@ -8603,8 +8691,9 @@ mod tests {
         controls.gate(TestPoint::AfterObservationVerification).wait_reached();
 
         std::fs::write(&path, b"updated-by-refresh").expect("concurrent mutation");
-        let refreshed =
-            opened.refresh(&[PathBuf::from("shared.txt")]).expect("overlapping refresh succeeds");
+        let refreshed = opened
+            .refresh(&[crate::EntryPath::Native(PathBuf::from("shared.txt"))])
+            .expect("overlapping refresh succeeds");
         assert_eq!(refreshed.work.stale, 0);
         controls.gate(TestPoint::AfterObservationVerification).release();
 
@@ -8654,7 +8743,8 @@ mod tests {
             controls.gate(TestPoint::AfterObservationVerification).wait_reached();
 
             // The refresh sees the same seven bytes and commits them first.
-            let refreshed = opened.refresh(&[PathBuf::from(name)]).expect("refresh");
+            let refreshed =
+                opened.refresh(&[crate::EntryPath::Native(PathBuf::from(name))]).expect("refresh");
             assert_eq!(refreshed.work.stale, 0, "{name}");
             let ops = if name == crate::control::CONTROL_FILE_NAME { 2 } else { 1 };
             assert_eq!(refreshed.work.observations, ops, "{name}");
@@ -8726,7 +8816,7 @@ mod tests {
         std::fs::write(root.path().join("over-budget.txt"), b"refused")
             .expect("over-budget mutation");
         let refreshed = opened
-            .refresh(&[PathBuf::from("over-budget.txt")])
+            .refresh(&[crate::EntryPath::Native(PathBuf::from("over-budget.txt"))])
             .expect("resource refusal is a typed result");
         assert_eq!(refreshed.work.resource_refused, 1);
         assert_eq!(refreshed.state.phase, crate::LifecyclePhase::Stopped);
@@ -8742,6 +8832,137 @@ mod tests {
                     if current.phase == crate::LifecyclePhase::Watching
             )
         })));
+        opened.close().expect("close");
+    }
+
+    #[test]
+    fn portable_path_and_native_path_inputs_round_trip_collisions_without_aliasing() {
+        let root = tempfile::tempdir().expect("temp root");
+        std::fs::write(root.path().join("a%b.py"), b"111").expect("a%b.py");
+        std::fs::write(root.path().join("a%25b.py"), b"22222").expect("a%25b.py");
+        std::fs::create_dir(root.path().join("dir%one")).expect("dir%one");
+        std::fs::write(root.path().join("dir%one/child.txt"), b"cc").expect("child");
+        std::fs::create_dir(root.path().join("dir%25one")).expect("dir%25one");
+        std::fs::write(root.path().join("dir%25one/other.txt"), b"oooo").expect("other");
+        #[cfg(unix)]
+        {
+            std::fs::write(root.path().join("a\\b.py"), b"bs").expect("a\\b.py");
+            std::fs::write(root.path().join("a%5Cb.py"), b"lit5c").expect("a%5Cb.py");
+        }
+
+        let opened = open_fixture(root.path(), OpenOptions::default()).expect("opened root");
+        assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
+
+        let flat = opened
+            .read(crate::ReadRequest {
+                projections: vec![crate::ReadProjection::Flat {
+                    selection: crate::query::EntrySelection::default(),
+                    shape: crate::RowShape::Compact,
+                    page: crate::PageRequest { limit: 64, max_work: 10_000 },
+                }],
+                expected: None,
+            })
+            .expect("flat read");
+        let crate::ProjectionResult::Flat(page) = &flat.results[0] else {
+            panic!("expected flat page");
+        };
+        let row_pct = page.rows.iter().find(|r| r.path == Path::new("a%b.py")).expect("a%b.py");
+        let row_lit = page.rows.iter().find(|r| r.path == Path::new("a%25b.py")).expect("a%25b.py");
+        let dir_pct = page.rows.iter().find(|r| r.path == Path::new("dir%one")).expect("dir%one");
+        assert_eq!(row_pct.portable_path.as_str(), "a%25b.py");
+        assert_eq!(row_lit.portable_path.as_str(), "a%2525b.py");
+
+        let resp = opened
+            .read(crate::ReadRequest {
+                projections: vec![
+                    crate::ReadProjection::lookup(&row_pct.portable_path),
+                    crate::ReadProjection::lookup(&row_lit.portable_path),
+                    crate::ReadProjection::lookup(crate::EntryPath::native("a%25b.py")),
+                    crate::ReadProjection::lookup(crate::EntryPath::native("a%b.py")),
+                    crate::ReadProjection::rollup(&dir_pct.portable_path),
+                    crate::ReadProjection::rollup(crate::EntryPath::native("dir%25one")),
+                    crate::ReadProjection::tree(
+                        &dir_pct.portable_path,
+                        crate::query::Bound::Limit(1),
+                        true,
+                        crate::PageRequest { limit: 16, max_work: 1_000 },
+                    ),
+                ],
+                expected: None,
+            })
+            .expect("lookup read");
+        let lookup_path = |idx: usize| match &resp.results[idx] {
+            crate::ProjectionResult::Lookup(crate::Knowledge::Present(e)) => e.path.clone(),
+            other => panic!("unexpected result[{idx}]: {other:?}"),
+        };
+        assert_eq!(lookup_path(0), PathBuf::from("a%b.py"));
+        assert_eq!(lookup_path(1), PathBuf::from("a%25b.py"));
+        assert_eq!(lookup_path(2), PathBuf::from("a%25b.py"));
+        assert_eq!(lookup_path(3), PathBuf::from("a%b.py"));
+
+        let crate::ProjectionResult::RollUp(crate::Knowledge::Present(r_pct)) = &resp.results[4]
+        else {
+            panic!("expected dir%one rollup");
+        };
+        let crate::ProjectionResult::RollUp(crate::Knowledge::Present(r_lit)) = &resp.results[5]
+        else {
+            panic!("expected dir%25one rollup");
+        };
+        assert_eq!(r_pct.all.bytes, 2);
+        assert_eq!(r_lit.all.bytes, 4);
+
+        let crate::ProjectionResult::Tree(crate::Knowledge::Present(tree_page)) = &resp.results[6]
+        else {
+            panic!("expected dir%one tree");
+        };
+        assert_eq!(tree_page.rows.len(), 1);
+        assert_eq!(tree_page.rows[0].path, PathBuf::from("dir%one/child.txt"));
+
+        #[cfg(unix)]
+        {
+            let row_bs = page.rows.iter().find(|r| r.path == Path::new("a\\b.py")).expect("bs");
+            let row_5c = page.rows.iter().find(|r| r.path == Path::new("a%5Cb.py")).expect("5c");
+            assert_eq!(row_bs.portable_path.as_str(), "a%5Cb.py");
+            assert_eq!(row_5c.portable_path.as_str(), "a%255Cb.py");
+            let bs_resp = opened
+                .read(crate::ReadRequest {
+                    projections: vec![
+                        crate::ReadProjection::lookup(&row_bs.portable_path),
+                        crate::ReadProjection::lookup(&row_5c.portable_path),
+                        crate::ReadProjection::lookup(crate::EntryPath::native("a\\b.py")),
+                        crate::ReadProjection::lookup(crate::EntryPath::native("a%5Cb.py")),
+                    ],
+                    expected: None,
+                })
+                .expect("backslash lookup");
+            let got: Vec<PathBuf> = bs_resp
+                .results
+                .iter()
+                .map(|r| match r {
+                    crate::ProjectionResult::Lookup(crate::Knowledge::Present(e)) => e.path.clone(),
+                    other => panic!("unexpected: {other:?}"),
+                })
+                .collect();
+            assert_eq!(
+                got,
+                vec![
+                    PathBuf::from("a\\b.py"),
+                    PathBuf::from("a%5Cb.py"),
+                    PathBuf::from("a\\b.py"),
+                    PathBuf::from("a%5Cb.py"),
+                ]
+            );
+        }
+
+        // Refresh and prioritize accept validated PortablePath without aliasing native names.
+        std::fs::write(root.path().join("a%b.py"), b"1111111").expect("mutate a%b.py");
+        let receipt = opened
+            .refresh(&[crate::EntryPath::portable(row_pct.portable_path.clone())])
+            .expect("refresh");
+        assert_eq!(receipt.accepted, vec![PathBuf::from("a%b.py")]);
+        opened
+            .prioritize(&[crate::EntryPath::portable(dir_pct.portable_path.clone())])
+            .expect("prioritize");
         opened.close().expect("close");
     }
 }

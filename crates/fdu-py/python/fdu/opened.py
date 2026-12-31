@@ -21,6 +21,7 @@ from ._api import (
     FduError,
     FilesystemError,
     InvalidArgumentError,
+    PortablePath,
     _bound,
     _epoch_nanos,
     _query_kwargs,
@@ -115,6 +116,7 @@ __all__ = [
     "OpenedState",
     "Page",
     "PartitionRollUpSummary",
+    "PortablePath",
     "Projection",
     "ProjectionResult",
     "Query",
@@ -550,7 +552,7 @@ class NameClassification:
 @dataclass(frozen=True, slots=True)
 class Entry:
     path: Path
-    portable_path: str
+    portable_path: PortablePath
     kind: EntryKind
     attrs: Attributes
     ignored: bool
@@ -600,12 +602,36 @@ class Page:
 
 @dataclass(frozen=True, slots=True)
 class Lookup:
-    path: Path | str
+    path: PortablePath | Path | str
+
+    @classmethod
+    def portable(cls, path: PortablePath | str) -> Lookup:
+        """Look up by validated canonical portable path."""
+
+        return cls(path if isinstance(path, PortablePath) else PortablePath.parse(path))
+
+    @classmethod
+    def native(cls, path: Path | str) -> Lookup:
+        """Look up by literal native path without percent-unescaping."""
+
+        return cls(Path(path))
 
 
 @dataclass(frozen=True, slots=True)
 class DirectoryRollUp:
-    path: Path | str = ""
+    path: PortablePath | Path | str = ""
+
+    @classmethod
+    def portable(cls, path: PortablePath | str) -> DirectoryRollUp:
+        """Read roll-ups by validated canonical portable path."""
+
+        return cls(path if isinstance(path, PortablePath) else PortablePath.parse(path))
+
+    @classmethod
+    def native(cls, path: Path | str = "") -> DirectoryRollUp:
+        """Read roll-ups by literal native path without percent-unescaping."""
+
+        return cls(Path(path))
 
 
 @dataclass(frozen=True, slots=True)
@@ -618,10 +644,46 @@ class Tree:
     directory's whole subtree instead of filtering its row and descending anyway.
     """
 
-    path: Path | str = ""
+    path: PortablePath | Path | str = ""
     page: Page = field(default_factory=Page)
     depth: int | Bound = 1
     include_ignored: bool = True
+
+    @classmethod
+    def portable(
+        cls,
+        path: PortablePath | str,
+        *,
+        page: Page | None = None,
+        depth: int | Bound = 1,
+        include_ignored: bool = True,
+    ) -> Tree:
+        """List descendants of a directory named by validated canonical portable path."""
+
+        return cls(
+            path if isinstance(path, PortablePath) else PortablePath.parse(path),
+            page=page if page is not None else Page(),
+            depth=depth,
+            include_ignored=include_ignored,
+        )
+
+    @classmethod
+    def native(
+        cls,
+        path: Path | str = "",
+        *,
+        page: Page | None = None,
+        depth: int | Bound = 1,
+        include_ignored: bool = True,
+    ) -> Tree:
+        """List descendants of a directory named by literal native path."""
+
+        return cls(
+            Path(path),
+            page=page if page is not None else Page(),
+            depth=depth,
+            include_ignored=include_ignored,
+        )
 
     def __post_init__(self) -> None:
         depth = cast(object, self.depth)
@@ -1101,7 +1163,7 @@ def _entry(value: object) -> Entry:
     )
     return Entry(
         Path(path),
-        portable_path,
+        PortablePath._from_native(portable_path),
         _ENTRY_KINDS[kind],
         Attributes(*attrs),
         ignored,
@@ -1442,15 +1504,24 @@ def _entry_selection_wire(selection: EntrySelection) -> dict[str, object]:
     return values
 
 
+def _entry_path_wire(path: PortablePath | Path | str) -> dict[str, object]:
+    raw = cast(object, path)
+    if isinstance(raw, PortablePath):
+        return {"portable": str(raw)}
+    if isinstance(raw, (Path, str)):
+        return {"native": raw}
+    raise TypeError(f"path must be PortablePath, Path, or str, got {type(raw).__name__}")
+
+
 def _projection_wire(projection: object) -> dict[str, object]:
     if isinstance(projection, Lookup):
-        return {"kind": "lookup", "path": projection.path}
+        return {"kind": "lookup", "path": _entry_path_wire(projection.path)}
     if isinstance(projection, DirectoryRollUp):
-        return {"kind": "rollup", "path": projection.path}
+        return {"kind": "rollup", "path": _entry_path_wire(projection.path)}
     if isinstance(projection, Tree):
         return {
             "kind": "tree",
-            "path": projection.path,
+            "path": _entry_path_wire(projection.path),
             "depth": projection.depth.value
             if isinstance(projection.depth, Bound)
             else projection.depth,
@@ -1690,14 +1761,16 @@ class OpenedIndex:
             )
         )
 
-    def refresh(self, paths: Sequence[str | Path]) -> RefreshReceipt:
+    def refresh(self, paths: Sequence[PortablePath | str | Path]) -> RefreshReceipt:
         """Verify a bounded path set and return one coherent interval receipt."""
 
         if isinstance(paths, (str, Path)):
             raise TypeError("refresh takes a sequence of paths; wrap one path in a tuple")
-        return _refresh_receipt(_opened_call(self._native.refresh, list(paths)))
+        return _refresh_receipt(
+            _opened_call(self._native.refresh, [_entry_path_wire(path) for path in paths])
+        )
 
-    def prioritize(self, paths: Sequence[str | Path]) -> None:
+    def prioritize(self, paths: Sequence[PortablePath | str | Path]) -> None:
         """Move pending progressive discovery toward a bounded path set.
 
         Each call replaces the whole priority set rather than adding to it: the paths an
@@ -1710,7 +1783,7 @@ class OpenedIndex:
 
         if isinstance(paths, (str, Path)):
             raise TypeError("prioritize takes a sequence of paths; wrap one path in a tuple")
-        _opened_call(self._native.prioritize, list(paths))
+        _opened_call(self._native.prioritize, [_entry_path_wire(path) for path in paths])
 
     def close(self) -> None:
         """Cancel and join all work owned by this shared opened root."""

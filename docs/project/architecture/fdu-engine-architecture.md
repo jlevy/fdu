@@ -987,9 +987,13 @@ row.
 
 Every entry has a canonical portable name, so ordered pages and native roll-ups answer
 over one population.
-A native path need not be UTF-8, so exactly two kinds of byte are percent-escaped: those
-that do not decode, and `%` itself, whose escaping is what keeps the mapping injective.
-Nothing else changes, because the result is a JSON string and not a URL.
+A native path need not be UTF-8, so three kinds of byte are percent-escaped: those that
+do not decode, `%` itself (`%25`), whose escaping keeps the mapping injective, and a
+backslash (`%5C`), so no portable component contains a separator on any platform.
+Nothing else changes, because the result is a JSON string and not a URL. Caller-supplied
+relative paths distinguish validated `PortablePath` inputs from literal native paths
+explicitly (`EntryPath`), so a returned portable path never aliases a distinct native
+filename containing literal `%25` or `%5C`.
 
 A directory whose own name required escaping still lists its children, and a complete
 directory that does not hold a name answers `absent` rather than `unknown`, because

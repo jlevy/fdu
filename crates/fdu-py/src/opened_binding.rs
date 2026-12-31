@@ -24,11 +24,11 @@ use pyo3::types::{PyAny, PyDict, PyList, PyModule};
 use fdu_core::query::{EntrySelection, Query, Selection};
 use fdu_core::{
     ChangeCancel, ChangeOutcome, ChangePoll, ChangeRequest, ContinuationId, CountResult, Coverage,
-    CoverageReason, EffectiveChange, EngineVersion, EntryKind, EntryScope, EntryValue, Freshness,
-    Impact, ImpactDomain, IndexState, Issue, Knowledge, LifecyclePhase, LimitedProjection,
-    OpenOptions, OpenedIndex, PageRequest, ProjectionRefusal, ProjectionResult, ReadDiagnostics,
-    ReadProjection, ReadRequest, ReadResponse, RefreshResult, RollUpSummary, RowShape,
-    SemanticIdentity, Source, StateTransition, Work,
+    CoverageReason, EffectiveChange, EngineVersion, EntryKind, EntryPath, EntryScope, EntryValue,
+    Freshness, Impact, ImpactDomain, IndexState, Issue, Knowledge, LifecyclePhase,
+    LimitedProjection, OpenOptions, OpenedIndex, PageRequest, PortablePath, ProjectionRefusal,
+    ProjectionResult, ReadDiagnostics, ReadProjection, ReadRequest, ReadResponse, RefreshResult,
+    RollUpSummary, RowShape, SemanticIdentity, Source, StateTransition, Work,
 };
 
 create_exception!(fdu, OpenedIndexError, PyRuntimeError);
@@ -68,9 +68,9 @@ fn opened_py_err(error: fdu_core::Error) -> PyErr {
         | fdu_core::Error::OpenedWorkerPanicked { .. }
         | fdu_core::Error::OpenedWorkerFailed { .. }
         | fdu_core::Error::OpenedWorkerSpawn { .. } => OpenedIndexError::new_err(error.to_string()),
-        fdu_core::Error::UnsupportedFlatSelection | fdu_core::Error::TreeDepthZero => {
-            PyValueError::new_err(error.to_string())
-        }
+        fdu_core::Error::UnsupportedFlatSelection
+        | fdu_core::Error::TreeDepthZero
+        | fdu_core::Error::InvalidPortablePath { .. } => PyValueError::new_err(error.to_string()),
         other => super::to_py_err(other),
     }
 }
@@ -364,17 +364,40 @@ fn parse_report(dict: &Bound<'_, PyDict>) -> PyResult<fdu_core::ReportRequest> {
     Ok(fdu_core::ReportRequest::new(query, generated_at, required(dict, "max_work")?.extract()?))
 }
 
+fn parse_entry_path(value: &Bound<'_, PyAny>) -> PyResult<EntryPath> {
+    if let Ok(dict) = value.cast::<PyDict>() {
+        let portable = dict.get_item("portable")?;
+        let native = dict.get_item("native")?;
+        return match (portable, native) {
+            (Some(portable), None) => {
+                let text: String = portable.extract()?;
+                let parsed = PortablePath::parse(&text).map_err(opened_py_err)?;
+                Ok(EntryPath::Portable(parsed))
+            }
+            (None, Some(native)) => Ok(EntryPath::Native(native.extract::<PathBuf>()?)),
+            _ => Err(PyValueError::new_err(
+                "entry path mapping must specify exactly one of \"portable\" or \"native\"",
+            )),
+        };
+    }
+    Ok(EntryPath::Native(value.extract::<PathBuf>()?))
+}
+
+fn parse_entry_paths(values: &Bound<'_, PyList>) -> PyResult<Vec<EntryPath>> {
+    values.iter().map(|value| parse_entry_path(&value)).collect()
+}
+
 fn parse_projection(value: Bound<'_, PyAny>, now: SystemTime) -> PyResult<ReadProjection> {
     let dict = mapping(value, "projection")?;
     let kind: String = required(&dict, "kind")?.extract()?;
-    let path = || required(&dict, "path").and_then(|value| value.extract::<PathBuf>());
+    let path = || required(&dict, "path").and_then(|value| parse_entry_path(&value));
     let page = || {
         let value = mapping(required(&dict, "page")?, "page")?;
         parse_page(&value)
     };
     match kind.as_str() {
         "lookup" => Ok(ReadProjection::lookup(path()?)),
-        "rollup" => Ok(ReadProjection::RollUp { path: path()? }),
+        "rollup" => Ok(ReadProjection::rollup(path()?)),
         "tree" => {
             // Both default to what a caller gets today if they say nothing: one level,
             // everything visible. Making them optional keeps the existing call shape
@@ -1321,13 +1344,19 @@ impl PyOpenedIndex {
     }
 
     /// Verify a bounded set of relative paths and return one coherent receipt.
-    fn refresh<'py>(&self, py: Python<'py>, paths: Vec<PathBuf>) -> PyResult<Bound<'py, PyDict>> {
+    fn refresh<'py>(
+        &self,
+        py: Python<'py>,
+        paths: &Bound<'py, PyList>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let paths = parse_entry_paths(paths)?;
         let result = py.detach(move || self.inner.refresh(&paths)).map_err(opened_py_err)?;
         refresh_result_dict(py, &result)
     }
 
     /// Reorder pending discovery toward a bounded set of relative paths.
-    fn prioritize(&self, py: Python<'_>, paths: Vec<PathBuf>) -> PyResult<()> {
+    fn prioritize(&self, py: Python<'_>, paths: &Bound<'_, PyList>) -> PyResult<()> {
+        let paths = parse_entry_paths(paths)?;
         py.detach(move || self.inner.prioritize(&paths)).map_err(opened_py_err)
     }
 
@@ -1352,10 +1381,17 @@ impl PyOpenedIndex {
     }
 }
 
+/// Validate a canonical portable path string using `fdu_core::PortablePath::parse`.
+#[pyfunction]
+fn parse_portable_path(value: &str) -> PyResult<String> {
+    PortablePath::parse(value).map(PortablePath::into_string).map_err(opened_py_err)
+}
+
 /// Register the opened-root class, its typed native errors, and the engine's bounds.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyOpenedIndex>()?;
     module.add_class::<PyChangeCancel>()?;
+    module.add_function(wrap_pyfunction!(parse_portable_path, module)?)?;
     // Each bound under the engine's own name and value, so `fdu.opened` states them once
     // and a caller sizes requests from them instead of copying numbers (fdu-bosc).
     module.add("MAX_READ_PROJECTIONS", fdu_core::MAX_READ_PROJECTIONS)?;
@@ -1491,8 +1527,14 @@ mod tests {
             Error::CountCapLimit { attempted: 0, limit: 1 },
             Error::ReportViewLimit { attempted: 2, limit: 1 },
         ];
-        let arguments =
-            [Error::TreeDepthZero, Error::JournalCapacityTooSmall { requested: 1, minimum: 2 }];
+        let arguments = [
+            Error::TreeDepthZero,
+            Error::JournalCapacityTooSmall { requested: 1, minimum: 2 },
+            Error::InvalidPortablePath {
+                input: "a\\b".to_owned(),
+                reason: "portable path cannot contain a raw backslash; escape it as %5C",
+            },
+        ];
         Python::initialize();
         Python::attach(|py| {
             let limit = py.get_type::<OpenedIndexLimitError>();
@@ -1616,7 +1658,7 @@ mod tests {
                 Python::attach(|_| {
                     std::fs::write(changed_path, b"changed").expect("write changed file");
                     producer
-                        .refresh(&[PathBuf::from("changed.txt")])
+                        .refresh(&[EntryPath::native("changed.txt")])
                         .expect("refresh after acquiring the GIL");
                 });
             });

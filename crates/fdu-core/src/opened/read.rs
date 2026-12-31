@@ -53,7 +53,7 @@ pub(super) fn read(opened: &OpenedIndex, request: ReadRequest) -> Result<ReadRes
         for projection in request.projections {
             match projection {
                 crate::ReadProjection::Lookup { path } => {
-                    let path = crate::scan::normalize_subtree(&path)?;
+                    let path = path.to_native_normalized()?;
                     charge_path(&mut work, &path);
                     let value = match index.entry_value(&path) {
                         Some(entry) => {
@@ -71,7 +71,7 @@ pub(super) fn read(opened: &OpenedIndex, request: ReadRequest) -> Result<ReadRes
                     results.push(ProjectionResult::Lookup(value));
                 }
                 crate::ReadProjection::RollUp { path } => {
-                    let path = crate::scan::normalize_subtree(&path)?;
+                    let path = path.to_native_normalized()?;
                     charge_path(&mut work, &path);
                     work.maintained_index_work = work.maintained_index_work.saturating_add(1);
                     // An opened root always observes control state, so this never refuses.
@@ -99,7 +99,7 @@ pub(super) fn read(opened: &OpenedIndex, request: ReadRequest) -> Result<ReadRes
                 crate::ReadProjection::Tree { path, depth, include_ignored, page } => {
                     validate_page(page)?;
                     validate_depth(depth)?;
-                    let path = crate::scan::normalize_subtree(&path)?;
+                    let path = path.to_native_normalized()?;
                     results.push(tree_projection(
                         opened,
                         index,
@@ -1104,155 +1104,7 @@ fn coverage_reason(coverage: Coverage) -> CoverageReason {
     }
 }
 
-/// Derive the canonical POSIX-relative form of a native path.
-///
-/// Total: every path has one. Components join with `/`, and two kinds of byte are
-/// percent-escaped — those that are not valid UTF-8, and `%` itself.
-///
-/// Escaping `%` everywhere is not decoration, it is what makes the mapping injective.
-/// A file literally named `caf%FF.txt` is valid UTF-8; a file named `caf<0xFF>.txt` is
-/// not. Escaping only the invalid byte maps both to `caf%FF.txt`, and two distinct files
-/// would share one wire name — the aliasing bug of lossy conversion wearing better
-/// output. So a literal `%` becomes `%25`, and the cost is that `100%.txt` transmits as
-/// `100%25.txt`.
-///
-/// This is not URI encoding. The result is a JSON string, not a URL, so spaces, `#`, `?`
-/// and every non-ASCII scalar pass through untouched: `café/naïve.txt` is unchanged.
-///
-/// The partial version this replaced returned `None` for a non-UTF-8 component, which is
-/// why ordered pages and native roll-ups used to answer over different populations, why a
-/// directory with one stray byte in its name hid its whole subtree from browsing, and why
-/// omission counts, bounded escaped examples and a second completeness flag existed at
-/// all. Every mature system that meets this problem — git's quoted paths, Python's
-/// surrogate escapes, the `file://` URIs that LSP and the desktop file managers exchange
-/// — makes the derived name total. None of them tells a caller that a file has no name.
-pub(crate) fn portable_path(path: &Path) -> crate::PortablePath {
-    // The native length is the escaped length unless a component needs escaping, so the
-    // common path fills this without growing it.
-    let mut portable = String::with_capacity(path.as_os_str().len());
-    for component in path.components() {
-        let Component::Normal(component) = component else {
-            continue;
-        };
-        if !portable.is_empty() {
-            portable.push('/');
-        }
-        push_component(&mut portable, component);
-    }
-    crate::PortablePath::new(portable)
-}
-
-/// The canonical form of one path component, escaped by the same rules.
-///
-/// A child-name map is keyed by this rather than by the native name, so a component whose
-/// bytes are not UTF-8 still has a key and its directory can still be listed.
-pub(crate) fn portable_component(component: &std::ffi::OsStr) -> String {
-    let mut out = String::new();
-    push_component(&mut out, component);
-    out
-}
-
-/// Append one component's canonical form to `out`, as [`portable_path`] spells each.
-pub(crate) fn push_component(out: &mut String, component: &std::ffi::OsStr) {
-    match component.to_str() {
-        Some(text) => push_text(out, text),
-        None => push_unrepresentable(out, component),
-    }
-}
-
-/// Append valid UTF-8, escaping only `%`.
-fn push_text(out: &mut String, text: &str) {
-    if !text.contains('%') {
-        out.push_str(text);
-        return;
-    }
-    for character in text.chars() {
-        if character == '%' {
-            out.push_str("%25");
-        } else {
-            out.push(character);
-        }
-    }
-}
-
-fn push_byte(out: &mut String, byte: u8) {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    out.push('%');
-    out.push(char::from(HEX[usize::from(byte >> 4)]));
-    out.push(char::from(HEX[usize::from(byte & 0x0f)]));
-}
-
-/// Append platform bytes that are not wholly valid UTF-8.
-///
-/// Valid runs are kept as text so a name that is mostly readable stays mostly readable;
-/// only the bytes that cannot be decoded are escaped.
-///
-/// This is the byte-oriented platforms' path. Windows names are UTF-16 and never reach a
-/// byte slice, so the function is genuinely absent there rather than merely unused: the
-/// gate is the union of its two callers' gates, and `-D warnings` in the Windows CI job
-/// is what proves it stayed that way.
-#[cfg(not(windows))]
-fn push_lossy_bytes(out: &mut String, mut bytes: &[u8]) {
-    loop {
-        match std::str::from_utf8(bytes) {
-            Ok(text) => {
-                push_text(out, text);
-                return;
-            }
-            Err(error) => {
-                let valid = error.valid_up_to();
-                if valid > 0 {
-                    let text = std::str::from_utf8(&bytes[..valid])
-                        .expect("the prefix utf8 validation just accepted");
-                    push_text(out, text);
-                }
-                // `None` means the input ended mid-sequence, so the remainder is escaped.
-                let invalid = error.error_len().unwrap_or(bytes.len() - valid);
-                for byte in &bytes[valid..valid + invalid] {
-                    push_byte(out, *byte);
-                }
-                bytes = &bytes[valid + invalid..];
-            }
-        }
-    }
-}
-
-#[cfg(unix)]
-fn push_unrepresentable(out: &mut String, component: &std::ffi::OsStr) {
-    use std::os::unix::ffi::OsStrExt;
-
-    push_lossy_bytes(out, component.as_bytes());
-}
-
-/// Windows names are UTF-16 that need not be well formed.
-///
-/// An unpaired surrogate has no UTF-8 encoding at all, so its two code-unit bytes are
-/// escaped big-endian: `U+D800` becomes `%D8%00`, whose hex digits read in the same order
-/// as the code unit they stand for. Note this is deliberately *not* the byte order of the
-/// `windows-wtf16le` raw identity in `report_format`, which is little-endian because it
-/// reports the native bytes as the platform stores them. This one reports a name a person
-/// reads, so it is ordered for reading.
-#[cfg(windows)]
-fn push_unrepresentable(out: &mut String, component: &std::ffi::OsStr) {
-    use std::os::windows::ffi::OsStrExt;
-
-    for unit in char::decode_utf16(component.encode_wide()) {
-        match unit {
-            Ok('%') => out.push_str("%25"),
-            Ok(character) => out.push(character),
-            Err(unpaired) => {
-                for byte in unpaired.unpaired_surrogate().to_be_bytes() {
-                    push_byte(out, byte);
-                }
-            }
-        }
-    }
-}
-
-#[cfg(not(any(unix, windows)))]
-fn push_unrepresentable(out: &mut String, component: &std::ffi::OsStr) {
-    push_lossy_bytes(out, component.as_encoded_bytes());
-}
+pub(crate) use crate::path_identity::{portable_component, portable_path, push_component};
 
 #[cfg(test)]
 mod tests {
