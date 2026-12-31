@@ -407,23 +407,35 @@ CONTENT ANALYSIS
 GRAPH EXTRACTION
   --extract=graph streams the retained path graph plus in-process code-structure
   entities and written relationships (imports, inherits, implements) in fdu.graph/1
-  format for Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4.
+  (unfiltered) or fdu.graph/2 (filtered or with --graph-metrics) for Python,
+  JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4.
   --extract=metadata-graph emits directory and file metadata only, reading no
   source bodies, and works even when built without the `structure` build feature.
 
     fdu . --extract=graph --format=jsonl
+    fdu . --extract=graph --ignored=exclude --include='*.py' --format=jsonl
+    fdu . --extract=graph --graph-metrics --ignored=exclude --format=jsonl
     fdu . --extract=graph --graph-lang=python,typescript,rust --format=json
     fdu . --extract=metadata-graph --format=json
+    fdu --capabilities --format=json
 
   --graph-lang accepts a comma-separated list of dialects (python, javascript,
   jsx, typescript, tsx, rust, lean) or aliases (py, js, ts, rs, lean4).
-  --graph-max-file-bytes overrides the per-file source byte cap (default 4 MiB).
-  --format accepts jsonl (default) or json. Scope, cache, --allow-partial,
-  --color, and --quiet apply; view, selection",
+  --graph-metrics emits fdu.graph/2 with per-file metrics, classification,
+  detected dialect, and extraction disposition in one pass (defaults to
+  --analyze=metrics unless --analyze selects lines, code, or words).
+  --graph-max-file-bytes, --graph-max-entities-per-file,
+  --graph-max-relations-per-file, --graph-max-files, --graph-max-entities, and
+  --graph-max-relations bound extraction admission.
+  --format accepts jsonl (default) or json. Scope, selection filters, --ignored,
+  cache, --allow-partial, --color, and --quiet apply; view",
             $graph_refused,
             r" flags are
-  refused. Check terminal summary.complete and summary.coverage before trusting
-  totals; incomplete exports exit 2 unless --allow-partial is set.
+  refused (--analyze requires --graph-metrics). Check terminal summary.complete
+  and summary.coverage before trusting totals; incomplete exports exit 2 unless
+  --allow-partial is set.
+  `fdu --capabilities --format=json` prints supported schemas, build features,
+  dialects, and limits without scanning any path.
 
 CACHE BEHAVIOR
   --cache=auto, the default, uses the cache only where the kind of run gains from
@@ -467,7 +479,8 @@ IGNORE RULES
 OUTPUT AND AUTOMATION
   Every machine report uses fdu.report/15 (with a per-section `section_versions`
   map alongside `schema`); watch changes use fdu.stream/3;
-  graph exports use fdu.graph/1.
+  graph exports use fdu.graph/1 (or negotiated fdu.graph/2); capabilities use
+  fdu.capabilities/1.
   A Files watch emits an initial ordinary report, then change records;
   aggregate views repaint reports. An invalidate change requires rebuilding
   or resynchronizing the inventory, not continuing from incomplete state.
@@ -522,11 +535,11 @@ const DOCS: &str = docs_guide!(
   The duration uses the age grammar: `2s`, `200ms`, `1h30m`.
 ",
     "--cache, --watch, --workers",
-    ", --analyze, and --watch"
+    ", display-bound, and --watch"
 );
 /// The guide for a command line built without `watch`, which names neither of its flags.
 #[cfg(not(feature = "watch"))]
-const DOCS: &str = docs_guide!("", "", "--cache, --workers", ", and --analyze");
+const DOCS: &str = docs_guide!("", "", "--cache, --workers", " and display-bound");
 
 /// When terminal styling should be enabled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -675,7 +688,7 @@ pub enum RunOutcome {
     disable_help_flag = true,
     disable_version_flag = true,
     arg_required_else_help = true,
-    override_usage = "fdu [OPTIONS] <PATH>...\n       fdu [PATH] --cache-status[=<SCOPE>] [--cache-clear[=<SCOPE>]]\n       fdu [PATH] --cache-clear[=<SCOPE>]\n       fdu --docs\n       fdu --skill\n       fdu --install-skill [--agent-base <DIR>]"
+    override_usage = "fdu [OPTIONS] <PATH>...\n       fdu [PATH] --cache-status[=<SCOPE>] [--cache-clear[=<SCOPE>]]\n       fdu [PATH] --cache-clear[=<SCOPE>]\n       fdu --capabilities [--format json|yaml]\n       fdu --docs\n       fdu --skill\n       fdu --install-skill [--agent-base <DIR>]"
 )]
 // A command line is a flat bag of independent switches. Folding these into enums to
 // satisfy the lint would obscure the one thing this struct exists to mirror: the flags a
@@ -689,7 +702,7 @@ pub struct Cli {
     /// The engine validates them ([`Roots::resolve`]), so this only collects them in order.
     #[arg(
         value_name = "PATH",
-        required_unless_present_any = ["docs", "skill", "install_skill", "cache_status", "cache_clear"],
+        required_unless_present_any = ["capabilities", "docs", "skill", "install_skill", "cache_status", "cache_clear"],
         help_heading = "ARGUMENTS"
     )]
     pub paths: Vec<PathBuf>,
@@ -987,6 +1000,10 @@ pub struct Cli {
     #[arg(short = 'V', long = "version", action = ArgAction::Version, help_heading = "OTHER")]
     pub version: Option<bool>,
 
+    /// Print machine-readable engine capabilities (schemas, build features, dialects, limits) without scanning.
+    #[arg(long, action = ArgAction::SetTrue, help_heading = "OTHER")]
+    pub capabilities: bool,
+
     /// Print setup, common commands, cache behavior, and the complete usage guide.
     #[arg(long, action = ArgAction::SetTrue, help_heading = "OTHER")]
     pub docs: bool,
@@ -1004,8 +1021,9 @@ pub struct Cli {
     pub agent_base: Option<PathBuf>,
 
     // ---- extraction: retained graph export ----
-    /// Stream an fdu.graph/1 path graph instead of a report: `graph` extracts code structure
-    /// (Python, JS/JSX, TS/TSX, Rust, Lean 4); `metadata-graph` emits paths and metadata only.
+    /// Stream an fdu.graph/1 (or negotiated fdu.graph/2) path graph instead of a report: `graph`
+    /// extracts code structure (Python, JS/JSX, TS/TSX, Rust, Lean 4); `metadata-graph` emits
+    /// paths and metadata only.
     #[arg(
         long,
         value_name = "KIND",
@@ -1019,9 +1037,34 @@ pub struct Cli {
     #[arg(long, value_name = "LANGS", requires = "extract", help_heading = "EXTRACTION")]
     pub graph_lang: Option<String>,
 
+    /// Emit fdu.graph/2 with per-file metrics, classification, detected dialect, and extraction
+    /// disposition in one pass (defaults to --analyze=metrics unless --analyze is specified).
+    #[arg(long, action = ArgAction::SetTrue, requires = "extract", help_heading = "EXTRACTION")]
+    pub graph_metrics: bool,
+
     /// Maximum source file size in bytes for --extract=graph (default: 4194304, 4 MiB).
     #[arg(long, value_name = "BYTES", requires = "extract", help_heading = "EXTRACTION")]
     pub graph_max_file_bytes: Option<usize>,
+
+    /// Maximum structure entities admitted per file for --extract=graph (default: 10000).
+    #[arg(long, value_name = "N", requires = "extract", help_heading = "EXTRACTION")]
+    pub graph_max_entities_per_file: Option<usize>,
+
+    /// Maximum structure relations admitted per file for --extract=graph (default: 10000).
+    #[arg(long, value_name = "N", requires = "extract", help_heading = "EXTRACTION")]
+    pub graph_max_relations_per_file: Option<usize>,
+
+    /// Maximum cumulative source files extracted for --extract=graph (default: 100000).
+    #[arg(long, value_name = "N", requires = "extract", help_heading = "EXTRACTION")]
+    pub graph_max_files: Option<usize>,
+
+    /// Maximum cumulative structure entities emitted for --extract=graph (default: 2000000).
+    #[arg(long, value_name = "N", requires = "extract", help_heading = "EXTRACTION")]
+    pub graph_max_entities: Option<usize>,
+
+    /// Maximum cumulative structure relations emitted for --extract=graph (default: 2000000).
+    #[arg(long, value_name = "N", requires = "extract", help_heading = "EXTRACTION")]
+    pub graph_max_relations: Option<usize>,
 }
 
 /// Parse the scope a lifecycle flag applies to.
@@ -1051,6 +1094,9 @@ impl Cli {
         progress_io: ProgressIo,
     ) -> anyhow::Result<RunOutcome> {
         let stderr_is_terminal = terminal.stderr_is_terminal;
+        if self.capabilities {
+            return self.run_capabilities(out);
+        }
         if self.extract.is_some() {
             let diagnostic_color =
                 ColorContext::from_environment(self.color, false, false, stderr_is_terminal)
@@ -1393,7 +1439,8 @@ impl Cli {
     /// setting can turn the other on or off. The ticker starts from this plan before
     /// the engine is called and stops before the first byte reaches either stream.
     fn progress_plan(&self, terminal: &TerminalFacts, request: &Request) -> ProgressPlan {
-        let walks = !(self.docs
+        let walks = !(self.capabilities
+            || self.docs
             || self.skill
             || self.install_skill
             || self.cache_status.is_some()
@@ -3021,7 +3068,13 @@ mod tests {
             paths: vec![PathBuf::from(".")],
             extract: None,
             graph_lang: None,
+            graph_metrics: false,
             graph_max_file_bytes: None,
+            graph_max_entities_per_file: None,
+            graph_max_relations_per_file: None,
+            graph_max_files: None,
+            graph_max_entities: None,
+            graph_max_relations: None,
             scan_depth: None,
             one_filesystem: false,
             gitignore_budget: None,
@@ -3082,6 +3135,7 @@ mod tests {
             allow_partial: false,
             help: None,
             version: None,
+            capabilities: false,
             docs: false,
             skill: false,
             install_skill: false,
@@ -3739,6 +3793,8 @@ mod tests {
             report_format::CACHE_SCHEMA,
             report_format::STREAM_SCHEMA,
             fdu_core::graph::GRAPH_SCHEMA,
+            fdu_core::graph::GRAPH_SCHEMA_V2,
+            fdu_core::CAPABILITIES_SCHEMA,
         ];
         for (surface, text) in [("--docs", DOCS.to_string()), ("--skill", compose_skill())] {
             let mut rest = text.as_str();

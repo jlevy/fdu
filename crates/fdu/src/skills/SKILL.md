@@ -698,16 +698,20 @@ Use a retained index and reconciliation when maintaining an inventory.
 
 ## Extract Code-Structure Graphs
 
-Use `--extract=graph` to stream an `fdu.graph/1` document or JSON Lines stream with
-every retained directory, file, declaration entity, and written relationship across
-Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4:
+Use `--extract=graph` to stream an `fdu.graph/1` (unfiltered) or negotiated
+`fdu.graph/2` (filtered or metric-enriched) document or JSON Lines stream with
+directories, files, declaration entities, and written relationships across Python,
+JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4:
 
 ```bash
-fdu . --extract=graph                                        # all supported languages, JSONL
-fdu . --extract=graph --format=json                          # single JSON document
-fdu . --extract=graph --graph-lang=python,typescript,rust    # dialect subset
-fdu . --extract=graph --graph-max-file-bytes=1048576         # tighter per-file byte cap
-fdu . --extract=metadata-graph --format=json                 # paths and metadata only
+fdu . --extract=graph                                            # all supported languages, JSONL
+fdu . --extract=graph --ignored=exclude --include='*.py'         # filtered fdu.graph/2 JSONL
+fdu . --extract=graph --graph-metrics --ignored=exclude          # single-pass structure and metrics
+fdu . --extract=graph --format=json                              # single JSON document
+fdu . --extract=graph --graph-lang=python,typescript,rust        # dialect subset
+fdu . --extract=graph --graph-max-file-bytes=1048576             # tighter per-file byte cap
+fdu . --extract=metadata-graph --format=json                     # paths and metadata only
+fdu --capabilities --format=json                                 # scan-free capability descriptor
 ```
 
 - **Supported dialects (`--graph-lang`):** `python` (`py`), `javascript` (`js`), `jsx`,
@@ -715,19 +719,30 @@ fdu . --extract=metadata-graph --format=json                 # paths and metadat
 - **Emitted records:** directory (`d:`) and file (`f:`) nodes, declaration entity nodes
   (`e:<file_key>:<idx>` with `kind`, `lsp_kind`, `name`, `parent`, `file`, `language`,
   `byte_span`, `name_span`, `line_span`, `modifiers`), and written relationship edges
-  (`imports`, `inherits`, `implements`).
+  (`imports`, `inherits`, `implements`). On `fdu.graph/2`, directory and file nodes add
+  canonical `portable_path`, `selected`, and `structural_context`; file nodes add
+  detected `language`, `extraction` (`disposition` and `reason`), and when
+  `--graph-metrics` is enabled, `classification` and per-file `metrics`.
 - **Compatible flags:** `--format=jsonl|json` (default `jsonl`), scope flags
   (`--scan-depth`, `--one-filesystem`, `--no-gitignore`, `--gitignore-budget`,
-  `--gitignore-line-limit`), cache flags (`--cache`, `--stale-ok`, `--cache-dir`),
-  `--allow-partial`, `--color`, and `--quiet`. View, selection, `--analyze`, and
-  `--watch` flags are refused so a graph always covers the full retained scope.
-- **Python surface:** `prepared = fdu.prepare_graph(PATH)` shares one capture snapshot
-  across `prepared.report()`, `prepared.write_metadata(...)`, and
-  `prepared.write_graph(dest, format="jsonl", languages=..., limits=fdu.ExtractionLimits(...))`.
-- **Completeness:** check the terminal `summary.complete` and `summary.coverage`
-  (`admitted_files`, `inapplicable_files`, `unsupported_files`, `capped_files`,
-  `unreliable_files`, `unread_files`, `inventory_complete`, `controls_complete`). An
-  incomplete graph exits `2` unless `--allow-partial` is passed.
+  `--gitignore-line-limit`), unified selection filters (`--ignored`, `--include`,
+  `--exclude`, `--subtree`, `--path-prefix`, `--min-size`, `--max-size`, `--kind`,
+  `--since`, `--before`, `--kind-id`, `--family-id`, `--group-id`), `--graph-metrics`
+  (with optional `--analyze` and `--workers`), cumulative limits
+  (`--graph-max-file-bytes`, `--graph-max-entities-per-file`,
+  `--graph-max-relations-per-file`, `--graph-max-files`, `--graph-max-entities`,
+  `--graph-max-relations`), cache flags (`--cache`, `--stale-ok`, `--cache-dir`),
+  `--allow-partial`, `--color`, and `--quiet`. View, display-bound, and `--watch` flags
+  are refused.
+- **Python surface:** `prepared = fdu.prepare_graph(PATH, ignored=..., filter=...)`
+  shares one capture snapshot across `prepared.report()`,
+  `prepared.write_metadata(...)`, and
+  `prepared.write_graph(dest, format="jsonl", languages=..., filter=..., include_metrics=..., limits=fdu.ExtractionLimits(...))`.
+  Call `fdu.capabilities()` for the same capability descriptor as
+  `fdu --capabilities --format=json`.
+- **Completeness:** verify one header, referential integrity, exact node and edge
+  counts, terminal `summary.complete` and `summary.coverage`, and the process exit code
+  together. An incomplete graph exits `2` unless `--allow-partial` is passed.
 
 ## Validate Every Automated Result
 
@@ -736,13 +751,15 @@ Check the process exit status and these fields:
 - `schema` and `section_versions` before parsing anything else: reports carry
   `fdu.report/15` with a per-section `section_versions` map (`envelope` plus each
   emitted section’s last-changed schema revision), watch change records carry
-  `fdu.stream/3`, `--cache-status` carries `fdu.cache/4`, and `--extract` graphs carry
-  `fdu.graph/1`. Prefer checking `section_versions["envelope"]` and the versions of
-  sections your tool actually reads over hardcoding a single `schema` string so
-  unrelated section bumps do not break consumers.
-  A Files watch first emits an ordinary report, then change records; aggregate views
-  repaint reports. An `invalidate` change requires rebuilding or resynchronizing the
-  inventory. Treat unknown schemas as unsupported instead of guessing at fields.
+  `fdu.stream/3`, `--cache-status` carries `fdu.cache/4`, `--extract` graphs carry
+  `fdu.graph/1` (or `fdu.graph/2` when filtered or metric-enriched), and
+  `--capabilities` carries `fdu.capabilities/1`. Prefer checking
+  `section_versions["envelope"]` and the versions of sections your tool actually reads
+  over hardcoding a single `schema` string so unrelated section bumps do not break
+  consumers. A Files watch first emits an ordinary report, then change records; aggregate
+  views repaint reports.
+  An `invalidate` change requires rebuilding or resynchronizing the inventory.
+  Treat unknown schemas as unsupported instead of guessing at fields.
   Read the
   [machine-output reference](https://github.com/jlevy/fdu/blob/main/docs/machine-output.md)
   before implementing a stream consumer.

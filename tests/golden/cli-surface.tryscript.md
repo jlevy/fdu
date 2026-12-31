@@ -37,6 +37,7 @@ Python, and Rust
 Usage: fdu [OPTIONS] <PATH>...
        fdu [PATH] --cache-status[=<SCOPE>] [--cache-clear[=<SCOPE>]]
        fdu [PATH] --cache-clear[=<SCOPE>]
+       fdu --capabilities [--format json|yaml]
        fdu --docs
        fdu --skill
        fdu --install-skill [--agent-base <DIR>]
@@ -156,6 +157,8 @@ CACHE MANAGEMENT
 OTHER
   -h, --help              Print help
   -V, --version           Print version
+      --capabilities      Print machine-readable engine capabilities (schemas, build features,
+                          dialects, limits) without scanning
       --docs              Print setup, common commands, cache behavior, and the complete usage guide
       --skill             Print a portable agent skill to stdout
       --install-skill     Write that skill under the project root, to .agents/skills/fdu/ and
@@ -164,15 +167,28 @@ OTHER
                           user scope, such as ~/.claude
 
 EXTRACTION
-      --extract <KIND>                Stream an fdu.graph/1 path graph instead of a report: `graph`
-                                      extracts code structure (Python, JS/JSX, TS/TSX, Rust, Lean
-                                      4); `metadata-graph` emits paths and metadata only [possible
-                                      values: graph, metadata-graph]
-      --graph-lang <LANGS>            Comma-separated languages for --extract=graph: python,
-                                      javascript, jsx, typescript, tsx, rust, lean (aliases: py, js,
-                                      ts, rs, lean4; default: all supported)
-      --graph-max-file-bytes <BYTES>  Maximum source file size in bytes for --extract=graph
-                                      (default: 4194304, 4 MiB)
+      --extract <KIND>
+          Stream an fdu.graph/1 (or negotiated fdu.graph/2) path graph instead of a report: `graph`
+          extracts code structure (Python, JS/JSX, TS/TSX, Rust, Lean 4); `metadata-graph` emits
+          paths and metadata only [possible values: graph, metadata-graph]
+      --graph-lang <LANGS>
+          Comma-separated languages for --extract=graph: python, javascript, jsx, typescript, tsx,
+          rust, lean (aliases: py, js, ts, rs, lean4; default: all supported)
+      --graph-metrics
+          Emit fdu.graph/2 with per-file metrics, classification, detected dialect, and extraction
+          disposition in one pass (defaults to --analyze=metrics unless --analyze is specified)
+      --graph-max-file-bytes <BYTES>
+          Maximum source file size in bytes for --extract=graph (default: 4194304, 4 MiB)
+      --graph-max-entities-per-file <N>
+          Maximum structure entities admitted per file for --extract=graph (default: 10000)
+      --graph-max-relations-per-file <N>
+          Maximum structure relations admitted per file for --extract=graph (default: 10000)
+      --graph-max-files <N>
+          Maximum cumulative source files extracted for --extract=graph (default: 100000)
+      --graph-max-entities <N>
+          Maximum cumulative structure entities emitted for --extract=graph (default: 2000000)
+      --graph-max-relations <N>
+          Maximum cumulative structure relations emitted for --extract=graph (default: 2000000)
 
 Agent setup:
   uvx --no-build fdu@latest --install-skill
@@ -896,16 +912,20 @@ Use a retained index and reconciliation when maintaining an inventory.
 
 ## Extract Code-Structure Graphs
 
-Use `--extract=graph` to stream an `fdu.graph/1` document or JSON Lines stream with
-every retained directory, file, declaration entity, and written relationship across
-Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4:
+Use `--extract=graph` to stream an `fdu.graph/1` (unfiltered) or negotiated
+`fdu.graph/2` (filtered or metric-enriched) document or JSON Lines stream with
+directories, files, declaration entities, and written relationships across Python,
+JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4:
 
 ```bash
-fdu . --extract=graph                                        # all supported languages, JSONL
-fdu . --extract=graph --format=json                          # single JSON document
-fdu . --extract=graph --graph-lang=python,typescript,rust    # dialect subset
-fdu . --extract=graph --graph-max-file-bytes=1048576         # tighter per-file byte cap
-fdu . --extract=metadata-graph --format=json                 # paths and metadata only
+fdu . --extract=graph                                            # all supported languages, JSONL
+fdu . --extract=graph --ignored=exclude --include='*.py'         # filtered fdu.graph/2 JSONL
+fdu . --extract=graph --graph-metrics --ignored=exclude          # single-pass structure and metrics
+fdu . --extract=graph --format=json                              # single JSON document
+fdu . --extract=graph --graph-lang=python,typescript,rust        # dialect subset
+fdu . --extract=graph --graph-max-file-bytes=1048576             # tighter per-file byte cap
+fdu . --extract=metadata-graph --format=json                     # paths and metadata only
+fdu --capabilities --format=json                                 # scan-free capability descriptor
 ```
 
 - **Supported dialects (`--graph-lang`):** `python` (`py`), `javascript` (`js`), `jsx`,
@@ -913,19 +933,30 @@ fdu . --extract=metadata-graph --format=json                 # paths and metadat
 - **Emitted records:** directory (`d:`) and file (`f:`) nodes, declaration entity nodes
   (`e:<file_key>:<idx>` with `kind`, `lsp_kind`, `name`, `parent`, `file`, `language`,
   `byte_span`, `name_span`, `line_span`, `modifiers`), and written relationship edges
-  (`imports`, `inherits`, `implements`).
+  (`imports`, `inherits`, `implements`). On `fdu.graph/2`, directory and file nodes add
+  canonical `portable_path`, `selected`, and `structural_context`; file nodes add
+  detected `language`, `extraction` (`disposition` and `reason`), and when
+  `--graph-metrics` is enabled, `classification` and per-file `metrics`.
 - **Compatible flags:** `--format=jsonl|json` (default `jsonl`), scope flags
   (`--scan-depth`, `--one-filesystem`, `--no-gitignore`, `--gitignore-budget`,
-  `--gitignore-line-limit`), cache flags (`--cache`, `--stale-ok`, `--cache-dir`),
-  `--allow-partial`, `--color`, and `--quiet`. View, selection, `--analyze`, and
-  `--watch` flags are refused so a graph always covers the full retained scope.
-- **Python surface:** `prepared = fdu.prepare_graph(PATH)` shares one capture snapshot
-  across `prepared.report()`, `prepared.write_metadata(...)`, and
-  `prepared.write_graph(dest, format="jsonl", languages=..., limits=fdu.ExtractionLimits(...))`.
-- **Completeness:** check the terminal `summary.complete` and `summary.coverage`
-  (`admitted_files`, `inapplicable_files`, `unsupported_files`, `capped_files`,
-  `unreliable_files`, `unread_files`, `inventory_complete`, `controls_complete`). An
-  incomplete graph exits `2` unless `--allow-partial` is passed.
+  `--gitignore-line-limit`), unified selection filters (`--ignored`, `--include`,
+  `--exclude`, `--subtree`, `--path-prefix`, `--min-size`, `--max-size`, `--kind`,
+  `--since`, `--before`, `--kind-id`, `--family-id`, `--group-id`), `--graph-metrics`
+  (with optional `--analyze` and `--workers`), cumulative limits
+  (`--graph-max-file-bytes`, `--graph-max-entities-per-file`,
+  `--graph-max-relations-per-file`, `--graph-max-files`, `--graph-max-entities`,
+  `--graph-max-relations`), cache flags (`--cache`, `--stale-ok`, `--cache-dir`),
+  `--allow-partial`, `--color`, and `--quiet`. View, display-bound, and `--watch` flags
+  are refused.
+- **Python surface:** `prepared = fdu.prepare_graph(PATH, ignored=..., filter=...)`
+  shares one capture snapshot across `prepared.report()`,
+  `prepared.write_metadata(...)`, and
+  `prepared.write_graph(dest, format="jsonl", languages=..., filter=..., include_metrics=..., limits=fdu.ExtractionLimits(...))`.
+  Call `fdu.capabilities()` for the same capability descriptor as
+  `fdu --capabilities --format=json`.
+- **Completeness:** verify one header, referential integrity, exact node and edge
+  counts, terminal `summary.complete` and `summary.coverage`, and the process exit code
+  together. An incomplete graph exits `2` unless `--allow-partial` is passed.
 
 ## Validate Every Automated Result[REGEX_BOUNDARY]
 
@@ -934,13 +965,15 @@ Check the process exit status and these fields:
 - `schema` and `section_versions` before parsing anything else: reports carry
   `fdu.report/15` with a per-section `section_versions` map (`envelope` plus each
   emitted section’s last-changed schema revision), watch change records carry
-  `fdu.stream/3`, `--cache-status` carries `fdu.cache/4`, and `--extract` graphs carry
-  `fdu.graph/1`. Prefer checking `section_versions["envelope"]` and the versions of
-  sections your tool actually reads over hardcoding a single `schema` string so
-  unrelated section bumps do not break consumers.
-  A Files watch first emits an ordinary report, then change records; aggregate views
-  repaint reports. An `invalidate` change requires rebuilding or resynchronizing the
-  inventory. Treat unknown schemas as unsupported instead of guessing at fields.
+  `fdu.stream/3`, `--cache-status` carries `fdu.cache/4`, `--extract` graphs carry
+  `fdu.graph/1` (or `fdu.graph/2` when filtered or metric-enriched), and
+  `--capabilities` carries `fdu.capabilities/1`. Prefer checking
+  `section_versions["envelope"]` and the versions of sections your tool actually reads
+  over hardcoding a single `schema` string so unrelated section bumps do not break
+  consumers. A Files watch first emits an ordinary report, then change records; aggregate
+  views repaint reports.
+  An `invalidate` change requires rebuilding or resynchronizing the inventory.
+  Treat unknown schemas as unsupported instead of guessing at fields.
   Read the
   [machine-output reference](https://github.com/jlevy/fdu/blob/main/docs/machine-output.md)
   before implementing a stream consumer.
@@ -1343,21 +1376,33 @@ CONTENT ANALYSIS
 GRAPH EXTRACTION
   --extract=graph streams the retained path graph plus in-process code-structure
   entities and written relationships (imports, inherits, implements) in fdu.graph/1
-  format for Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4.
+  (unfiltered) or fdu.graph/2 (filtered or with --graph-metrics) for Python,
+  JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4.
   --extract=metadata-graph emits directory and file metadata only, reading no
   source bodies, and works even when built without the `structure` build feature.
 
     fdu . --extract=graph --format=jsonl
+    fdu . --extract=graph --ignored=exclude --include='*.py' --format=jsonl
+    fdu . --extract=graph --graph-metrics --ignored=exclude --format=jsonl
     fdu . --extract=graph --graph-lang=python,typescript,rust --format=json
     fdu . --extract=metadata-graph --format=json
+    fdu --capabilities --format=json
 
   --graph-lang accepts a comma-separated list of dialects (python, javascript,
   jsx, typescript, tsx, rust, lean) or aliases (py, js, ts, rs, lean4).
-  --graph-max-file-bytes overrides the per-file source byte cap (default 4 MiB).
-  --format accepts jsonl (default) or json. Scope, cache, --allow-partial,
-  --color, and --quiet apply; view, selection, --analyze, and --watch flags are
-  refused. Check terminal summary.complete and summary.coverage before trusting
-  totals; incomplete exports exit 2 unless --allow-partial is set.
+  --graph-metrics emits fdu.graph/2 with per-file metrics, classification,
+  detected dialect, and extraction disposition in one pass (defaults to
+  --analyze=metrics unless --analyze selects lines, code, or words).
+  --graph-max-file-bytes, --graph-max-entities-per-file,
+  --graph-max-relations-per-file, --graph-max-files, --graph-max-entities, and
+  --graph-max-relations bound extraction admission.
+  --format accepts jsonl (default) or json. Scope, selection filters, --ignored,
+  cache, --allow-partial, --color, and --quiet apply; view, display-bound, and --watch flags are
+  refused (--analyze requires --graph-metrics). Check terminal summary.complete
+  and summary.coverage before trusting totals; incomplete exports exit 2 unless
+  --allow-partial is set.
+  `fdu --capabilities --format=json` prints supported schemas, build features,
+  dialects, and limits without scanning any path.
 
 CACHE BEHAVIOR
   --cache=auto, the default, uses the cache only where the kind of run gains from
@@ -1401,7 +1446,8 @@ IGNORE RULES
 OUTPUT AND AUTOMATION
   Every machine report uses fdu.report/15 (with a per-section `section_versions`
   map alongside `schema`); watch changes use fdu.stream/3;
-  graph exports use fdu.graph/1.
+  graph exports use fdu.graph/1 (or negotiated fdu.graph/2); capabilities use
+  fdu.capabilities/1.
   A Files watch emits an initial ordinary report, then change records;
   aggregate views repaint reports. An invalidate change requires rebuilding
   or resynchronizing the inventory, not continuing from incomplete state.
@@ -1476,6 +1522,7 @@ $ fdu --definitely-not-an-option
 ! Usage: fdu [OPTIONS] <PATH>...
 !        fdu [PATH] --cache-status[=<SCOPE>] [--cache-clear[=<SCOPE>]]
 !        fdu [PATH] --cache-clear[=<SCOPE>]
+!        fdu --capabilities [--format json|yaml]
 !        fdu --docs
 !        fdu --skill
 !        fdu --install-skill [--agent-base <DIR>]

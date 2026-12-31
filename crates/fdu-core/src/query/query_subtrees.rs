@@ -20,7 +20,7 @@ pub(crate) fn newer_times(left: Option<Times>, right: Option<Times>) -> Option<T
 
 /// Directory bytes and activity after exclusions, independent of positive predicates.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct SubtreeValues {
+pub(crate) struct SubtreeValues {
     pub bytes: u64,
     pub allocated: u64,
     /// The newest time on each clock of any entry counted, the directory's own included
@@ -88,7 +88,7 @@ pub(super) fn pruned(filter: &CompiledFilter, candidate: &Candidate<'_>) -> bool
 /// `(start_id, start_path)`. Sizes count regular files; recency also observes empty
 /// directories, symlinks, and other entries. The scan root is a traversal boundary, not
 /// a selectable entry, so its own timestamp never counts.
-pub(super) fn measure(
+pub(crate) fn measure(
     index: IndexView<'_>,
     filter: &CompiledFilter,
     identity: NameIdentity,

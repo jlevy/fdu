@@ -1454,7 +1454,7 @@ impl RowContext {
 
 /// A regular file's type and detection evidence, or null for any other row: the same
 /// object on a list row and a tree node.
-fn emit_classification(sink: &mut impl Sink, classification: Option<&ContentDetection>) {
+pub(crate) fn emit_classification(sink: &mut impl Sink, classification: Option<&ContentDetection>) {
     emit_field(sink, Field::nullable("classification"), true, |sink| match classification {
         Some(classification) => {
             sink.event(Event::BeginMap(Shape::Block));

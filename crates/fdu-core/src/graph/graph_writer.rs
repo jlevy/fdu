@@ -8,6 +8,39 @@ use crate::report_format::emit_str_field;
 /// Schema identifier emitted in every `fdu.graph/1` JSON document and JSON Lines header.
 pub const GRAPH_SCHEMA: &str = "fdu.graph/1";
 
+/// Schema identifier emitted in negotiated `fdu.graph/2` filtered or metric-enriched
+/// JSON documents and JSON Lines headers.
+pub const GRAPH_SCHEMA_V2: &str = "fdu.graph/2";
+
+/// Wire schema revision negotiated for a graph export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GraphSchemaVersion {
+    /// Original unfiltered metadata/structure graph contract (`fdu.graph/1`).
+    V1,
+    /// Filtered, canonical-portable-path, and optional per-file metric contract (`fdu.graph/2`).
+    V2,
+}
+
+impl GraphSchemaVersion {
+    /// Canonical wire schema identifier (`"fdu.graph/1"` or `"fdu.graph/2"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::V1 => GRAPH_SCHEMA,
+            Self::V2 => GRAPH_SCHEMA_V2,
+        }
+    }
+
+    /// Parse a wire schema identifier (`"fdu.graph/1"`, `"fdu.graph/2"`, `"1"`, `"2"`).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "fdu.graph/1" | "1" | "v1" => Some(Self::V1),
+            "fdu.graph/2" | "2" | "v2" => Some(Self::V2),
+            _ => None,
+        }
+    }
+}
+
 /// Framing of a metadata graph written from an immutable capture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -65,13 +98,28 @@ const SHRINK_RECORD_CAPACITY: usize = 4 * 1024;
 pub(crate) struct GraphWriter<'a> {
     out: &'a mut dyn Write,
     encoding: GraphEncoding,
+    schema: &'static str,
     array_has_item: bool,
     sink: JsonSink<String>,
 }
 
 impl<'a> GraphWriter<'a> {
     pub(crate) fn new(out: &'a mut dyn Write, encoding: GraphEncoding) -> Self {
-        Self { out, encoding, array_has_item: false, sink: JsonSink::line() }
+        Self::new_with_schema(out, encoding, GraphSchemaVersion::V1)
+    }
+
+    pub(crate) fn new_with_schema(
+        out: &'a mut dyn Write,
+        encoding: GraphEncoding,
+        schema: GraphSchemaVersion,
+    ) -> Self {
+        Self {
+            out,
+            encoding,
+            schema: schema.as_str(),
+            array_has_item: false,
+            sink: JsonSink::line(),
+        }
     }
 
     pub(crate) fn record(
@@ -86,7 +134,7 @@ impl<'a> GraphWriter<'a> {
             match record {
                 Record::Header => {
                     self.sink.push_raw("{\"schema\": \"");
-                    self.sink.push_raw(GRAPH_SCHEMA);
+                    self.sink.push_raw(self.schema);
                     self.sink.push_raw("\", \"inventory\": ");
                 }
                 Record::Node | Record::Edge => {
@@ -101,7 +149,7 @@ impl<'a> GraphWriter<'a> {
             self.sink.event(Event::BeginMap(Shape::Inline));
             emit_str_field(&mut self.sink, "record", kind);
             if matches!(record, Record::Header) {
-                emit_str_field(&mut self.sink, "schema", GRAPH_SCHEMA);
+                emit_str_field(&mut self.sink, "schema", self.schema);
             }
             self.sink.event(Event::Key(field));
         }

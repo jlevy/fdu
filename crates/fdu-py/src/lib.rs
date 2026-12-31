@@ -1803,60 +1803,36 @@ fn parse_sort(value: &str) -> PyResult<&'static str> {
         .map_err(|refusal| value_error(&refusal))
 }
 
-/// Canonical cross-language vocabulary used by the public facade's parity test.
+/// Canonical cross-language vocabulary used by the public facade's parity test, derived
+/// directly from [`fdu_core::Capabilities::current`] so CLI and Python stay in lockstep.
 #[pyfunction]
 fn contract(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    let caps = fdu_core::Capabilities::current();
     let contract = PyDict::new(py);
-    contract.set_item("cache_policies", ["auto", "on", "off"])?;
-    contract.set_item("analysis", ["none", "lines", "code", "words", "all", "metrics"])?;
-    // Derived, never copied. A hand-written list here is a second definition of a
-    // grammar the library owns, and a parity test comparing two copies of the same
-    // mistake passes: this list had drifted out of ViewSpec::ALL order and the
-    // assertion never noticed, because Python had been written from the same copy
-    // (fdu-ggux). Deriving it means the next view needs no edit in this file.
-    let mut views: Vec<&str> = ViewSpec::ALL.iter().map(|view| view.label()).collect();
-    views.push("full");
-    contract.set_item("views", views)?;
-    contract.set_item("formats", fdu_core::report_format::Format::ALL)?;
-    contract.set_item("entry_kinds", ["file", "dir", "symlink", "other"])?;
-    contract.set_item("size_metrics", ["allocated", "apparent"])?;
-    let time_bases: Vec<&str> =
-        fdu_core::TimeBasis::ALL.iter().map(|basis| basis.label()).collect();
-    contract.set_item("time_bases", time_bases)?;
-    // Derived like the views: `fdu.opened.IssueKind` decodes each label by value and
-    // raises on one it lacks, so a cause the engine adds fails public_smoke until Python
-    // lists it, not a caller's read of a root that reports it (review A5 on #242).
-    let issue_kinds: Vec<&str> =
-        fdu_core::IssueKind::ALL.iter().map(|kind| kind.as_str()).collect();
-    contract.set_item("issue_kinds", issue_kinds)?;
-    let sort_keys: Vec<_> = ["size", "count", "time", "name"]
-        .into_iter()
-        .chain(fdu_core::content::METRICS.iter().map(|metric| metric.name))
-        .collect();
-    contract.set_item("sort_keys", sort_keys)?;
-    contract.set_item("cache_scopes", fdu_core::CacheScope::LABELS)?;
-    contract.set_item("cache_states", fdu_core::CacheState::LABELS)?;
-    contract.set_item("content_states", fdu_core::ContentState::LABELS)?;
-    // Derived like the issue kinds: `fdu.ContentUnit` decodes each label by value, and
-    // reads one it lacks as a later build's plain label, so a unit the engine adds fails
-    // public_smoke until Python lists it, rather than reaching a caller as a `str`.
-    let content_units: Vec<&str> =
-        fdu_core::content::ContentUnit::ALL.iter().map(|unit| unit.label()).collect();
-    contract.set_item("content_units", content_units)?;
-    contract.set_item("stale_reasons", fdu_core::StaleReason::LABELS)?;
-    contract.set_item("leftover_kinds", fdu_core::LeftoverKind::LABELS)?;
-    contract.set_item(
-        "extension_levels",
-        fdu_core::query::ExtensionLevel::ALL.iter().map(|level| level.label()).collect::<Vec<_>>(),
-    )?;
-    contract.set_item(
-        "directory_metric_bases",
-        fdu_core::query::DirectoryMetricBasis::ALL
-            .iter()
-            .map(|basis| basis.label())
-            .collect::<Vec<_>>(),
-    )?;
+    contract.set_item("cache_policies", caps.cache_policies)?;
+    contract.set_item("analysis", caps.analysis)?;
+    contract.set_item("views", caps.views)?;
+    contract.set_item("formats", caps.formats)?;
+    contract.set_item("entry_kinds", caps.entry_kinds)?;
+    contract.set_item("size_metrics", caps.size_metrics)?;
+    contract.set_item("time_bases", caps.time_bases)?;
+    contract.set_item("issue_kinds", caps.issue_kinds)?;
+    contract.set_item("sort_keys", caps.sort_keys)?;
+    contract.set_item("cache_scopes", caps.cache_scopes)?;
+    contract.set_item("cache_states", caps.cache_states)?;
+    contract.set_item("content_states", caps.content_states)?;
+    contract.set_item("content_units", caps.content_units)?;
+    contract.set_item("stale_reasons", caps.stale_reasons)?;
+    contract.set_item("leftover_kinds", caps.leftover_kinds)?;
+    contract.set_item("extension_levels", caps.extension_levels)?;
+    contract.set_item("directory_metric_bases", caps.directory_metric_bases)?;
     Ok(contract)
+}
+
+/// Authoritative machine-readable capabilities JSON shared with `fdu --capabilities`.
+#[pyfunction]
+fn capabilities() -> String {
+    fdu_core::Capabilities::current().render_json()
 }
 
 #[pymodule]
@@ -1889,6 +1865,7 @@ fn native_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(scan, m)?)?;
     m.add_function(wrap_pyfunction!(main, m)?)?;
     m.add_function(wrap_pyfunction!(contract, m)?)?;
+    m.add_function(wrap_pyfunction!(capabilities, m)?)?;
     m.add_function(wrap_pyfunction!(parse_sort, m)?)?;
     opened_binding::register(m)?;
     prepared_graph_binding::register(m)?;

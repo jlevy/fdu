@@ -859,16 +859,23 @@ class PreparedGraph:
         *,
         format: Literal["json", "jsonl", Format.JSON, Format.JSONL] = "jsonl",
         include_structure: bool = True,
+        include_metrics: bool = False,
         languages: Sequence[str] | None = None,
+        filter: Filter | None = None,
+        schema: str | None = None,
         limits: ExtractionLimits | None = None,
     ) -> GraphExportReport:
-        """Publish a graph file (`fdu.graph/1`) with metadata and code structure.
+        """Publish a graph file (`fdu.graph/1` or negotiated `fdu.graph/2`) with metadata,
+        optional code structure, and optional single-pass per-file metrics.
 
         When ``include_structure`` is true (default), extracts declarations and written
         relationships for every supported dialect: ``python`` (``py``), ``javascript``
         (``js``), ``jsx``, ``typescript`` (``ts``), ``tsx``, ``rust`` (``rs``), and
         ``lean`` (``lean4``). Pass ``languages`` to filter to specific dialects; note
         that ``jsx`` and ``tsx`` are distinct from ``javascript`` and ``typescript``.
+        Pass ``filter`` to narrow within the capture's retained facts (negotiating
+        ``fdu.graph/2``), or ``include_metrics=True`` on a capture prepared with
+        content analysis enabled.
         """
         if isinstance(languages, (str, bytes, bytearray)):
             raise TypeError("languages must be a sequence of language names, not str or bytes")
@@ -879,12 +886,16 @@ class PreparedGraph:
         lang_list = list(languages) if languages is not None else None
         if lang_list is not None and not lang_list:
             raise InvalidArgumentError("languages must not be empty")
+        filter_wire = _filter_wire_fields(filter) if filter is not None else None
         values = _call(
             self._inner.write_graph,
             destination,
             format=str(format),
             include_structure=include_structure,
+            include_metrics=include_metrics,
             languages=lang_list,
+            filter=filter_wire,
+            schema=schema,
             max_file_bytes=limits.max_file_bytes if limits is not None else None,
             max_entities_per_file=limits.max_entities_per_file if limits is not None else None,
             max_relations_per_file=limits.max_relations_per_file if limits is not None else None,
@@ -898,20 +909,24 @@ class PreparedGraph:
 def prepare_graph(
     root: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
     *,
+    ignored: IgnoredEntries | None = None,
+    filter: Filter | None = None,
     cache: CachePolicy = CachePolicy.AUTO,
     stale_ok: bool = False,
     cache_dir: str | os.PathLike[str] | None = None,
     scan: ScanOptions | None = None,
     analysis: AnalysisOptions | None = None,
 ) -> PreparedGraph:
-    """Prepare the full retained inventory of one or several disjoint roots.
+    """Prepare the retained inventory of one or several disjoint roots for graph export.
 
-    Scope and metric options use the ordinary report's vocabulary. Graph writers
-    produce the full retained inventory within that scope, using a new destination
-    in an existing directory that supports hard links.
+    Scope, ``ignored``, ``filter``, and metric options use the ordinary report's
+    vocabulary. Eligible restrictions such as ``ignored`` push into capture scope before
+    analyzers run; export-time filters on :meth:`PreparedGraph.write_graph` may only
+    narrow within this capture.
     """
     scan_options = scan if scan is not None else ScanOptions()
     analysis_options = analysis if analysis is not None else AnalysisOptions()
+    filter_wire = _filter_wire_fields(filter) if filter is not None else None
     native = _call(
         _native.prepare_graph,
         _roots(root),
@@ -925,8 +940,19 @@ def prepare_graph(
         control_line_limit=_bound(scan_options.control_line_limit),
         analyze=str(analysis_options.analyze),
         analysis_workers=analysis_options.workers,
+        ignored=str(ignored) if ignored is not None else None,
+        filter=filter_wire,
     )
     return PreparedGraph(native)
+
+
+def capabilities() -> dict[str, Any]:
+    """Return the engine's machine-readable capability descriptor (``fdu.capabilities/1``).
+
+    Generated from the exact same ``fdu-core`` declarations as ``fdu --capabilities
+    --format json`` without scanning any filesystem path.
+    """
+    return _loads_object(_call(_native.capabilities))
 
 
 def _roots(root: object) -> list[str | os.PathLike[str]]:

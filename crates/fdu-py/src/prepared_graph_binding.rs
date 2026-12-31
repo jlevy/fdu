@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use fdu_core::graph::{GraphEncoding, GraphExportOptions};
+use fdu_core::graph::{GraphEncoding, GraphExportOptions, GraphSchemaVersion};
 use fdu_core::query::{
     AxisNames, Delivery, Request, RequestSpec, RootsRequest, parse_cache_policy,
 };
@@ -13,7 +13,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use super::{ANALYZE_DEFAULT, PyOneShot, to_py_err, value_error};
+use super::{ANALYZE_DEFAULT, PyOneShot, opened_binding, to_py_err, value_error};
 
 #[pyclass(name = "PreparedGraph", module = "fdu._native", frozen)]
 struct PyPreparedGraph {
@@ -76,7 +76,10 @@ impl PyPreparedGraph {
         *,
         format = "jsonl",
         include_structure = true,
+        include_metrics = false,
         languages = None,
+        filter = None,
+        schema = None,
         max_file_bytes = None,
         max_entities_per_file = None,
         max_relations_per_file = None,
@@ -91,7 +94,10 @@ impl PyPreparedGraph {
         destination: PathBuf,
         format: &str,
         include_structure: bool,
+        include_metrics: bool,
         languages: Option<Vec<String>>,
+        filter: Option<&Bound<'_, PyDict>>,
+        schema: Option<&str>,
         max_file_bytes: Option<usize>,
         max_entities_per_file: Option<usize>,
         max_relations_per_file: Option<usize>,
@@ -116,32 +122,52 @@ impl PyPreparedGraph {
             if let Some(langs) = languages {
                 opts = opts.with_languages(parse_languages(langs)?);
             }
-            opts
+            let mut limits = ExtractionLimits::default();
+            if let Some(v) = max_file_bytes {
+                limits = limits.with_max_file_bytes(v);
+            }
+            if max_entities_per_file.is_some() || max_relations_per_file.is_some() {
+                limits = limits.with_per_file_limits(
+                    max_entities_per_file.unwrap_or(limits.max_entities_per_file),
+                    max_relations_per_file.unwrap_or(limits.max_relations_per_file),
+                );
+            }
+            if max_total_files.is_some()
+                || max_total_entities.is_some()
+                || max_total_relations.is_some()
+            {
+                limits = limits.with_total_limits(
+                    max_total_files.unwrap_or(limits.max_total_files),
+                    max_total_entities.unwrap_or(limits.max_total_entities),
+                    max_total_relations.unwrap_or(limits.max_total_relations),
+                );
+            }
+            opts.with_limits(limits)
         } else {
             GraphExportOptions::metadata()
         };
-        let mut limits = ExtractionLimits::default();
-        if let Some(v) = max_file_bytes {
-            limits = limits.with_max_file_bytes(v);
+        options = options.with_metrics(include_metrics);
+        if let Some(schema_name) = schema {
+            let version = GraphSchemaVersion::parse(schema_name).ok_or_else(|| {
+                PyValueError::new_err(format!(
+                    "unknown graph schema {schema_name:?}; expected 'fdu.graph/1' or 'fdu.graph/2'"
+                ))
+            })?;
+            options = options.with_schema_version(version);
         }
-        if max_entities_per_file.is_some() || max_relations_per_file.is_some() {
-            limits = limits.with_per_file_limits(
-                max_entities_per_file.unwrap_or(limits.max_entities_per_file),
-                max_relations_per_file.unwrap_or(limits.max_relations_per_file),
-            );
+        if let Some(filter_dict) = filter {
+            let req = self.capture.request().request();
+            let parsed = opened_binding::parse_filter_for_graph(
+                filter_dict,
+                req.basis.scope.read_controls,
+                req.basis.scope.types.clone(),
+                req.now,
+            )?;
+            options = options.with_filter(parsed);
         }
-        if max_total_files.is_some()
-            || max_total_entities.is_some()
-            || max_total_relations.is_some()
-        {
-            limits = limits.with_total_limits(
-                max_total_files.unwrap_or(limits.max_total_files),
-                max_total_entities.unwrap_or(limits.max_total_entities),
-                max_total_relations.unwrap_or(limits.max_total_relations),
-            );
-        }
-        options = options.with_limits(limits);
-        options.validate(&StructureRegistry::builtin()).map_err(PyValueError::new_err)?;
+        options
+            .validate_for_capture(&self.capture, &StructureRegistry::builtin())
+            .map_err(PyValueError::new_err)?;
 
         let report = py
             .detach(move || {
@@ -152,7 +178,11 @@ impl PyPreparedGraph {
             .map_err(to_py_err)?;
         let result = PyDict::new(py);
         result.set_item("snapshot", self.capture.snapshot().to_string())?;
+        result.set_item("schema", report.schema.as_str())?;
         result.set_item("complete", report.status.is_complete())?;
+        result.set_item("selected_dirs", report.coverage.selected_dirs)?;
+        result.set_item("structural_context_dirs", report.coverage.structural_context_dirs)?;
+        result.set_item("selected_files", report.coverage.selected_files)?;
         result.set_item("admitted_files", report.coverage.admitted_files)?;
         result.set_item("inapplicable_files", report.coverage.inapplicable_files)?;
         result.set_item("unsupported_files", report.coverage.unsupported_files)?;
@@ -179,6 +209,8 @@ impl PyPreparedGraph {
     control_line_limit = None,
     analyze = ANALYZE_DEFAULT,
     analysis_workers = 0,
+    ignored = None,
+    filter = None,
 ))]
 #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 fn prepare_graph(
@@ -194,6 +226,8 @@ fn prepare_graph(
     control_line_limit: Option<&str>,
     analyze: &str,
     analysis_workers: usize,
+    ignored: Option<&str>,
+    filter: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PyPreparedGraph> {
     let scan_depth = max_depth.map(|depth| depth.to_string());
     let first = roots.first().map_or_else(|| std::path::Path::new(""), PathBuf::as_path);
@@ -204,14 +238,12 @@ fn prepare_graph(
     spec.control_budget = control_budget;
     spec.control_line_limit = control_line_limit;
     spec.analyze = Some(analyze);
-    spec.read.views = Some("files");
-    spec.read.limit = Some("all");
-    let request = Request::build(&spec, SystemTime::now(), &AxisNames::FIELDS)
-        .and_then(|request| {
-            request.validate()?;
-            Ok(request)
-        })
-        .map_err(|error| value_error(&error))?;
+    let request = opened_binding::build_fresh_graph_request(
+        Box::new(spec),
+        filter,
+        ignored,
+        SystemTime::now(),
+    )?;
     let cache =
         parse_cache_policy(cache, AxisNames::FIELDS.cache).map_err(|error| value_error(&error))?;
     py.detach(move || {

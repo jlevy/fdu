@@ -471,22 +471,29 @@ time, so a Files watch follows that change with an `upsert` record for the direc
 unless it is the scan root or the selection leaves directories out.
 It is an ordinary `fdu.stream/3` record.
 
-## Code-Structure Graphs (`fdu.graph/1`)
+## Code-Structure Graphs (`fdu.graph/1` and `fdu.graph/2`)
 
 ```shell
 fdu . --extract=graph --format=jsonl
+fdu . --extract=graph --ignored=exclude --include='*.py' --format=jsonl
+fdu . --extract=graph --graph-metrics --ignored=exclude --format=jsonl
 fdu . --extract=graph --graph-lang=python,typescript,rust --format=json
 fdu . --extract=metadata-graph --format=json
 ```
 
-`fdu.graph/1` streams one immutable prepared capture’s retained directory/file inventory
-and, under `--extract=graph` (or Python
+`fdu.graph/1` and `fdu.graph/2` stream one immutable prepared capture’s directory and
+regular-file inventory and, under `--extract=graph` (or Python
 `PreparedGraph.write_graph(include_structure=True)`), in-process code-structure
 declarations and written relationships across Python, JavaScript/JSX, TypeScript/TSX,
 Rust, and Lean 4.
 
-- **JSON (`--format=json`):** one document with keys `schema` (`"fdu.graph/1"`),
-  `inventory`, `nodes`, `edges`, and `summary`.
+- **Schema negotiation:** Unfiltered exports without `--graph-metrics` keep
+  `fdu.graph/1` byte-compatible for existing readers.
+  Filtered exports (`--ignored`, unified selection filters on capture or export) and
+  single-pass metric-enriched exports (`--graph-metrics` / `include_metrics=True`)
+  negotiate `fdu.graph/2`.
+- **JSON (`--format=json`):** one document with keys `schema` (`"fdu.graph/1"` or
+  `"fdu.graph/2"`), `inventory`, `nodes`, `edges`, and `summary`.
 - **JSON Lines (`--format=jsonl`, default):** one `header` record (`schema`,
   `inventory`), followed by `node` records, `edge` records, and a terminal `summary`
   record.
@@ -507,6 +514,47 @@ Rust, and Lean 4.
   `controls_complete`, `unseen_files`, `units`, and `links`). Note that wire
   `unreliable_files` and `unread_files` correspond to Rust/Python `parse_error_files`
   and `io_error_files`.
+
+### `fdu.graph/1` to `fdu.graph/2` Delta
+
+| Surface | `fdu.graph/1` | `fdu.graph/2` |
+| --- | --- | --- |
+| `inventory.scope` | `projection`, `selection: "all-retained"`, `analyze`, `limits` | Adds `include_structure`, `include_metrics`, `filtered`, structured `filter` (`capture` and `export`), and enabled content units in `analyze` |
+| Directory and file nodes | `key`, `kind`, `root`, `path`, optional `path_raw`, `parent`, `attrs` | Adds canonical root-relative `portable_path`, `selected`, and `structural_context` (ancestor directories emitted solely for parent-chain integrity carry `selected: false, structural_context: true`) |
+| File nodes | Same fields as directory nodes | Adds detected `language` (`python`, `javascript`, `jsx`, `typescript`, `tsx`, `rust`, `lean`, or `null`), `extraction` (`{disposition, reason}` or `null`), and when `--graph-metrics` is enabled, `classification` and per-file `metrics` (`status`, `lines`, and requested `code` and `words` unit outcomes) |
+| `summary.coverage` | Extraction and inventory/control counters | Adds `selected_dirs`, `structural_context_dirs`, and `selected_files` reconciling `selected_files == admitted_files + inapplicable_files + unread_files + unsupported_files + capped_files + unreliable_files` when structure is enabled, plus content units in `coverage.units` when metrics are enabled |
+
+### Complete-Envelope Stream Verification
+
+Consumers reading JSON or JSON Lines graph streams must verify the complete envelope
+alongside process exit status before trusting totals:
+
+1. Exactly one `header` record with a recognized `schema` (`fdu.graph/1` or
+   `fdu.graph/2`).
+2. Strictly ordered records with referential integrity: every node’s non-null `parent`
+   appeared in an earlier node record, and every edge’s `source` appeared in a node
+   record.
+3. Exactly one terminal `summary` record whose `nodes` and `edges` counts match the
+   actual emitted record counts.
+4. Inspect `summary.complete`, `summary.coverage`, and the process exit code together;
+   never treat an empty stream or a stream missing its terminal `summary` (such as an
+   early exit 2 or broken pipe) as complete.
+
+## Capabilities Descriptor (`fdu.capabilities/1`)
+
+```shell
+fdu --capabilities --format=json
+fdu --capabilities --format=yaml
+```
+
+`fdu --capabilities` prints a scan-free machine-readable descriptor generated from the
+same `fdu-core` declarations as Python `fdu.capabilities()` and `fdu._native.contract()`
+without requiring or reading any `PATH`. It reports `schema` (`"fdu.capabilities/1"`),
+`core_version`, `cli_version`, `schemas` (`report`, `report_envelope_version`,
+`report_section_versions`, `graph`, `stream`, `cache`, `capabilities`), compiled
+`build_features` (`watch`, `structure`), `graph_projections`, `graph_encodings`,
+`structure_dialects`, `ignore_modes`, vocabulary lists, and `limits` (including
+`extraction_defaults`).
 
 See [the graph extraction guide](project/guides/graph-extraction.md) for Rust, Python,
 and CLI examples, [the usage guide](usage.md) for filter grammar and examples, and

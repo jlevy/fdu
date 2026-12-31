@@ -131,3 +131,85 @@ def test_prepare_graph_rejects_unknown_language_and_invalid_limits(tmp_path: Pat
 
     with pytest.raises(ValueError, match="non-negative integer"):
         fdu.ExtractionLimits(max_file_bytes=-1)
+
+
+def test_prepare_graph_filtered_and_metrics_negotiates_v2_and_enforces_narrow_only(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "repo"
+    (root / "src" / "sub").mkdir(parents=True)
+    (root / "ignored_dir").mkdir()
+    (root / ".gitignore").write_text("ignored_dir/\n", encoding="utf-8")
+    (root / "src" / "app.py").write_text("def greet():\n    return 'hi'\n", encoding="utf-8")
+    (root / "src" / "sub" / "Spec.hlean").write_text("def zero : Nat := 0\n", encoding="utf-8")
+    (root / "ignored_dir" / "gen.py").write_text("def ignored(): pass\n", encoding="utf-8")
+
+    # Capture with ignored=EXCLUDE and metrics analysis enabled.
+    prepared = fdu.prepare_graph(
+        root,
+        ignored=fdu.IgnoredEntries.EXCLUDE,
+        analysis=fdu.AnalysisOptions(analyze="metrics"),
+        cache=fdu.CachePolicy.OFF,
+    )
+
+    # Narrow-only export filter with include_metrics=True -> fdu.graph/2.
+    out = tmp_path / "filtered_metrics.json"
+    export_filter = fdu.Filter(include=("*.py", "*.hlean"))
+    report = prepared.write_graph(
+        out,
+        format=fdu.Format.JSON,
+        include_metrics=True,
+        filter=export_filter,
+    )
+    assert report.schema == "fdu.graph/2"
+    assert report.complete is True
+    assert report.selected_files == 2
+    assert report.admitted_files == 2
+
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert doc["schema"] == "fdu.graph/2"
+    assert doc["inventory"]["scope"]["population"] == "exclude"
+    assert doc["inventory"]["scope"]["include_metrics"] is True
+    files = {n["portable_path"]: n for n in doc["nodes"] if n["kind"] == "file"}
+    assert set(files) == {"src/app.py", "src/sub/Spec.hlean"}
+    assert files["src/app.py"]["language"] == "python"
+    assert files["src/app.py"]["metrics"]["code"]["code_lines"] == 2
+    assert files["src/app.py"]["extraction"]["disposition"] == "admitted"
+    assert files["src/sub/Spec.hlean"]["language"] == "lean"
+    assert files["src/sub/Spec.hlean"]["extraction"]["disposition"] == "admitted"
+
+    # Structural ancestor dirs marked distinctly from selected nodes.
+    dirs = {n["portable_path"]: n for n in doc["nodes"] if n["kind"] == "dir"}
+    assert dirs["src"]["selected"] is False
+    assert dirs["src"]["structural_context"] is True
+
+    # Contradictory export filter widening ignored mode -> InvalidArgumentError.
+    with pytest.raises(fdu.InvalidArgumentError):
+        prepared.write_graph(
+            tmp_path / "bad_ignored.jsonl",
+            filter=fdu.Filter(ignored=fdu.IgnoredEntries.ONLY),
+        )
+
+    # Explicit fdu.graph/1 on filtered capture -> InvalidArgumentError.
+    with pytest.raises(fdu.InvalidArgumentError):
+        prepared.write_graph(tmp_path / "bad_v1.jsonl", schema="fdu.graph/1")
+
+    # include_metrics=True on capture prepared without analysis -> InvalidArgumentError.
+    no_analysis = fdu.prepare_graph(root, cache=fdu.CachePolicy.OFF)
+    with pytest.raises(fdu.InvalidArgumentError):
+        no_analysis.write_graph(tmp_path / "bad_metrics.jsonl", include_metrics=True)
+
+
+def test_capabilities_matches_contract_and_schemas() -> None:
+    caps = fdu.capabilities()
+    assert caps["schema"] == "fdu.capabilities/1"
+    assert caps["schemas"]["report"] == "fdu.report/15"
+    assert caps["schemas"]["graph"] == ["fdu.graph/1", "fdu.graph/2"]
+    assert caps["schemas"]["cache"] == "fdu.cache/4"
+    assert caps["schemas"]["stream"] == "fdu.stream/3"
+    assert caps["build_features"]["structure"] is True
+    assert "lean" in caps["structure_dialects"]
+    assert "graph-metrics" in caps["graph_projections"]
+    contract = fdu._native.contract()
+    for key, values in contract.items():
+        assert caps[key] == values, f"capabilities[{key!r}] diverged from contract()"
