@@ -1,14 +1,11 @@
 //! Blocking opened-root polling over the index's one exact commit history.
 
-use std::collections::BTreeSet;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Instant;
 
 use super::OpenedIndex;
-use crate::{
-    ChangeOutcome, ChangePoll, ChangeRequest, EngineVersion, Error, Impact, ImpactDomain,
-    IndexState, Result, Since, Work,
-};
+use crate::index::{JournalPoll, JournalPollOutcome};
+use crate::{ChangeOutcome, ChangePoll, ChangeRequest, EngineVersion, Error, Impact, Result, Work};
 
 pub(super) struct JournalWait {
     state: Mutex<WaitState>,
@@ -159,10 +156,10 @@ impl Drop for Attached<'_> {
     }
 }
 
-struct JournalSnapshot {
-    version: EngineVersion,
-    state: IndexState,
-    since: Since,
+struct PolledSnapshot {
+    head_version: EngineVersion,
+    cut_version: EngineVersion,
+    poll: JournalPoll,
 }
 
 pub(super) fn poll(
@@ -181,17 +178,19 @@ pub(super) fn poll(
 
         let read = opened.state.index.read_with(|index| {
             let scope = index.scope();
-            let version = EngineVersion {
+            let head_version = EngineVersion {
                 session: opened.state.session,
                 sequence: index.clock(),
                 scope: scope.entry_scope(),
                 semantics: scope.semantic_identity(),
             };
-            validate_cursor(request.after, version)?;
-            let since = index.since(request.after.sequence);
-            debug_assert_eq!(since.clock, version.sequence);
-            debug_assert_eq!(since.state, index.state());
-            Ok(JournalSnapshot { version, state: since.state, since })
+            validate_cursor(request.after, head_version)?;
+            let poll =
+                index.poll_journal(request.after.sequence, request.max_commits, request.detail);
+            debug_assert_eq!(poll.head_clock, head_version.sequence);
+            debug_assert_eq!(poll.head_state, index.state());
+            let cut_version = EngineVersion { sequence: poll.cut_clock, ..head_version };
+            Ok(PolledSnapshot { head_version, cut_version, poll })
         });
         let snapshot = match read {
             Ok(snapshot) => snapshot?,
@@ -214,11 +213,12 @@ pub(super) fn poll(
             return Err(Error::OpenedIndexClosed);
         }
 
-        if snapshot.since.truncated {
-            return Ok(reset_at(&snapshot));
-        }
-        if !snapshot.since.commits.is_empty() {
-            return Ok(changes_at(snapshot));
+        match snapshot.poll.outcome {
+            JournalPollOutcome::Truncated => return Ok(reset_at(&snapshot)),
+            JournalPollOutcome::Changes { .. } | JournalPollOutcome::ImpactOnly { .. } => {
+                return Ok(deliver_at(snapshot));
+            }
+            JournalPollOutcome::Idle => {}
         }
         if let Some(worker) = opened.state.failures.panicked() {
             // Nothing will commit again; waiting would end only at the timeout. This is
@@ -268,82 +268,57 @@ fn validate_cursor(requested: EngineVersion, current: EngineVersion) -> Result<(
     Ok(())
 }
 
-fn changes_at(snapshot: JournalSnapshot) -> ChangePoll {
-    let count = u64::try_from(snapshot.since.commits.len()).unwrap_or(u64::MAX);
-    let impact = combined_impact(&snapshot.since.commits);
+fn deliver_at(snapshot: PolledSnapshot) -> ChangePoll {
+    let work = Work {
+        commits_visited: snapshot.poll.commits_visited,
+        commits_returned: snapshot.poll.commits_returned,
+        ..Work::default()
+    };
+    let outcome = match snapshot.poll.outcome {
+        JournalPollOutcome::Changes { commits, impact } => {
+            ChangeOutcome::Changes { commits, impact }
+        }
+        JournalPollOutcome::ImpactOnly { first_clock, last_clock, commit_count, impact } => {
+            ChangeOutcome::ImpactOnly {
+                first_version: EngineVersion { sequence: first_clock, ..snapshot.head_version },
+                last_version: EngineVersion { sequence: last_clock, ..snapshot.head_version },
+                commit_count,
+                impact,
+            }
+        }
+        JournalPollOutcome::Truncated | JournalPollOutcome::Idle => {
+            unreachable!("deliver_at only handles non-empty cuts")
+        }
+    };
     ChangePoll {
-        cursor: snapshot.version,
-        version: snapshot.version,
-        state: snapshot.state,
-        outcome: ChangeOutcome::Changes { commits: snapshot.since.commits, impact },
-        work: Work { commits_visited: count, commits_returned: count, ..Work::default() },
+        cursor: snapshot.cut_version,
+        version: snapshot.cut_version,
+        head_version: snapshot.head_version,
+        state: snapshot.poll.cut_state,
+        outcome,
+        work,
     }
 }
 
-fn idle_at(after: EngineVersion, snapshot: &JournalSnapshot) -> ChangePoll {
-    debug_assert_eq!(after.sequence, snapshot.version.sequence);
+fn idle_at(after: EngineVersion, snapshot: &PolledSnapshot) -> ChangePoll {
+    debug_assert_eq!(after.sequence, snapshot.head_version.sequence);
     ChangePoll {
         cursor: after,
-        version: snapshot.version,
-        state: snapshot.state,
+        version: snapshot.head_version,
+        head_version: snapshot.head_version,
+        state: snapshot.poll.head_state,
         outcome: ChangeOutcome::Idle,
         work: Work::default(),
     }
 }
 
-fn reset_at(snapshot: &JournalSnapshot) -> ChangePoll {
-    let visited = u64::try_from(snapshot.since.commits.len()).unwrap_or(u64::MAX);
+fn reset_at(snapshot: &PolledSnapshot) -> ChangePoll {
     ChangePoll {
-        cursor: snapshot.version,
-        version: snapshot.version,
-        state: snapshot.state,
-        outcome: ChangeOutcome::Reset { impact: reset_impact() },
-        work: Work { commits_visited: visited, ..Work::default() },
-    }
-}
-
-pub(super) fn interval_impact(since: &Since) -> Impact {
-    if since.truncated { reset_impact() } else { combined_impact(&since.commits) }
-}
-
-fn reset_impact() -> Impact {
-    Impact {
-        domains: vec![
-            ImpactDomain::Topology,
-            ImpactDomain::Metadata,
-            ImpactDomain::Classification,
-            ImpactDomain::Aggregates,
-            ImpactDomain::Content,
-            ImpactDomain::State,
-        ],
-        dirty_paths: Vec::new(),
-        all_dirty: true,
-    }
-}
-
-fn combined_impact(commits: &[crate::Commit]) -> Impact {
-    let mut domains = BTreeSet::new();
-    let mut paths = BTreeSet::new();
-    let mut all_dirty = false;
-    for commit in commits {
-        domains.extend(commit.impact.domains.iter().copied());
-        if all_dirty || commit.impact.all_dirty {
-            all_dirty = true;
-            paths.clear();
-            continue;
-        }
-        for path in &commit.impact.dirty_paths {
-            paths.insert(path.clone());
-            if paths.len() > crate::MAX_DIRTY_PATHS {
-                all_dirty = true;
-                paths.clear();
-                break;
-            }
-        }
-    }
-    Impact {
-        domains: domains.into_iter().collect(),
-        dirty_paths: paths.into_iter().collect(),
-        all_dirty,
+        cursor: snapshot.head_version,
+        version: snapshot.head_version,
+        head_version: snapshot.head_version,
+        state: snapshot.poll.head_state,
+        outcome: ChangeOutcome::Reset { impact: Impact::full_reset() },
+        work: Work { commits_visited: snapshot.poll.commits_visited, ..Work::default() },
     }
 }

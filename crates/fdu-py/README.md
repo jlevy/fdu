@@ -490,7 +490,8 @@ work allowance, and the continuations, commit impacts, issues, and journal kept 
 the index in what they may retain.
 `fdu.opened` exports each bound under the engine’s own name and value:
 `MAX_READ_PROJECTIONS`, `MAX_PAGE_ROWS`, `MAX_PAGE_WORK`, `MAX_REFRESH_PATHS`,
-`MAX_PRIORITY_PATHS`, `MAX_CONTINUATIONS`, `MAX_DIRTY_PATHS`, and the rest.
+`MAX_PRIORITY_PATHS`, `MAX_LOOKUP_PATHS`, `MAX_CONTINUATIONS`, `MAX_REMOVED_SUBTREES`,
+`MAX_CHANGED_PATHS`, `MAX_ANCESTOR_PATHS`, and the rest.
 Size requests from them rather than copying numbers; a request past an input bound
 raises `OpenedIndexLimitError` naming the limit.
 Three costs have no constant: discovery retains every entry under the root unless

@@ -13,7 +13,7 @@ use fdu_core::query::{Basis, Bound, Query, Request, Section, ShareThreshold, Tre
 use fdu_core::{
     ApplyOutcome, ApplyStats, Attrs, Clock, Commit, Coverage, EffectiveChange, EntryKind, ExtTally,
     Freshness, Impact, ImpactDomain, Index, IndexState, InvalidateReason, Observation,
-    ObservationOp, Op, PathExpectation, PathState, RollUp, StateTransition, Times,
+    ObservationOp, Op, PathExpectation, PathState, PortablePath, RollUp, StateTransition, Times,
 };
 
 /// Contractual journal budget in bytes, checked independently of the production default.
@@ -609,10 +609,118 @@ fn model_commit_cost(commit: &Commit) -> usize {
     for transition in &commit.state {
         cost += 128 + transition.path().as_os_str().len();
     }
-    for path in &commit.impact.dirty_paths {
-        cost += 128 + path.as_os_str().len();
+    for path in commit
+        .impact
+        .removed_subtrees
+        .iter()
+        .chain(commit.impact.changed_paths.iter())
+        .chain(commit.impact.ancestor_paths.iter())
+    {
+        cost += 128 + path.as_str().len();
     }
     cost
+}
+
+fn model_portable(path: &Path) -> PortablePath {
+    // Independent encoder covering non-UTF-8 Unix bytes, Windows unpaired surrogates,
+    // literal `%` (`%25`), and literal backslashes (`%5C`).
+    let mut out = String::new();
+    for component in path.components() {
+        if let std::path::Component::Normal(part) = component {
+            if !out.is_empty() {
+                out.push('/');
+            }
+            push_model_component(&mut out, part);
+        }
+    }
+    PortablePath::parse(&out).expect("canonical model portable path")
+}
+
+#[cfg(unix)]
+fn push_model_component(out: &mut String, part: &OsStr) {
+    use std::fmt::Write as _;
+    use std::os::unix::ffi::OsStrExt;
+    let mut bytes = part.as_bytes();
+    while !bytes.is_empty() {
+        match std::str::from_utf8(bytes) {
+            Ok(valid) => {
+                for ch in valid.chars() {
+                    match ch {
+                        '%' => out.push_str("%25"),
+                        '\\' => out.push_str("%5C"),
+                        other => out.push(other),
+                    }
+                }
+                break;
+            }
+            Err(err) => {
+                let valid = std::str::from_utf8(&bytes[..err.valid_up_to()]).expect("valid prefix");
+                for ch in valid.chars() {
+                    match ch {
+                        '%' => out.push_str("%25"),
+                        '\\' => out.push_str("%5C"),
+                        other => out.push(other),
+                    }
+                }
+                let bad_len = err.error_len().unwrap_or(bytes.len() - err.valid_up_to());
+                for &byte in &bytes[err.valid_up_to()..err.valid_up_to() + bad_len] {
+                    let _ = write!(out, "%{byte:02X}");
+                }
+                bytes = &bytes[err.valid_up_to() + bad_len..];
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn push_model_component(out: &mut String, part: &OsStr) {
+    use std::fmt::Write as _;
+    use std::os::windows::ffi::OsStrExt;
+    for decoded in std::char::decode_utf16(part.encode_wide()) {
+        match decoded {
+            Ok('%') => out.push_str("%25"),
+            Ok('\\') => out.push_str("%5C"),
+            Ok(ch) => out.push(ch),
+            Err(surrogate) => {
+                let _ = write!(out, "%u{:04X}", surrogate.unpaired_surrogate());
+            }
+        }
+    }
+}
+
+fn model_covered_by_removed(removed: &BTreeSet<PortablePath>, candidate: &PortablePath) -> bool {
+    removed.iter().any(|prefix| Impact::is_subtree_prefix(prefix, candidate))
+}
+
+fn model_insert_removed(removed: &mut BTreeSet<PortablePath>, candidate: PortablePath) {
+    if model_covered_by_removed(removed, &candidate) {
+        return;
+    }
+    removed.retain(|existing| !Impact::is_subtree_prefix(&candidate, existing));
+    removed.insert(candidate);
+}
+
+fn model_insert_strict_ancestors(
+    path: &Path,
+    changed: &BTreeSet<PortablePath>,
+    skip_removed: Option<&BTreeSet<PortablePath>>,
+    ancestors: &mut BTreeSet<PortablePath>,
+    limit: usize,
+) -> bool {
+    for ancestor in path.ancestors().skip(1) {
+        let portable = model_portable(ancestor);
+        if changed.contains(&portable) {
+            continue;
+        }
+        if skip_removed.is_some_and(|removed| model_covered_by_removed(removed, &portable)) {
+            continue;
+        }
+        ancestors.insert(portable);
+        if ancestors.len() > limit {
+            return false;
+        }
+    }
+    true
 }
 
 fn is_observation_gap(reason: InvalidateReason) -> bool {
@@ -630,8 +738,19 @@ fn is_observation_gap(reason: InvalidateReason) -> bool {
 
 fn model_impact(changes: &[EffectiveChange], state: &[StateTransition]) -> Impact {
     let mut domains = BTreeSet::new();
-    let mut dirty_paths = BTreeSet::new();
+    let mut removed_subtrees = BTreeSet::new();
+    let mut changed_paths = BTreeSet::new();
+    let mut ancestor_paths = BTreeSet::new();
     let mut all_dirty = false;
+    let escalate = |removed: &mut BTreeSet<PortablePath>,
+                    changed: &mut BTreeSet<PortablePath>,
+                    ancestors: &mut BTreeSet<PortablePath>,
+                    all_dirty: &mut bool| {
+        removed.clear();
+        changed.clear();
+        ancestors.clear();
+        *all_dirty = true;
+    };
     for change in changes {
         match change {
             EffectiveChange::Inserted { .. } | EffectiveChange::Removed { .. } => {
@@ -660,15 +779,144 @@ fn model_impact(changes: &[EffectiveChange], state: &[StateTransition]) -> Impac
                 domains.insert(ImpactDomain::Classification);
             }
         }
-        model_dirty(change.path(), &mut dirty_paths, &mut all_dirty, EXPECTED_DIRTY_PATH_LIMIT);
+        if all_dirty {
+            continue;
+        }
+        let portable = model_portable(change.path());
+        match change {
+            EffectiveChange::Removed { .. } => {
+                model_insert_removed(&mut removed_subtrees, portable.clone());
+                if removed_subtrees.len() > EXPECTED_DIRTY_PATH_LIMIT {
+                    escalate(
+                        &mut removed_subtrees,
+                        &mut changed_paths,
+                        &mut ancestor_paths,
+                        &mut all_dirty,
+                    );
+                    continue;
+                }
+                changed_paths.retain(|p| !Impact::is_subtree_prefix(&portable, p));
+                ancestor_paths.retain(|p| !Impact::is_subtree_prefix(&portable, p));
+                if !model_insert_strict_ancestors(
+                    change.path(),
+                    &changed_paths,
+                    Some(&removed_subtrees),
+                    &mut ancestor_paths,
+                    EXPECTED_DIRTY_PATH_LIMIT,
+                ) {
+                    escalate(
+                        &mut removed_subtrees,
+                        &mut changed_paths,
+                        &mut ancestor_paths,
+                        &mut all_dirty,
+                    );
+                }
+            }
+            EffectiveChange::Inserted { .. }
+            | EffectiveChange::Updated { .. }
+            | EffectiveChange::Reclassified { .. }
+            | EffectiveChange::ControlUpdated { .. }
+            | EffectiveChange::ControlRefusalUpdated { .. } => {
+                ancestor_paths.remove(&portable);
+                changed_paths.insert(portable);
+                if changed_paths.len() > EXPECTED_DIRTY_PATH_LIMIT {
+                    escalate(
+                        &mut removed_subtrees,
+                        &mut changed_paths,
+                        &mut ancestor_paths,
+                        &mut all_dirty,
+                    );
+                    continue;
+                }
+                if !model_insert_strict_ancestors(
+                    change.path(),
+                    &changed_paths,
+                    None,
+                    &mut ancestor_paths,
+                    EXPECTED_DIRTY_PATH_LIMIT,
+                ) {
+                    escalate(
+                        &mut removed_subtrees,
+                        &mut changed_paths,
+                        &mut ancestor_paths,
+                        &mut all_dirty,
+                    );
+                }
+            }
+            EffectiveChange::Invalidated { .. } => {
+                if !changed_paths.contains(&portable)
+                    && !model_covered_by_removed(&removed_subtrees, &portable)
+                {
+                    ancestor_paths.insert(portable);
+                    if ancestor_paths.len() > EXPECTED_DIRTY_PATH_LIMIT {
+                        escalate(
+                            &mut removed_subtrees,
+                            &mut changed_paths,
+                            &mut ancestor_paths,
+                            &mut all_dirty,
+                        );
+                        continue;
+                    }
+                }
+                if !model_insert_strict_ancestors(
+                    change.path(),
+                    &changed_paths,
+                    Some(&removed_subtrees),
+                    &mut ancestor_paths,
+                    EXPECTED_DIRTY_PATH_LIMIT,
+                ) {
+                    escalate(
+                        &mut removed_subtrees,
+                        &mut changed_paths,
+                        &mut ancestor_paths,
+                        &mut all_dirty,
+                    );
+                }
+            }
+        }
     }
     for transition in state {
         domains.insert(ImpactDomain::State);
-        model_dirty(transition.path(), &mut dirty_paths, &mut all_dirty, EXPECTED_DIRTY_PATH_LIMIT);
+        if all_dirty {
+            continue;
+        }
+        let portable = model_portable(transition.path());
+        if !changed_paths.contains(&portable)
+            && !model_covered_by_removed(&removed_subtrees, &portable)
+        {
+            ancestor_paths.insert(portable);
+            if ancestor_paths.len() > EXPECTED_DIRTY_PATH_LIMIT {
+                escalate(
+                    &mut removed_subtrees,
+                    &mut changed_paths,
+                    &mut ancestor_paths,
+                    &mut all_dirty,
+                );
+                continue;
+            }
+        }
+        if !model_insert_strict_ancestors(
+            transition.path(),
+            &changed_paths,
+            Some(&removed_subtrees),
+            &mut ancestor_paths,
+            EXPECTED_DIRTY_PATH_LIMIT,
+        ) {
+            escalate(
+                &mut removed_subtrees,
+                &mut changed_paths,
+                &mut ancestor_paths,
+                &mut all_dirty,
+            );
+        }
     }
     let mut impact = Impact::default();
     impact.domains = domains.into_iter().collect();
-    impact.dirty_paths = if all_dirty { Vec::new() } else { dirty_paths.into_iter().collect() };
+    if !all_dirty {
+        impact.removed_subtrees = removed_subtrees.into_iter().collect();
+        impact.changed_paths = changed_paths.into_iter().collect();
+        impact.ancestor_paths = ancestor_paths.into_iter().collect();
+    }
     impact.all_dirty = all_dirty;
     impact
 }
@@ -679,25 +927,6 @@ fn model_work(observations: u64, stats: ApplyStats) -> fdu_core::Work {
         unchanged: stats.unchanged,
         stale: stats.stale,
         ..fdu_core::Work::default()
-    }
-}
-
-fn model_dirty(
-    path: &Path,
-    dirty_paths: &mut BTreeSet<PathBuf>,
-    all_dirty: &mut bool,
-    limit: usize,
-) {
-    if *all_dirty {
-        return;
-    }
-    for ancestor in path.ancestors() {
-        dirty_paths.insert(ancestor.to_path_buf());
-        if dirty_paths.len() > limit {
-            dirty_paths.clear();
-            *all_dirty = true;
-            return;
-        }
     }
 }
 
@@ -990,7 +1219,9 @@ fn issue_and_dirty_path_bounds_match_the_independent_model_beyond_their_limits()
     assert_eq!(actual, expected);
     let impact = &actual.commit.as_ref().expect("dirty-path commit").impact;
     assert!(impact.all_dirty);
-    assert!(impact.dirty_paths.is_empty(), "a partial path list must never escape");
+    assert!(impact.removed_subtrees.is_empty(), "a partial path list must never escape");
+    assert!(impact.changed_paths.is_empty(), "a partial path list must never escape");
+    assert!(impact.ancestor_paths.is_empty(), "a partial path list must never escape");
     assert_equivalent(&mut index, &mut model, 0x256, &["dirty path overflow".into()]);
 }
 

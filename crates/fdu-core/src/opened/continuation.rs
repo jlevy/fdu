@@ -77,7 +77,9 @@ pub(super) enum ContinuationKind {
 
 #[derive(Clone, Debug)]
 pub(super) struct ContinuationRecord {
+    pub(super) first_version: EngineVersion,
     pub(super) version: EngineVersion,
+    pub(super) mixed_versions: bool,
     pub(super) kind: ContinuationKind,
 }
 
@@ -183,6 +185,14 @@ impl ContinuationTable {
         self.order.push_front(continuation.ordinal);
     }
 
+    /// Drop a continuation that was inserted earlier in a multi-projection read whose later
+    /// projection failed, so a failed read leaves no leaked token behind.
+    pub(super) fn remove_inserted(&mut self, continuation: ContinuationId) {
+        if self.records.remove(&continuation.ordinal).is_some() {
+            self.order.retain(|ordinal| *ordinal != continuation.ordinal);
+        }
+    }
+
     /// Drop every record and refuse new ones, as part of shutdown.
     pub(super) fn close(&mut self) {
         self.closed = true;
@@ -252,7 +262,9 @@ mod tests {
             .insert(
                 session,
                 ContinuationRecord {
+                    first_version: version(session),
                     version: version(session),
+                    mixed_versions: false,
                     kind: ContinuationKind::Flat {
                         filter: Box::new(crate::query::Filter::default()),
                         shape: crate::RowShape::Compact,
@@ -267,7 +279,9 @@ mod tests {
             .insert(
                 session,
                 ContinuationRecord {
+                    first_version: version(session),
                     version: version(session),
+                    mixed_versions: false,
                     kind: ContinuationKind::Flat {
                         filter: Box::new(crate::query::Filter::default()),
                         shape: crate::RowShape::Compact,
@@ -291,7 +305,9 @@ mod tests {
             .insert(
                 session,
                 ContinuationRecord {
+                    first_version: version(session),
                     version: version(session),
+                    mixed_versions: false,
                     kind: ContinuationKind::Flat {
                         filter: Box::new(crate::query::Filter {
                             include: vec![expanded],
@@ -313,7 +329,9 @@ mod tests {
             .insert(
                 session,
                 ContinuationRecord {
+                    first_version: version(session),
                     version: version(session),
+                    mixed_versions: false,
                     kind: ContinuationKind::Tree {
                         path: PathBuf::new(),
                         depth: crate::query::Bound::Limit(1),
@@ -338,7 +356,9 @@ mod tests {
 
     fn flat_record(session: SessionId, next: &str) -> ContinuationRecord {
         ContinuationRecord {
+            first_version: version(session),
             version: version(session),
+            mixed_versions: false,
             kind: ContinuationKind::Flat {
                 filter: Box::new(crate::query::Filter::default()),
                 shape: crate::RowShape::Compact,

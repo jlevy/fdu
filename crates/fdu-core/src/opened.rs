@@ -218,6 +218,7 @@ impl OpenOptions {
 /// | Constant | Bounds |
 /// | --- | --- |
 /// | [`crate::MAX_READ_PROJECTIONS`] | Projections in one [`Self::read`] |
+/// | [`crate::MAX_LOOKUP_PATHS`] | Paths in one [`crate::ReadProjection::LookupMany`] |
 /// | [`crate::MAX_PAGE_ROWS`] | [`crate::PageRequest::limit`] |
 /// | [`crate::MAX_PAGE_WORK`] | Every `max_work`: pages, counts, and reports |
 /// | [`crate::MAX_COUNT_CAP`] | An aggregate's `count_cap`; [`crate::DEFAULT_COUNT_CAP`] is the usual one |
@@ -226,7 +227,7 @@ impl OpenOptions {
 /// | [`crate::MAX_CONTINUATION_RECORD_BYTES`] | One continuation record's retained payload |
 /// | [`MAX_REFRESH_PATHS`] | Paths in one [`Self::refresh`] |
 /// | [`MAX_PRIORITY_PATHS`] | Paths in one [`Self::prioritize`] |
-/// | [`crate::MAX_DIRTY_PATHS`] | Dirty paths one commit's impact names before it is all-dirty |
+/// | [`crate::MAX_REMOVED_SUBTREES`], [`crate::MAX_CHANGED_PATHS`], [`crate::MAX_ANCESTOR_PATHS`] | Structured impact path lists before escalating to `all_dirty` |
 /// | [`crate::MAX_RETAINED_ISSUES`] | Issues retained with detail; the rest are counted |
 /// | [`crate::MAX_ISSUE_MESSAGE_BYTES`], [`crate::MAX_ISSUE_PATH_BYTES`] | One issue's message and path |
 /// | [`crate::MIN_JOURNAL_CAPACITY_BYTES`] | The smallest journal budget [`OpenOptions`] accepts; [`crate::DEFAULT_JOURNAL_CAPACITY_BYTES`] is the default |
@@ -330,7 +331,10 @@ impl OpenedIndex {
     fn build(root: &Path, options: OpenOptions, controls: Arc<TestControls>) -> Result<Self> {
         let state = OpenedState::new(root, options, controls)?;
         let opened = Self { state: Arc::new(state) };
-        if !opened.state.test_controls.discovery_disabled.load(Ordering::Acquire) {
+        if opened.state.test_controls.discovery_disabled.load(Ordering::Acquire) {
+            #[cfg(feature = "watch")]
+            opened.publish_pending_observation_unavailable()?;
+        } else {
             opened.start_discovery()?;
         }
         #[cfg(feature = "watch")]
@@ -481,15 +485,14 @@ impl OpenedIndex {
         control.check_active()?;
         let (version, state, impact) = self.state.index.read_with(|index| {
             let scope = index.scope();
-            let since = index.since(after.sequence);
             let version = crate::EngineVersion {
                 session: self.state.session,
-                sequence: since.clock,
+                sequence: index.clock(),
                 scope: scope.entry_scope(),
                 semantics: scope.semantic_identity(),
             };
-            let impact = journal::interval_impact(&since);
-            (version, since.state, impact)
+            let impact = index.impact_since(after.sequence);
+            (version, index.state(), impact)
         })?;
         let mut issues = Vec::new();
         let mut omitted_issues = 0_u64;
@@ -568,11 +571,21 @@ impl OpenedIndex {
     }
 
     fn start_discovery(&self) -> Result<()> {
-        publish_discovery_transition(
-            &self.state.index,
-            &self.state.journal,
-            DiscoveryTransition::Begin,
-        )?;
+        #[cfg(feature = "watch")]
+        let begin = {
+            let has_observer =
+                self.state.observer.lock().map_err(|_| Error::OpenedLifecyclePoisoned)?.is_some();
+            if has_observer {
+                DiscoveryTransition::BeginWithObservation(crate::ObservationState::Starting)
+            } else {
+                DiscoveryTransition::Begin
+            }
+        };
+        #[cfg(not(feature = "watch"))]
+        let begin = DiscoveryTransition::Begin;
+        publish_discovery_transition(&self.state.index, &self.state.journal, begin)?;
+        #[cfg(feature = "watch")]
+        self.publish_pending_observation_unavailable()?;
         let root = self.state.root.clone();
         let index = self.state.index.clone();
         let journal = Arc::clone(&self.state.journal);
@@ -620,6 +633,24 @@ impl OpenedIndex {
     }
 
     #[cfg(feature = "watch")]
+    fn publish_pending_observation_unavailable(&self) -> Result<()> {
+        let pending = self
+            .state
+            .init_observation_unavailable
+            .lock()
+            .map_err(|_| Error::OpenedLifecyclePoisoned)?
+            .take();
+        if let Some(issue) = pending {
+            publish_observation_transition(
+                &self.state.index,
+                &self.state.journal,
+                crate::index::ObservationTransition::Unavailable(issue),
+            )?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "watch")]
     fn start_observation(&self) -> Result<()> {
         let watcher =
             self.state.observer.lock().map_err(|_| Error::OpenedLifecyclePoisoned)?.take();
@@ -650,18 +681,30 @@ impl OpenedIndex {
             if matches!(outcome, Err(Error::OpenedIndexClosed)) && cancellation.is_cancelled() {
                 return Ok(());
             }
-            if let Err(error) = &outcome
-                && !cancellation.is_cancelled()
-            {
+            if let Err(error) = outcome {
+                if cancellation.is_cancelled() {
+                    return Ok(());
+                }
+                if is_recoverable_observation_error(&error) {
+                    publish_observation_transition(
+                        &index,
+                        &journal,
+                        crate::index::ObservationTransition::Unavailable(
+                            observation_unavailable_issue(&root, &error),
+                        ),
+                    )?;
+                    return Ok(());
+                }
                 publish_observation_transition(
                     &index,
                     &journal,
                     crate::index::ObservationTransition::Failed(crate::Issue::from_error_under(
-                        &root, error,
+                        &root, &error,
                     )),
                 )?;
+                return Err(error);
             }
-            outcome
+            Ok(())
         })
     }
 
@@ -761,6 +804,8 @@ struct OpenedState {
     baseline: Arc<BaselineLatch>,
     #[cfg(feature = "watch")]
     observer: Mutex<Option<crate::watch::Watcher>>,
+    #[cfg(feature = "watch")]
+    init_observation_unavailable: Mutex<Option<crate::Issue>>,
     lifecycle: Mutex<Lifecycle>,
     lifecycle_changed: Condvar,
     #[cfg(test)]
@@ -784,11 +829,17 @@ impl OpenedState {
         let observation = options.observation;
         let (root, index, scan, budget) = bind_root(root, options)?;
         #[cfg(feature = "watch")]
-        let observer = if let Some(config) = observation {
+        let (observer, init_unavailable) = if let Some(config) = observation {
             scan.validate_for_watch_scope(index.scope()?)?;
-            Some(crate::watch::Watcher::for_scope(&root, config, scan.follow_symlinks)?)
+            match crate::watch::Watcher::for_scope(&root, config, scan.follow_symlinks) {
+                Ok(watcher) => (Some(watcher), None),
+                Err(error) if is_recoverable_observation_error(&error) => {
+                    (None, Some(observation_unavailable_issue(&root, &error)))
+                }
+                Err(error) => return Err(error),
+            }
         } else {
-            None
+            (None, None)
         };
         Ok(Self {
             session: SessionId::mint()?,
@@ -805,6 +856,8 @@ impl OpenedState {
             baseline: Arc::new(BaselineLatch::default()),
             #[cfg(feature = "watch")]
             observer: Mutex::new(observer),
+            #[cfg(feature = "watch")]
+            init_observation_unavailable: Mutex::new(init_unavailable),
             lifecycle: Mutex::new(Lifecycle::default()),
             lifecycle_changed: Condvar::new(),
         })
@@ -822,15 +875,35 @@ impl OpenedState {
             scan.validate_for_watch_scope(index.scope()?)?;
         }
         #[cfg(feature = "watch")]
-        let (observer, scripted_sender) = match (observation, observation_script) {
-            (Some(config), Some(events)) => {
-                let (watcher, sender) = crate::watch::Watcher::scripted(&root, config, &events)?;
-                (Some(watcher), Some(sender))
+        let (observer, scripted_sender, init_unavailable) = if let Some(config) = observation {
+            let injected = controls
+                .fail_watch_init
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            let started = if let Some(error) = injected {
+                Err(error)
+            } else if let Some(events) = observation_script {
+                crate::watch::Watcher::scripted(&root, config, &events)
+                    .map(|(watcher, sender)| (watcher, Some(sender)))
+            } else {
+                crate::watch::Watcher::for_scope(&root, config, scan.follow_symlinks)
+                    .map(|watcher| (watcher, None))
+            };
+            match started {
+                Ok((watcher, sender)) => {
+                    if controls.discovery_disabled.load(Ordering::Acquire) {
+                        index.set_initial_observation(crate::ObservationState::Starting)?;
+                    }
+                    (Some(watcher), sender, None)
+                }
+                Err(error) if is_recoverable_observation_error(&error) => {
+                    (None, None, Some(observation_unavailable_issue(&root, &error)))
+                }
+                Err(error) => return Err(error),
             }
-            (Some(config), None) => {
-                (Some(crate::watch::Watcher::for_scope(&root, config, scan.follow_symlinks)?), None)
-            }
-            (None, _) => (None, None),
+        } else {
+            (None, None, None)
         };
         #[cfg(feature = "watch")]
         {
@@ -852,6 +925,8 @@ impl OpenedState {
             baseline: Arc::new(BaselineLatch::default()),
             #[cfg(feature = "watch")]
             observer: Mutex::new(observer),
+            #[cfg(feature = "watch")]
+            init_observation_unavailable: Mutex::new(init_unavailable),
             lifecycle: Mutex::new(Lifecycle::default()),
             lifecycle_changed: Condvar::new(),
             test_controls: controls,
@@ -1606,6 +1681,28 @@ const OBSERVATION_POLL_INTERVAL: std::time::Duration = std::time::Duration::from
 const MAX_HANDOFF_RECONCILIATION_ATTEMPTS: usize = 3;
 
 #[cfg(feature = "watch")]
+fn is_recoverable_observation_error(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Io { .. }
+            | Error::WatchStopped
+            | Error::WatchWorkerPanicked
+            | Error::ObservationHandoffIncomplete
+    )
+}
+
+#[cfg(feature = "watch")]
+fn observation_unavailable_issue(root: &Path, error: &Error) -> crate::Issue {
+    let raw = crate::Issue::from_error_under(root, error);
+    crate::Issue {
+        kind: crate::IssueKind::ObservationGap,
+        path: None,
+        message: raw.message,
+        os_error: raw.os_error,
+    }
+}
+
+#[cfg(feature = "watch")]
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::needless_pass_by_value)] // Ownership keeps the backend alive for this worker.
 fn run_observation(
@@ -1619,9 +1716,16 @@ fn run_observation(
     cancellation: &Cancellation,
     #[cfg(test)] controls: &TestControls,
 ) -> Result<()> {
-    if !baseline.wait(cancellation) {
-        return Ok(());
+    loop {
+        if baseline.wait_timeout(cancellation, OBSERVATION_POLL_INTERVAL) {
+            break;
+        }
+        if cancellation.is_cancelled() {
+            return Ok(());
+        }
+        watcher.check_alive()?;
     }
+    watcher.check_alive()?;
     let state = index.state()?;
     if state.phase != crate::LifecyclePhase::Ready {
         return Ok(());
@@ -2051,11 +2155,14 @@ impl BaselineLatch {
         drop(guard);
     }
 
-    fn wait(&self, cancellation: &Cancellation) -> bool {
+    fn wait_timeout(&self, cancellation: &Cancellation, timeout: std::time::Duration) -> bool {
         let mut finished = self.finished.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        while !*finished && !cancellation.is_cancelled() {
-            finished =
-                self.changed.wait(finished).unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !*finished && !cancellation.is_cancelled() {
+            let (next, _) = self
+                .changed
+                .wait_timeout(finished, timeout)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            finished = next;
         }
         *finished && !cancellation.is_cancelled()
     }
@@ -2142,6 +2249,8 @@ struct TestControls {
     after_observation_verification: TestGate,
     #[cfg(feature = "watch")]
     scripted_observer: Mutex<Option<crate::watch::ScriptedSender>>,
+    #[cfg(feature = "watch")]
+    fail_watch_init: Mutex<Option<Error>>,
     discovery_disabled: AtomicBool,
     deterministic_discovery_order: AtomicBool,
 }
@@ -2186,6 +2295,21 @@ impl TestControls {
             .expect("scripted observer installed")
             .send(source)
             .expect("valid scripted hints");
+    }
+
+    #[cfg(feature = "watch")]
+    fn stop_observation_backend(&self) {
+        self.scripted_observer
+            .lock()
+            .expect("scripted observer lock")
+            .as_ref()
+            .expect("scripted observer installed")
+            .stop();
+    }
+
+    #[cfg(feature = "watch")]
+    fn inject_watch_init_error(&self, error: Error) {
+        *self.fail_watch_init.lock().expect("fail_watch_init lock") = Some(error);
     }
 }
 
@@ -2503,10 +2627,8 @@ mod tests {
             let cursor = current_version(&opened);
             let poller = opened.clone();
             let poll = thread::spawn(move || {
-                poller.changes(crate::ChangeRequest {
-                    after: cursor,
-                    timeout: std::time::Duration::from_secs(60),
-                })
+                poller
+                    .changes(crate::ChangeRequest::new(cursor, std::time::Duration::from_secs(60)))
             });
             controls.gate(TestPoint::BeforeJournalWait).wait_reached();
             let index = opened.state.index.clone();
@@ -2984,7 +3106,7 @@ mod tests {
         opened.state.journal.notify_commit();
 
         let poll = opened
-            .changes(crate::ChangeRequest { after, timeout: std::time::Duration::ZERO })
+            .changes(crate::ChangeRequest::new(after, std::time::Duration::ZERO))
             .expect("immediate changes");
         let crate::ChangeOutcome::Changes { commits, impact } = &poll.outcome else {
             panic!("expected changes");
@@ -3007,7 +3129,7 @@ mod tests {
         let (_root, opened) = opened(Arc::new(TestControls::default()));
         let after = current_version(&opened);
         let poll = opened
-            .changes(crate::ChangeRequest { after, timeout: std::time::Duration::from_millis(5) })
+            .changes(crate::ChangeRequest::new(after, std::time::Duration::from_millis(5)))
             .expect("idle poll");
 
         assert!(matches!(poll.outcome, crate::ChangeOutcome::Idle));
@@ -3025,8 +3147,7 @@ mod tests {
         let after = current_version(&opened);
         let poller = opened.clone();
         let poll = thread::spawn(move || {
-            poller
-                .changes(crate::ChangeRequest { after, timeout: std::time::Duration::from_secs(5) })
+            poller.changes(crate::ChangeRequest::new(after, std::time::Duration::from_secs(5)))
         });
         controls.gate(TestPoint::BeforeJournalWait).wait_reached();
 
@@ -3071,7 +3192,7 @@ mod tests {
         let poller = opened.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
         thread::spawn(move || {
-            let request = crate::ChangeRequest { after, timeout: UNCANCELLED_WAIT };
+            let request = crate::ChangeRequest::new(after, UNCANCELLED_WAIT);
             let poll = match cancel {
                 Some(cancel) => poller.changes_cancellable(request, &cancel),
                 None => poller.changes(request),
@@ -3236,10 +3357,8 @@ mod tests {
 
         cancel.cancel();
         assert!(cancel.is_cancelled());
-        let later = opened.changes_cancellable(
-            crate::ChangeRequest { after, timeout: UNCANCELLED_WAIT },
-            &cancel,
-        );
+        let later =
+            opened.changes_cancellable(crate::ChangeRequest::new(after, UNCANCELLED_WAIT), &cancel);
         assert!(matches!(later, Err(Error::OpenedIndexClosed)), "{later:?}");
     }
 
@@ -3255,8 +3374,7 @@ mod tests {
         let after = current_version(&opened);
         let poller = opened.clone();
         let poll = thread::spawn(move || {
-            poller
-                .changes(crate::ChangeRequest { after, timeout: std::time::Duration::from_secs(5) })
+            poller.changes(crate::ChangeRequest::new(after, std::time::Duration::from_secs(5)))
         });
 
         controls.gate(TestPoint::BeforeDiscovery).release();
@@ -3283,8 +3401,7 @@ mod tests {
         let after = current_version(&opened);
         let poller = opened.clone();
         let poll = thread::spawn(move || {
-            poller
-                .changes(crate::ChangeRequest { after, timeout: std::time::Duration::from_secs(5) })
+            poller.changes(crate::ChangeRequest::new(after, std::time::Duration::from_secs(5)))
         });
         controls.gate(TestPoint::BeforeJournalWait).wait_reached();
         controls.gate(TestPoint::BeforeJournalWait).release();
@@ -3315,10 +3432,7 @@ mod tests {
         let second_version = current_version(&second);
 
         assert!(matches!(
-            first.changes(crate::ChangeRequest {
-                after: second_version,
-                timeout: std::time::Duration::ZERO,
-            }),
+            first.changes(crate::ChangeRequest::new(second_version, std::time::Duration::ZERO)),
             Err(Error::ChangeCursorUnavailable { .. })
         ));
         let future = crate::EngineVersion {
@@ -3326,10 +3440,7 @@ mod tests {
             ..first_version
         };
         assert!(matches!(
-            first.changes(crate::ChangeRequest {
-                after: future,
-                timeout: std::time::Duration::ZERO,
-            }),
+            first.changes(crate::ChangeRequest::new(future, std::time::Duration::ZERO)),
             Err(Error::ChangeCursorUnavailable { .. })
         ));
         first.close().expect("first close");
@@ -3372,7 +3483,7 @@ mod tests {
         }
 
         let poll = opened
-            .changes(crate::ChangeRequest { after, timeout: std::time::Duration::ZERO })
+            .changes(crate::ChangeRequest::new(after, std::time::Duration::ZERO))
             .expect("burst");
         let crate::ChangeOutcome::Changes { commits, .. } = &poll.outcome else {
             panic!("expected the burst's commits: {:?}", poll.outcome);
@@ -3389,7 +3500,7 @@ mod tests {
         let outcome = apply_and_notify(
             &opened,
             &Observation::new(
-                (0..=crate::MAX_DIRTY_PATHS)
+                (0..=crate::MAX_CHANGED_PATHS)
                     .map(|index| Op::Upsert {
                         path: PathBuf::from(format!("{index:0>200}")),
                         kind: EntryKind::File,
@@ -3402,13 +3513,15 @@ mod tests {
         assert!(commit.retained_cost() > crate::MIN_JOURNAL_CAPACITY_BYTES);
 
         let poll = opened
-            .changes(crate::ChangeRequest { after, timeout: std::time::Duration::ZERO })
+            .changes(crate::ChangeRequest::new(after, std::time::Duration::ZERO))
             .expect("consumer reset");
         let crate::ChangeOutcome::Reset { impact } = &poll.outcome else {
             panic!("expected reset");
         };
         assert!(impact.all_dirty);
-        assert_eq!(impact.dirty_paths, Vec::<std::path::PathBuf>::new());
+        assert_eq!(impact.removed_subtrees, Vec::<crate::PortablePath>::new());
+        assert_eq!(impact.changed_paths, Vec::<crate::PortablePath>::new());
+        assert_eq!(impact.ancestor_paths, Vec::<crate::PortablePath>::new());
         assert_eq!(impact.domains.len(), 6);
         assert_eq!(poll.cursor, poll.version);
         assert_eq!(poll.state, opened.state.index.state().expect("terminal state"));
@@ -3424,10 +3537,7 @@ mod tests {
         let after = current_version(&opened);
         let poller = opened.clone();
         let poll = thread::spawn(move || {
-            poller.changes(crate::ChangeRequest {
-                after,
-                timeout: std::time::Duration::from_secs(60),
-            })
+            poller.changes(crate::ChangeRequest::new(after, std::time::Duration::from_secs(60)))
         });
         controls.gate(TestPoint::BeforeJournalWait).wait_reached();
         controls.gate(TestPoint::BeforeJournalWait).release();
@@ -3440,7 +3550,7 @@ mod tests {
     fn change_invalidations_fail_closed_at_the_existing_path_bound() {
         let (_root, opened) = opened(Arc::new(TestControls::default()));
         let after = current_version(&opened);
-        let ops = (0..=crate::MAX_DIRTY_PATHS)
+        let ops = (0..=crate::MAX_CHANGED_PATHS)
             .map(|index| Op::Upsert {
                 path: PathBuf::from(format!("entry-{index}")),
                 kind: EntryKind::File,
@@ -3450,14 +3560,23 @@ mod tests {
         apply_and_notify(&opened, &Observation::new(ops));
 
         let poll = opened
-            .changes(crate::ChangeRequest { after, timeout: std::time::Duration::ZERO })
+            .changes(crate::ChangeRequest::new(after, std::time::Duration::ZERO))
             .expect("bounded invalidation");
         assert!(matches!(
             poll.outcome,
             crate::ChangeOutcome::Changes {
                 ref commits,
-                impact: crate::Impact { all_dirty: true, ref dirty_paths, .. },
-            } if commits.len() == 1 && dirty_paths.is_empty()
+                impact: crate::Impact {
+                    all_dirty: true,
+                    ref removed_subtrees,
+                    ref changed_paths,
+                    ref ancestor_paths,
+                    ..
+                },
+            } if commits.len() == 1
+                && removed_subtrees.is_empty()
+                && changed_paths.is_empty()
+                && ancestor_paths.is_empty()
         ));
         opened.close().expect("close");
     }
@@ -4107,7 +4226,7 @@ mod tests {
                 assert_eq!(response.work.rows_returned, flat.rows.len() as u64, "case {case}");
                 rows.extend(flat.rows.iter().cloned());
                 let Some(continuation) = flat.next else { break };
-                projection = crate::ReadProjection::Continue { continuation, page };
+                projection = crate::ReadProjection::continue_from(continuation, page);
             }
             let shaped: Vec<crate::EntryValue> = expected
                 .iter()
@@ -4324,10 +4443,10 @@ mod tests {
 
         let second = opened
             .read(crate::ReadRequest {
-                projections: vec![crate::ReadProjection::Continue {
+                projections: vec![crate::ReadProjection::continue_from(
                     continuation,
-                    page: crate::PageRequest { limit: 2, max_work: 2 },
-                }],
+                    crate::PageRequest { limit: 2, max_work: 2 },
+                )],
                 expected: Some(first.version),
             })
             .expect("second page");
@@ -4391,10 +4510,10 @@ mod tests {
 
         let second = opened
             .read(crate::ReadRequest {
-                projections: vec![crate::ReadProjection::Continue {
+                projections: vec![crate::ReadProjection::continue_from(
                     continuation,
-                    page: crate::PageRequest { limit: 2, max_work: 2 },
-                }],
+                    crate::PageRequest { limit: 2, max_work: 2 },
+                )],
                 expected: Some(first.version),
             })
             .expect("second page");
@@ -4467,10 +4586,10 @@ mod tests {
 
             let second = opened
                 .read(crate::ReadRequest {
-                    projections: vec![crate::ReadProjection::Continue {
+                    projections: vec![crate::ReadProjection::continue_from(
                         continuation,
-                        page: crate::PageRequest { limit: 2, max_work: crate::MAX_PAGE_WORK },
-                    }],
+                        crate::PageRequest { limit: 2, max_work: crate::MAX_PAGE_WORK },
+                    )],
                     expected: Some(first.version),
                 })
                 .expect("second page");
@@ -4734,10 +4853,10 @@ mod tests {
 
         let second = opened
             .read(crate::ReadRequest {
-                projections: vec![crate::ReadProjection::Continue {
-                    continuation: first_page.next.expect("continuation"),
-                    page: crate::PageRequest { limit: 1, max_work: 2 },
-                }],
+                projections: vec![crate::ReadProjection::continue_from(
+                    first_page.next.expect("continuation"),
+                    crate::PageRequest { limit: 1, max_work: 2 },
+                )],
                 expected: Some(first.version),
             })
             .expect("continued page");
@@ -4798,7 +4917,7 @@ mod tests {
             let response = opened
                 .read(crate::ReadRequest {
                     projections: vec![
-                        crate::ReadProjection::Continue { continuation, page },
+                        crate::ReadProjection::continue_from(continuation, page),
                         crate::ReadProjection::Lookup {
                             path: crate::EntryPath::Native(PathBuf::from("a")),
                             include_ignored_from: false,
@@ -4821,7 +4940,7 @@ mod tests {
         let replay = new_token();
         opened
             .read(crate::ReadRequest {
-                projections: vec![crate::ReadProjection::Continue { continuation: replay, page }],
+                projections: vec![crate::ReadProjection::continue_from(replay, page)],
                 ..crate::ReadRequest::default()
             })
             .expect("first continuation use");
@@ -4839,7 +4958,7 @@ mod tests {
             .expect("advance version");
         assert!(matches!(
             opened.read(crate::ReadRequest {
-                projections: vec![crate::ReadProjection::Continue { continuation: stale, page }],
+                projections: vec![crate::ReadProjection::continue_from(stale, page)],
                 ..crate::ReadRequest::default()
             }),
             Err(Error::ContinuationStale { .. })
@@ -4850,10 +4969,10 @@ mod tests {
         // is no position to name. A one-row page would fill on its first entry and return.
         let limited = opened
             .read(crate::ReadRequest {
-                projections: vec![crate::ReadProjection::Continue {
-                    continuation: retryable,
-                    page: crate::PageRequest { limit: 2, max_work: 1 },
-                }],
+                projections: vec![crate::ReadProjection::continue_from(
+                    retryable,
+                    crate::PageRequest { limit: 2, max_work: 1 },
+                )],
                 ..crate::ReadRequest::default()
             })
             .expect("bounded continuation");
@@ -4861,10 +4980,10 @@ mod tests {
         assert!(matches!(
             opened
                 .read(crate::ReadRequest {
-                    projections: vec![crate::ReadProjection::Continue {
-                        continuation: retryable,
-                        page: crate::PageRequest { limit: 1, max_work: 2 },
-                    }],
+                    projections: vec![crate::ReadProjection::continue_from(
+                        retryable,
+                        crate::PageRequest { limit: 1, max_work: 2 },
+                    )],
                     ..crate::ReadRequest::default()
                 })
                 .expect("retry continuation")
@@ -4876,7 +4995,7 @@ mod tests {
         let (_other_root, other) = self::opened(Arc::new(TestControls::default()));
         assert!(matches!(
             other.read(crate::ReadRequest {
-                projections: vec![crate::ReadProjection::Continue { continuation: foreign, page }],
+                projections: vec![crate::ReadProjection::continue_from(foreign, page)],
                 ..crate::ReadRequest::default()
             }),
             Err(Error::ContinuationUnavailable)
@@ -5059,10 +5178,7 @@ mod tests {
         while let Some(token) = continuation {
             let response = opened
                 .read(crate::ReadRequest {
-                    projections: vec![crate::ReadProjection::Continue {
-                        continuation: token,
-                        page,
-                    }],
+                    projections: vec![crate::ReadProjection::continue_from(token, page)],
                     ..crate::ReadRequest::default()
                 })
                 .expect("resumed page");
@@ -5151,7 +5267,7 @@ mod tests {
                         include_ignored_from: false,
                         page,
                     },
-                    Some(token) => crate::ReadProjection::Continue { continuation: token, page },
+                    Some(token) => crate::ReadProjection::continue_from(token, page),
                 };
                 let response = opened
                     .read(crate::ReadRequest {
@@ -5251,7 +5367,7 @@ mod tests {
                         include_ignored_from: false,
                         page,
                     },
-                    Some(token) => crate::ReadProjection::Continue { continuation: token, page },
+                    Some(token) => crate::ReadProjection::continue_from(token, page),
                 };
                 let response = opened
                     .read(crate::ReadRequest {
@@ -5324,7 +5440,7 @@ mod tests {
                         include_ignored_from: false,
                         page,
                     },
-                    Some(token) => crate::ReadProjection::Continue { continuation: token, page },
+                    Some(token) => crate::ReadProjection::continue_from(token, page),
                 };
                 let response = opened
                     .read(crate::ReadRequest {
@@ -5808,10 +5924,10 @@ mod tests {
         assert!(matches!(
             opened.read(crate::ReadRequest {
                 projections: vec![
-                    crate::ReadProjection::Continue {
+                    crate::ReadProjection::continue_from(
                         continuation,
-                        page: crate::PageRequest { limit: 1, max_work: 2 },
-                    },
+                        crate::PageRequest { limit: 1, max_work: 2 },
+                    ),
                     crate::ReadProjection::Tree {
                         path: crate::EntryPath::Native(PathBuf::new()),
                         depth: crate::query::Bound::Limit(1),
@@ -5826,10 +5942,10 @@ mod tests {
         ));
         opened
             .read(crate::ReadRequest {
-                projections: vec![crate::ReadProjection::Continue {
+                projections: vec![crate::ReadProjection::continue_from(
                     continuation,
-                    page: crate::PageRequest { limit: 1, max_work: 2 },
-                }],
+                    crate::PageRequest { limit: 1, max_work: 2 },
+                )],
                 ..crate::ReadRequest::default()
             })
             .expect("validation preserved continuation");
@@ -6341,10 +6457,7 @@ mod tests {
             paths.iter().map(|p| crate::EntryPath::native(*p)).collect();
         let result = opened.refresh(&paths).expect("refresh");
         let poll = opened
-            .changes(crate::ChangeRequest {
-                after: result.after,
-                timeout: std::time::Duration::ZERO,
-            })
+            .changes(crate::ChangeRequest::new(result.after, std::time::Duration::ZERO))
             .expect("refresh commits");
         match poll.outcome {
             crate::ChangeOutcome::Changes { commits, .. } => {
@@ -6355,6 +6468,7 @@ mod tests {
                 commits
             }
             crate::ChangeOutcome::Idle => Vec::new(),
+            crate::ChangeOutcome::ImpactOnly { .. } => panic!("default poll returns commits"),
             crate::ChangeOutcome::Reset { .. } => panic!("the journal lost the refresh"),
         }
     }
@@ -6815,7 +6929,7 @@ mod tests {
             .refresh(&[crate::EntryPath::Native(PathBuf::from("parent/child/leaf"))])
             .expect("refresh widened path");
         let poll = opened
-            .changes(crate::ChangeRequest { after: before, timeout: std::time::Duration::ZERO })
+            .changes(crate::ChangeRequest::new(before, std::time::Duration::ZERO))
             .expect("refresh commits");
 
         assert_eq!(result.after, before);
@@ -7399,7 +7513,10 @@ mod tests {
         assert_eq!(result.work.observations, 1);
         assert_eq!(result.work.stale, 1);
         assert!(
-            result.impact.dirty_paths.contains(&PathBuf::from("other")),
+            result
+                .impact
+                .changed_paths
+                .contains(&crate::PortablePath::parse("other").expect("portable")),
             "advancing to the receipt version must cover a concurrent producer"
         );
         assert_eq!(
@@ -8995,5 +9112,233 @@ mod tests {
             .prioritize(&[crate::EntryPath::portable(dir_pct.portable_path.clone())])
             .expect("prioritize");
         opened.close().expect("close");
+    }
+
+    /// Recoverable watch init errors (e.g. ENOSPC/EMFILE/kqueue limits) degrade
+    /// `ObservationState` to `Unavailable` without failing `open()`, keep discovery and
+    /// manual refreshes working, and let `close()` return `Ok(())` (A11).
+    #[cfg(feature = "watch")]
+    #[test]
+    fn recoverable_watch_init_failure_degrades_observation_without_failing_open_or_close() {
+        let root = tempfile::tempdir().expect("temp root");
+        std::fs::write(root.path().join("seed.txt"), b"hello").expect("seed");
+        let controls = Arc::new(TestControls::default());
+        controls
+            .inject_watch_init_error(Error::io(root.path(), std::io::Error::from_raw_os_error(28)));
+        let options = OpenOptions {
+            observation: Some(crate::watch::WatchConfig::default()),
+            ..OpenOptions::default()
+        };
+        let opened =
+            OpenedIndex::open_for_test(root.path(), options, controls).expect("degraded open");
+
+        let state = wait_until_settled(&opened);
+        assert_eq!(state.phase, crate::LifecyclePhase::Ready);
+        assert_eq!(state.coverage, crate::Coverage::Complete);
+        assert_eq!(state.freshness, crate::Freshness::Stale);
+        assert_eq!(
+            state.observation,
+            crate::ObservationState::Unavailable { reason: crate::IssueKind::ObservationGap }
+        );
+        let issues = opened.state.index.issues().expect("issues");
+        assert!(issues.iter().any(|issue| issue.kind == crate::IssueKind::ObservationGap));
+
+        // Manual refresh makes the snapshot Fresh at that instant while observation remains
+        // durably Unavailable.
+        std::fs::write(root.path().join("added.txt"), b"new").expect("added");
+        let receipt = opened.refresh(&[crate::EntryPath::native("")]).expect("manual refresh");
+        assert_eq!(receipt.state.phase, crate::LifecyclePhase::Ready);
+        assert_eq!(receipt.state.freshness, crate::Freshness::Fresh);
+        assert_eq!(
+            receipt.state.observation,
+            crate::ObservationState::Unavailable { reason: crate::IssueKind::ObservationGap }
+        );
+        let lookup = opened
+            .read(crate::ReadRequest {
+                projections: vec![crate::ReadProjection::lookup(crate::EntryPath::native(
+                    "added.txt",
+                ))],
+                expected: None,
+            })
+            .expect("read added");
+        assert!(matches!(
+            lookup.results[0],
+            crate::ProjectionResult::Lookup(crate::Knowledge::Present(_))
+        ));
+
+        // Close succeeds cleanly without surfacing the handled init error.
+        opened.close().expect("clean close after degraded init");
+    }
+
+    /// Recoverable observer loss during `Discovering` preserves `LifecyclePhase::Discovering`,
+    /// publishes one state-transition commit setting `observation = Unavailable` and
+    /// `freshness = Stale`, lets discovery finish to `Ready`, and closes cleanly (A11).
+    #[cfg(feature = "watch")]
+    #[test]
+    fn observer_loss_during_discovery_preserves_discovering_and_closes_cleanly() {
+        let root = tempfile::tempdir().expect("temp root");
+        let scripts = tempfile::tempdir().expect("scripts");
+        std::fs::create_dir(root.path().join("sub")).expect("sub");
+        std::fs::write(root.path().join("sub/leaf.txt"), b"leaf").expect("leaf");
+        let script = scripts.path().join("events.script");
+        std::fs::write(&script, b"").expect("script");
+
+        let controls = Arc::new(TestControls::default());
+        controls.gate(TestPoint::AfterRootDirectory).arm();
+        let opened = OpenedIndex::open_for_test(
+            root.path(),
+            scripted_options(&script),
+            Arc::clone(&controls),
+        )
+        .expect("open scripted");
+        controls.gate(TestPoint::AfterRootDirectory).wait_reached();
+
+        let before = opened.read(crate::ReadRequest::default()).expect("mid-discovery state");
+        assert_eq!(before.state.phase, crate::LifecyclePhase::Discovering);
+        assert_eq!(before.state.observation, crate::ObservationState::Starting);
+
+        // Kill the watch backend while discovery is parked mid-walk.
+        controls.stop_observation_backend();
+        wait_for_worker_exit(&opened, "observation");
+
+        let poll = opened
+            .changes(crate::ChangeRequest::new(before.change_cursor, std::time::Duration::ZERO))
+            .expect("state transition poll");
+        assert_eq!(poll.state.phase, crate::LifecyclePhase::Discovering);
+        assert_eq!(poll.state.freshness, crate::Freshness::Stale);
+        assert_eq!(
+            poll.state.observation,
+            crate::ObservationState::Unavailable { reason: crate::IssueKind::ObservationGap }
+        );
+        let crate::ChangeOutcome::Changes { commits, .. } = poll.outcome else {
+            panic!("expected state transition commit, got {:?}", poll.outcome);
+        };
+        assert_eq!(commits.len(), 1, "one observable state transition commit");
+        assert!(commits[0].state.iter().any(|transition| matches!(
+            transition,
+            crate::StateTransition::IndexState { current, .. }
+                if current.observation
+                    == crate::ObservationState::Unavailable {
+                        reason: crate::IssueKind::ObservationGap
+                    }
+        )));
+
+        // Release discovery and confirm it settles cleanly to Ready + Stale + Unavailable.
+        controls.gate(TestPoint::AfterRootDirectory).release();
+        let settled = wait_until_settled(&opened);
+        assert_eq!(settled.phase, crate::LifecyclePhase::Ready);
+        assert_eq!(settled.coverage, crate::Coverage::Complete);
+        assert_eq!(settled.freshness, crate::Freshness::Stale);
+        assert_eq!(
+            settled.observation,
+            crate::ObservationState::Unavailable { reason: crate::IssueKind::ObservationGap }
+        );
+        opened.close().expect("clean close");
+    }
+
+    /// Recoverable observer loss while `Watching` transitions to `Ready` (never `Failed`),
+    /// keeps `ObservationState::Unavailable` durable across manual `refresh()` and issue-ring
+    /// eviction, stops watching later edits, and closes cleanly (A11).
+    #[cfg(feature = "watch")]
+    #[test]
+    fn observer_loss_while_watching_survives_refresh_and_issue_ring_eviction() {
+        let root = tempfile::tempdir().expect("temp root");
+        let scripts = tempfile::tempdir().expect("scripts");
+        std::fs::write(root.path().join("seed.txt"), b"seed").expect("seed");
+        let script = scripts.path().join("events.script");
+        std::fs::write(&script, b"").expect("script");
+
+        let controls = Arc::new(TestControls::default());
+        let opened = OpenedIndex::open_for_test(
+            root.path(),
+            scripted_options(&script),
+            Arc::clone(&controls),
+        )
+        .expect("open scripted");
+        let watching = wait_until_phase(&opened, crate::LifecyclePhase::Watching);
+        assert_eq!(watching.observation, crate::ObservationState::Active);
+        let before = opened.read(crate::ReadRequest::default()).expect("watching state");
+
+        // Kill the watch backend after Watching is active.
+        controls.stop_observation_backend();
+        wait_for_worker_exit(&opened, "observation");
+
+        let poll = opened
+            .changes(crate::ChangeRequest::new(before.change_cursor, std::time::Duration::ZERO))
+            .expect("loss transition poll");
+        assert_eq!(poll.state.phase, crate::LifecyclePhase::Ready);
+        assert_eq!(poll.state.freshness, crate::Freshness::Stale);
+        assert_eq!(
+            poll.state.observation,
+            crate::ObservationState::Unavailable { reason: crate::IssueKind::ObservationGap }
+        );
+        let crate::ChangeOutcome::Changes { commits, .. } = poll.outcome else {
+            panic!("expected loss commit, got {:?}", poll.outcome);
+        };
+        assert_eq!(commits.len(), 1);
+
+        // Manual refresh makes freshness Fresh, yet ObservationState stays Unavailable.
+        let receipt = opened.refresh(&[crate::EntryPath::native("")]).expect("refresh");
+        assert_eq!(receipt.state.phase, crate::LifecyclePhase::Ready);
+        assert_eq!(receipt.state.freshness, crate::Freshness::Fresh);
+        assert_eq!(
+            receipt.state.observation,
+            crate::ObservationState::Unavailable { reason: crate::IssueKind::ObservationGap }
+        );
+
+        // Evict the bounded issue ring with > MAX_RETAINED_ISSUES distinct issues; durable
+        // ObservationState::Unavailable must survive completely intact.
+        let flooding: Vec<crate::Issue> = (0..=crate::MAX_RETAINED_ISSUES + 4)
+            .map(|i| crate::Issue {
+                kind: crate::IssueKind::Permission,
+                path: Some(PathBuf::from(format!("dir-{i:03}"))),
+                message: format!("permission denied on dir-{i:03}"),
+                os_error: None,
+            })
+            .collect();
+        opened
+            .state
+            .index
+            .transition_observation(crate::index::ObservationTransition::Unreadable {
+                issues: flooding,
+                omitted: 0,
+            })
+            .expect("flood issue ring");
+        let after_eviction = opened.read(crate::ReadRequest::default()).expect("after eviction");
+        assert!(after_eviction.state.issues.omitted > 0);
+        assert_eq!(
+            after_eviction.state.observation,
+            crate::ObservationState::Unavailable { reason: crate::IssueKind::ObservationGap }
+        );
+
+        // An edit after refresh is not observed because the dead watcher was torn down.
+        std::fs::write(root.path().join("unobserved.txt"), b"x").expect("unobserved");
+        let idle = opened
+            .changes(crate::ChangeRequest::new(
+                after_eviction.change_cursor,
+                std::time::Duration::from_millis(30),
+            ))
+            .expect("idle poll");
+        assert!(matches!(idle.outcome, crate::ChangeOutcome::Idle));
+
+        // Concurrent close() from two clones succeeds cleanly.
+        let clone = opened.clone();
+        let handle = thread::spawn(move || clone.close());
+        opened.close().expect("primary close");
+        handle.join().expect("join clone").expect("clone close");
+    }
+
+    /// Invalid open-time watch configuration remains fatal (not degraded) (A11).
+    #[cfg(feature = "watch")]
+    #[test]
+    fn invalid_watch_configuration_remains_fatal_at_open() {
+        let root = tempfile::tempdir().expect("temp root");
+        let options = OpenOptions {
+            one_filesystem: true,
+            observation: Some(crate::watch::WatchConfig::default()),
+            ..OpenOptions::default()
+        };
+        let err = open_fixture(root.path(), options).expect_err("invalid watch scope must fail");
+        assert!(matches!(err, Error::UnsupportedScanConfig(_)), "{err:?}");
     }
 }

@@ -44,14 +44,18 @@ from fdu import _native as fdu_py
 from fdu.opened import (
     Aggregate,
     ChangeCursorUnavailableError,
+    ChangeDetail,
     ChangeOutcomeKind,
     Continue,
+    ContinuePolicy,
     CoverageKind,
     Diagnostics,
     DirectoryRollUp,
     Flat,
     KnowledgeKind,
     Lookup,
+    LookupMany,
+    ObservationStateKind,
     OpenedIndex,
     OpenedIndexClosedError,
     OpenedOptions,
@@ -760,13 +764,34 @@ def main() -> None:
     (opened_root / "added.md").write_text("added")
     receipt = opened.refresh(("added.md",))
     assert receipt.accepted == (pathlib.Path("added.md"),), receipt
+    assert receipt.state.observation.kind is ObservationStateKind.DISABLED, receipt.state
+    assert "added.md" in {str(p) for p in receipt.impact.changed_paths}, receipt.impact
     changed = opened.changes(before_refresh)
     assert changed.outcome.kind is ChangeOutcomeKind.CHANGES, changed
+    assert changed.head_version == changed.version, changed
     assert any(
         change.path == pathlib.Path("added.md")
         for commit in changed.outcome.commits
         for change in commit.changes
     ), changed
+    impact_only = opened.changes(before_refresh, max_commits=1, detail=ChangeDetail.IMPACT)
+    assert impact_only.outcome.kind is ChangeOutcomeKind.IMPACT_ONLY, impact_only
+    assert impact_only.work.commits_returned == 0, impact_only
+    batched = opened.read(LookupMany(("added.md", "missing-batched.md"))).results[0]
+    assert batched.kind == "lookup_many", batched
+    assert batched.values[0].kind is KnowledgeKind.PRESENT, batched
+    assert batched.values[1].kind is KnowledgeKind.ABSENT, batched
+    # Live position-resumable continuation across a version move.
+    page1 = opened.read(Flat(page=Page(limit=1, max_work=100))).results[0]
+    assert page1.kind == "flat" and page1.value.next is not None, page1
+    assert page1.value.mixed_versions is False, page1
+    (opened_root / "live_move.md").write_text("moved")
+    opened.refresh(("live_move.md",))
+    page2 = opened.read(
+        Continue(page1.value.next, page=Page(limit=1, max_work=100), on_moved=ContinuePolicy.RESUME)
+    ).results[0]
+    assert page2.kind == "flat" and page2.value.mixed_versions is True, page2
+    assert page2.value.first_version == page1.value.first_version, page2
 
     # A tree page's depth and ignore pruning, and the registry a root classifies with,
     # reach the engine only through these typed values: the MetaBrowser adapter has no

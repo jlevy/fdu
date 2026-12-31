@@ -295,7 +295,7 @@ fn coherent_projections_and_continuations() -> SessionTrace {
         &opened,
         &mut trace,
         ReadRequest {
-            projections: vec![ReadProjection::Continue { continuation: tree_token, page }],
+            projections: vec![ReadProjection::continue_from(tree_token, page)],
             expected: Some(response.version),
         },
     );
@@ -303,7 +303,7 @@ fn coherent_projections_and_continuations() -> SessionTrace {
         &opened,
         &mut trace,
         ReadRequest {
-            projections: vec![ReadProjection::Continue { continuation: tree_token, page }],
+            projections: vec![ReadProjection::continue_from(tree_token, page)],
             expected: None,
         },
     );
@@ -329,7 +329,7 @@ fn coherent_projections_and_continuations() -> SessionTrace {
         &opened,
         &mut trace,
         ReadRequest {
-            projections: vec![ReadProjection::Continue { continuation: stale, page }],
+            projections: vec![ReadProjection::continue_from(stale, page)],
             expected: None,
         },
     );
@@ -354,7 +354,7 @@ fn coherent_projections_and_continuations() -> SessionTrace {
     trace.bind_session(other.state.session);
     trace.record("action.read.foreign", &foreign);
     let foreign_result = other.read(ReadRequest {
-        projections: vec![ReadProjection::Continue { continuation: foreign, page }],
+        projections: vec![ReadProjection::continue_from(foreign, page)],
         expected: None,
     });
     trace.record("result.read.foreign", &foreign_result);
@@ -363,7 +363,7 @@ fn coherent_projections_and_continuations() -> SessionTrace {
 
     let future = EngineVersion { sequence: Clock(cursor.sequence.0 + 1), ..cursor };
     trace.record("action.changes.future", &future);
-    let future_result = opened.changes(ChangeRequest { after: future, timeout: Duration::ZERO });
+    let future_result = opened.changes(ChangeRequest::new(future, Duration::ZERO));
     trace.record("result.changes.future", &future_result);
     trace.observe_poll(&future_result);
 
@@ -538,7 +538,7 @@ fn ownership_races_and_shutdown() -> SessionTrace {
     trace.record_text("action.changes.blocking", "changes(after=current, timeout=1s)");
     let poller = opened.clone();
     let blocked_poll = std::thread::spawn(move || {
-        poller.changes(ChangeRequest { after: cursor, timeout: Duration::from_secs(1) })
+        poller.changes(ChangeRequest::new(cursor, Duration::from_secs(1)))
     });
     controls.gate(TestPoint::BeforeJournalWait).wait_reached();
     trace.record_text("barrier", "reached before-journal-wait");
@@ -641,7 +641,7 @@ fn poll(
     after: EngineVersion,
     timeout: Duration,
 ) -> EngineVersion {
-    let request = ChangeRequest { after, timeout };
+    let request = ChangeRequest::new(after, timeout);
     trace.record("action.changes", &request);
     let result = opened.changes(request);
     trace.record("result.changes", &result);

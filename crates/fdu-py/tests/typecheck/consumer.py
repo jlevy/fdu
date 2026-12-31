@@ -79,6 +79,7 @@ live_read: opened.ReadResponse = live.read(
     opened.Lookup.portable("pyproject.toml"),
     opened.Lookup.native("pyproject.toml"),
     opened.Lookup("pyproject.toml"),
+    opened.LookupMany((portable_target, "pyproject.toml"), shape=opened.RowShape.FULL),
     opened.Tree(page=opened.Page(limit=20, max_work=10_000)),
     opened.Flat(page=opened.Page(limit=opened.MAX_PAGE_ROWS, max_work=opened.MAX_PAGE_WORK)),
     opened.Tree("src", depth=opened.Bound.ALL, include_ignored=False),
@@ -98,8 +99,17 @@ live_read: opened.ReadResponse = live.read(
 )
 live_cursor: opened.EngineVersion = live_read.change_cursor
 projection_bound: int = opened.MAX_READ_PROJECTIONS
-poll: opened.ChangePoll = live.changes(live_cursor, timeout=0.1, cancel=opened.ChangeCancel())
+lookup_bound: int = opened.MAX_LOOKUP_PATHS
+poll: opened.ChangePoll = live.changes(
+    live_cursor,
+    timeout=0.1,
+    cancel=opened.ChangeCancel(),
+    max_commits=8,
+    detail=opened.ChangeDetail.IMPACT,
+)
+obs: opened.ObservationState = poll.state.observation
+head: opened.EngineVersion = poll.head_version
 ext_level: fdu.ExtensionLevel = fdu.ExtensionLevel.LOGICAL
 prefix: fdu.PortablePathPrefix = fdu.PortablePathPrefix.parse("src")
-print(poll.state.phase, ext_level, prefix)
+print(poll.state.phase, obs.kind, head.sequence, projection_bound, lookup_bound, ext_level, prefix)
 live.close()

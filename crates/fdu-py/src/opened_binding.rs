@@ -17,18 +17,19 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pyo3::create_exception;
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyList, PyModule};
 
 use fdu_core::query::{Filter, PortablePathPrefix, Query};
 use fdu_core::{
-    ChangeCancel, ChangeOutcome, ChangePoll, ChangeRequest, ContinuationId, CountResult, Coverage,
-    CoverageReason, EffectiveChange, EngineVersion, EntryKind, EntryPath, EntryScope, EntryValue,
-    Freshness, IgnoredFrom, Impact, ImpactDomain, IndexState, Issue, Knowledge, LifecyclePhase,
-    LimitedProjection, OpenOptions, OpenedIndex, PageRequest, PortablePath, ProjectionRefusal,
-    ProjectionResult, ReadDiagnostics, ReadProjection, ReadRequest, ReadResponse, RefreshResult,
-    RollUpSummary, RowShape, SemanticIdentity, Source, StateTransition, Work,
+    ChangeCancel, ChangeDetail, ChangeOutcome, ChangePoll, ChangeRequest, ContinuationId,
+    ContinuePolicy, CountResult, Coverage, CoverageReason, EffectiveChange, EngineVersion,
+    EntryKind, EntryPath, EntryScope, EntryValue, Freshness, IgnoredFrom, Impact, ImpactDomain,
+    IndexState, Issue, Knowledge, LifecyclePhase, LimitedProjection, ObservationState, OpenOptions,
+    OpenedIndex, PageRequest, PortablePath, ProjectionRefusal, ProjectionResult, ReadDiagnostics,
+    ReadProjection, ReadRequest, ReadResponse, RefreshResult, RollUpSummary, RowShape,
+    SemanticIdentity, Source, StateTransition, Work,
 };
 
 create_exception!(fdu, OpenedIndexError, PyRuntimeError);
@@ -459,6 +460,39 @@ fn parse_entry_paths(values: &Bound<'_, PyList>) -> PyResult<Vec<EntryPath>> {
     values.iter().map(|value| parse_entry_path(&value)).collect()
 }
 
+fn parse_row_shape(value: Option<&str>, default: RowShape) -> PyResult<RowShape> {
+    match value {
+        None => Ok(default),
+        Some("compact") => Ok(RowShape::Compact),
+        Some("full") => Ok(RowShape::Full),
+        Some("compact_with_ignored_from") => Ok(RowShape::CompactWithIgnoredFrom),
+        Some("full_with_ignored_from") => Ok(RowShape::FullWithIgnoredFrom),
+        Some(other) => Err(PyValueError::new_err(format!(
+            "invalid row shape {other:?}: expected compact, full, compact_with_ignored_from, or full_with_ignored_from"
+        ))),
+    }
+}
+
+fn parse_continue_policy(value: Option<&str>) -> PyResult<ContinuePolicy> {
+    match value {
+        None | Some("fail") => Ok(ContinuePolicy::Fail),
+        Some("resume") => Ok(ContinuePolicy::Resume),
+        Some(other) => Err(PyValueError::new_err(format!(
+            "invalid continue policy {other:?}: expected fail or resume"
+        ))),
+    }
+}
+
+fn parse_change_detail(value: Option<&str>) -> PyResult<ChangeDetail> {
+    match value {
+        None | Some("commits") => Ok(ChangeDetail::Commits),
+        Some("impact") => Ok(ChangeDetail::Impact),
+        Some(other) => Err(PyValueError::new_err(format!(
+            "invalid change detail {other:?}: expected commits or impact"
+        ))),
+    }
+}
+
 fn parse_projection(
     value: Bound<'_, PyAny>,
     types: Option<Arc<fdu_core::classify::TypeRegistry>>,
@@ -485,6 +519,19 @@ fn parse_projection(
         } else {
             ReadProjection::lookup(path()?)
         }),
+        "lookup_many" => {
+            let paths = required(&dict, "paths")?
+                .cast_into::<PyList>()
+                .map_err(|_| PyTypeError::new_err("lookup_many paths must be a list"))?;
+            let parsed = parse_entry_paths(&paths)?;
+            let shape_str = dict
+                .get_item("shape")?
+                .filter(|value| !value.is_none())
+                .map(|value| value.extract::<String>())
+                .transpose()?;
+            let shape = parse_row_shape(shape_str.as_deref(), RowShape::Full)?;
+            Ok(ReadProjection::lookup_many(parsed, shape))
+        }
         "rollup" => Ok(ReadProjection::rollup(path()?)),
         "tree" => {
             // Both default to what a caller gets today if they say nothing: one level,
@@ -513,22 +560,12 @@ fn parse_projection(
                     .map(|value| mapping(value, "selection"))
                     .transpose()?,
             };
-            let shape = match dict
+            let shape_str = dict
                 .get_item("shape")?
+                .filter(|value| !value.is_none())
                 .map(|value| value.extract::<String>())
-                .transpose()?
-                .as_deref()
-            {
-                None | Some("compact") => RowShape::Compact,
-                Some("full") => RowShape::Full,
-                Some("compact_with_ignored_from") => RowShape::CompactWithIgnoredFrom,
-                Some("full_with_ignored_from") => RowShape::FullWithIgnoredFrom,
-                Some(other) => {
-                    return Err(PyValueError::new_err(format!(
-                        "invalid row shape {other:?}: expected compact, full, compact_with_ignored_from, or full_with_ignored_from"
-                    )));
-                }
-            };
+                .transpose()?;
+            let shape = parse_row_shape(shape_str.as_deref(), RowShape::Compact)?;
             Ok(ReadProjection::Flat {
                 filter: parse_filter(filter.as_ref(), types, now)?,
                 shape,
@@ -556,11 +593,21 @@ fn parse_projection(
         }
         "continue" => {
             let continuation = mapping(required(&dict, "continuation")?, "continuation")?;
-            Ok(ReadProjection::continue_from(parse_continuation(&continuation)?, page()?))
+            let policy_str = dict
+                .get_item("on_moved")?
+                .filter(|value| !value.is_none())
+                .map(|value| value.extract::<String>())
+                .transpose()?;
+            let on_moved = parse_continue_policy(policy_str.as_deref())?;
+            Ok(ReadProjection::continue_with_policy(
+                parse_continuation(&continuation)?,
+                page()?,
+                on_moved,
+            ))
         }
         "diagnostics" => Ok(ReadProjection::Diagnostics),
         other => Err(PyValueError::new_err(format!(
-            "invalid projection kind {other:?}: expected lookup, rollup, tree, flat, aggregate, report, continue, or diagnostics"
+            "invalid projection kind {other:?}: expected lookup, lookup_many, rollup, tree, flat, aggregate, report, continue, or diagnostics"
         ))),
     }
 }
@@ -717,12 +764,40 @@ fn coverage_dict(py: Python<'_>, coverage: Coverage) -> PyResult<Bound<'_, PyDic
     Ok(out)
 }
 
+fn observation_dict(py: Python<'_>, observation: ObservationState) -> PyResult<Bound<'_, PyDict>> {
+    let out = PyDict::new(py);
+    match observation {
+        ObservationState::Disabled => {
+            out.set_item("kind", "disabled")?;
+            out.set_item("reason", py.None())?;
+        }
+        ObservationState::Starting => {
+            out.set_item("kind", "starting")?;
+            out.set_item("reason", py.None())?;
+        }
+        ObservationState::Active => {
+            out.set_item("kind", "active")?;
+            out.set_item("reason", py.None())?;
+        }
+        ObservationState::Unavailable { reason } => {
+            out.set_item("kind", "unavailable")?;
+            out.set_item("reason", reason.as_str())?;
+        }
+        _ => {
+            out.set_item("kind", "unavailable")?;
+            out.set_item("reason", "provider_failure")?;
+        }
+    }
+    Ok(out)
+}
+
 fn state_dict(py: Python<'_>, state: IndexState) -> PyResult<Bound<'_, PyDict>> {
     let out = PyDict::new(py);
     out.set_item("phase", phase_label(state.phase))?;
     out.set_item("coverage", coverage_dict(py, state.coverage)?)?;
     out.set_item("freshness", freshness_label(state.freshness))?;
     out.set_item("source", source_label(state.source))?;
+    out.set_item("observation", observation_dict(py, state.observation)?)?;
     let progress = PyDict::new(py);
     progress.set_item("files_retained", state.progress.files_retained)?;
     progress.set_item("directories_complete", state.progress.directories_complete)?;
@@ -863,8 +938,14 @@ fn impact_dict<'py>(py: Python<'py>, impact: &Impact) -> PyResult<Bound<'py, PyD
         "domains",
         impact.domains.iter().copied().map(impact_domain_label).collect::<Vec<_>>(),
     )?;
-    let dirty_paths: Vec<&Path> = impact.dirty_paths.iter().map(PathBuf::as_path).collect();
-    out.set_item("dirty_paths", dirty_paths)?;
+    let removed_subtrees: Vec<&str> =
+        impact.removed_subtrees.iter().map(PortablePath::as_str).collect();
+    let changed_paths: Vec<&str> = impact.changed_paths.iter().map(PortablePath::as_str).collect();
+    let ancestor_paths: Vec<&str> =
+        impact.ancestor_paths.iter().map(PortablePath::as_str).collect();
+    out.set_item("removed_subtrees", removed_subtrees)?;
+    out.set_item("changed_paths", changed_paths)?;
+    out.set_item("ancestor_paths", ancestor_paths)?;
     out.set_item("all_dirty", impact.all_dirty)?;
     Ok(out)
 }
@@ -1004,6 +1085,9 @@ fn tree_page_dict<'py>(py: Python<'py>, page: &fdu_core::TreePage) -> PyResult<B
     out.set_item("rows", rows)?;
     out.set_item("next", page.next.map(|value| continuation_dict(py, value)).transpose()?)?;
     out.set_item("complete", page.complete)?;
+    out.set_item("first_version", version_dict(py, page.first_version)?)?;
+    out.set_item("page_version", version_dict(py, page.page_version)?)?;
+    out.set_item("mixed_versions", page.mixed_versions)?;
     Ok(out)
 }
 
@@ -1015,6 +1099,9 @@ fn flat_page_dict<'py>(py: Python<'py>, page: &fdu_core::FlatPage) -> PyResult<B
     }
     out.set_item("rows", rows)?;
     out.set_item("next", page.next.map(|value| continuation_dict(py, value)).transpose()?)?;
+    out.set_item("first_version", version_dict(py, page.first_version)?)?;
+    out.set_item("page_version", version_dict(py, page.page_version)?)?;
+    out.set_item("mixed_versions", page.mixed_versions)?;
     Ok(out)
 }
 
@@ -1138,6 +1225,14 @@ fn projection_result_dict<'py>(
             out.set_item("kind", "lookup")?;
             out.set_item("value", lookup_result_dict(py, value)?)?;
         }
+        ProjectionResult::LookupMany(values) => {
+            out.set_item("kind", "lookup_many")?;
+            let items = PyList::empty(py);
+            for value in values {
+                items.append(lookup_result_dict(py, value)?)?;
+            }
+            out.set_item("value", items)?;
+        }
         ProjectionResult::RollUp(value) => {
             out.set_item("kind", "rollup")?;
             out.set_item("value", rollup_result_dict(py, value)?)?;
@@ -1247,6 +1342,7 @@ fn change_poll_dict<'py>(py: Python<'py>, poll: &ChangePoll) -> PyResult<Bound<'
     let out = PyDict::new(py);
     out.set_item("cursor", version_dict(py, poll.cursor)?)?;
     out.set_item("version", version_dict(py, poll.version)?)?;
+    out.set_item("head_version", version_dict(py, poll.head_version)?)?;
     out.set_item("state", state_dict(py, poll.state)?)?;
     let outcome = PyDict::new(py);
     match &poll.outcome {
@@ -1259,6 +1355,13 @@ fn change_poll_dict<'py>(py: Python<'py>, poll: &ChangePoll) -> PyResult<Bound<'
             outcome.set_item("commits", items)?;
             outcome.set_item("impact", impact_dict(py, impact)?)?;
         }
+        ChangeOutcome::ImpactOnly { first_version, last_version, commit_count, impact, .. } => {
+            outcome.set_item("kind", "impact_only")?;
+            outcome.set_item("first_version", version_dict(py, *first_version)?)?;
+            outcome.set_item("last_version", version_dict(py, *last_version)?)?;
+            outcome.set_item("commit_count", *commit_count)?;
+            outcome.set_item("impact", impact_dict(py, impact)?)?;
+        }
         ChangeOutcome::Idle => {
             outcome.set_item("kind", "idle")?;
         }
@@ -1266,10 +1369,6 @@ fn change_poll_dict<'py>(py: Python<'py>, poll: &ChangePoll) -> PyResult<Bound<'
             outcome.set_item("kind", "reset")?;
             outcome.set_item("impact", impact_dict(py, impact)?)?;
         }
-        // A later outcome answers only a poll that asks for it, such as an impact-only
-        // poll, which `changes` must learn to request first, so no poll reaches this arm
-        // until then. If one does, it raises rather than returning an outcome Python
-        // cannot type.
         _ => {
             return Err(OpenedIndexError::new_err(
                 "the engine returned a change outcome this binding does not decode",
@@ -1446,19 +1545,28 @@ impl PyOpenedIndex {
         read_response_dict(py, &response)
     }
 
-    /// Poll exact commits after a previously returned engine version.
+    /// Poll exact commits or folded impact after a previously returned engine version.
     ///
     /// With `cancel`, the wait ends idle when that handle is cancelled.
-    #[pyo3(signature = (after, *, timeout_ms = 0, cancel = None))]
+    #[pyo3(signature = (after, *, timeout_ms = 0, cancel = None, max_commits = None, detail = None))]
     fn changes<'py>(
         &self,
         py: Python<'py>,
         after: &Bound<'py, PyDict>,
         timeout_ms: u64,
         cancel: Option<&Bound<'py, PyChangeCancel>>,
+        max_commits: Option<u32>,
+        detail: Option<&str>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let after = parse_version(after)?;
-        let request = ChangeRequest::new(after, Duration::from_millis(timeout_ms));
+        let detail = parse_change_detail(detail)?;
+        let mut request =
+            ChangeRequest::new(after, Duration::from_millis(timeout_ms)).with_detail(detail);
+        if let Some(limit) = max_commits {
+            let nonzero = std::num::NonZeroU32::new(limit)
+                .ok_or_else(|| PyValueError::new_err("max_commits must be positive"))?;
+            request = request.with_max_commits(nonzero);
+        }
         // A clone shares the handle's state, so the wait needs no Python reference.
         let cancel = cancel.map(|cancel| cancel.get().inner.clone());
         let poll = py
@@ -1529,6 +1637,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // Each bound under the engine's own name and value, so `fdu.opened` states them once
     // and a caller sizes requests from them instead of copying numbers (fdu-bosc).
     module.add("MAX_READ_PROJECTIONS", fdu_core::MAX_READ_PROJECTIONS)?;
+    module.add("MAX_LOOKUP_PATHS", fdu_core::MAX_LOOKUP_PATHS)?;
     module.add("MAX_PAGE_ROWS", fdu_core::MAX_PAGE_ROWS)?;
     module.add("MAX_PAGE_WORK", fdu_core::MAX_PAGE_WORK)?;
     module.add("MAX_REPORT_VIEWS", fdu_core::MAX_REPORT_VIEWS)?;
@@ -1538,7 +1647,9 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MAX_CONTINUATION_RECORD_BYTES", fdu_core::MAX_CONTINUATION_RECORD_BYTES)?;
     module.add("MAX_REFRESH_PATHS", fdu_core::MAX_REFRESH_PATHS)?;
     module.add("MAX_PRIORITY_PATHS", fdu_core::MAX_PRIORITY_PATHS)?;
-    module.add("MAX_DIRTY_PATHS", fdu_core::MAX_DIRTY_PATHS)?;
+    module.add("MAX_REMOVED_SUBTREES", fdu_core::MAX_REMOVED_SUBTREES)?;
+    module.add("MAX_CHANGED_PATHS", fdu_core::MAX_CHANGED_PATHS)?;
+    module.add("MAX_ANCESTOR_PATHS", fdu_core::MAX_ANCESTOR_PATHS)?;
     module.add("MAX_RETAINED_ISSUES", fdu_core::MAX_RETAINED_ISSUES)?;
     module.add("MAX_ISSUE_MESSAGE_BYTES", fdu_core::MAX_ISSUE_MESSAGE_BYTES)?;
     module.add("MAX_ISSUE_PATH_BYTES", fdu_core::MAX_ISSUE_PATH_BYTES)?;
@@ -1656,6 +1767,7 @@ mod tests {
             Error::PriorityPathLimit { attempted: 2, limit: 1 },
             Error::RefreshPathLimit { attempted: 2, limit: 1 },
             Error::ReadProjectionLimit { attempted: 2, limit: 1 },
+            Error::LookupPathLimit { attempted: 2, limit: 1 },
             Error::PageRowLimit { attempted: 0, limit: 1 },
             Error::PageWorkLimit { attempted: 0, limit: 1 },
             Error::CountCapLimit { attempted: 0, limit: 1 },
@@ -1692,20 +1804,23 @@ mod tests {
     /// registered under another bound's name, or left out, fails here.
     #[test]
     fn every_opened_bound_is_the_engines() {
-        let expected: [(&str, u64); 16] = [
+        let expected: [(&str, u64); 19] = [
             ("DEFAULT_COUNT_CAP", fdu_core::DEFAULT_COUNT_CAP),
             ("DEFAULT_JOURNAL_CAPACITY_BYTES", fdu_core::DEFAULT_JOURNAL_CAPACITY_BYTES as u64),
+            ("MAX_ANCESTOR_PATHS", fdu_core::MAX_ANCESTOR_PATHS as u64),
+            ("MAX_CHANGED_PATHS", fdu_core::MAX_CHANGED_PATHS as u64),
             ("MAX_CONTINUATIONS", fdu_core::MAX_CONTINUATIONS as u64),
             ("MAX_CONTINUATION_RECORD_BYTES", fdu_core::MAX_CONTINUATION_RECORD_BYTES as u64),
             ("MAX_COUNT_CAP", fdu_core::MAX_COUNT_CAP),
-            ("MAX_DIRTY_PATHS", fdu_core::MAX_DIRTY_PATHS as u64),
             ("MAX_ISSUE_MESSAGE_BYTES", fdu_core::MAX_ISSUE_MESSAGE_BYTES as u64),
             ("MAX_ISSUE_PATH_BYTES", fdu_core::MAX_ISSUE_PATH_BYTES as u64),
+            ("MAX_LOOKUP_PATHS", fdu_core::MAX_LOOKUP_PATHS as u64),
             ("MAX_PAGE_ROWS", fdu_core::MAX_PAGE_ROWS as u64),
             ("MAX_PAGE_WORK", fdu_core::MAX_PAGE_WORK),
             ("MAX_PRIORITY_PATHS", fdu_core::MAX_PRIORITY_PATHS as u64),
             ("MAX_READ_PROJECTIONS", fdu_core::MAX_READ_PROJECTIONS as u64),
             ("MAX_REFRESH_PATHS", fdu_core::MAX_REFRESH_PATHS as u64),
+            ("MAX_REMOVED_SUBTREES", fdu_core::MAX_REMOVED_SUBTREES as u64),
             ("MAX_REPORT_VIEWS", fdu_core::MAX_REPORT_VIEWS as u64),
             ("MAX_RETAINED_ISSUES", fdu_core::MAX_RETAINED_ISSUES as u64),
             ("MIN_JOURNAL_CAPACITY_BYTES", fdu_core::MIN_JOURNAL_CAPACITY_BYTES as u64),
@@ -1748,7 +1863,7 @@ mod tests {
             let started = std::time::Instant::now();
             let poll = index
                 .borrow(py)
-                .changes(py, &after, 600_000, Some(cancel.bind(py)))
+                .changes(py, &after, 600_000, Some(cancel.bind(py)), None, None)
                 .expect("cancelled poll");
             assert!(started.elapsed() < Duration::from_secs(60), "the poll waited out its time");
             let outcome = poll
@@ -1800,7 +1915,7 @@ mod tests {
             let cursor = version_dict(py, cursor).expect("convert cursor");
             let poll = index
                 .borrow(py)
-                .changes(py, &cursor, 2_000, None)
+                .changes(py, &cursor, 2_000, None, None, None)
                 .expect("poll through Python binding");
             let outcome = poll
                 .get_item("outcome")

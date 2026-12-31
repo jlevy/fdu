@@ -21,6 +21,7 @@ MAX_WATCH_INTERVAL_SECONDS: float
 
 #: The opened-root bounds, under the engine's names; ``fdu.opened`` re-exports them.
 MAX_READ_PROJECTIONS: int
+MAX_LOOKUP_PATHS: int
 MAX_PAGE_ROWS: int
 MAX_PAGE_WORK: int
 MAX_REPORT_VIEWS: int
@@ -30,7 +31,9 @@ MAX_CONTINUATIONS: int
 MAX_CONTINUATION_RECORD_BYTES: int
 MAX_REFRESH_PATHS: int
 MAX_PRIORITY_PATHS: int
-MAX_DIRTY_PATHS: int
+MAX_REMOVED_SUBTREES: int
+MAX_CHANGED_PATHS: int
+MAX_ANCESTOR_PATHS: int
 MAX_RETAINED_ISSUES: int
 MAX_ISSUE_MESSAGE_BYTES: int
 MAX_ISSUE_PATH_BYTES: int
@@ -92,6 +95,8 @@ class OpenedIndex:
         *,
         timeout_ms: int = 0,
         cancel: ChangeCancel | None = None,
+        max_commits: int | None = None,
+        detail: str | None = None,
     ) -> dict[str, Any]: ...
     def refresh(self, paths: list[dict[str, Any] | str | PathLike[str]]) -> dict[str, Any]: ...
     def prioritize(self, paths: list[dict[str, Any] | str | PathLike[str]]) -> None: ...

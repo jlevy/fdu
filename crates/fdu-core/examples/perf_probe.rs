@@ -2285,9 +2285,14 @@ fn summarize_commits(commits: &[Commit]) -> CommitSummary {
             .state_transitions
             .saturating_add(u64::try_from(commit.state.len()).unwrap_or(u64::MAX));
         summary.observations = summary.observations.saturating_add(commit.work.observations);
-        summary.dirty_paths = summary
-            .dirty_paths
-            .saturating_add(u64::try_from(commit.impact.dirty_paths.len()).unwrap_or(u64::MAX));
+        let impact_count = commit
+            .impact
+            .removed_subtrees
+            .len()
+            .saturating_add(commit.impact.changed_paths.len())
+            .saturating_add(commit.impact.ancestor_paths.len());
+        summary.dirty_paths =
+            summary.dirty_paths.saturating_add(u64::try_from(impact_count).unwrap_or(u64::MAX));
         summary.all_dirty_commits =
             summary.all_dirty_commits.saturating_add(u64::from(commit.impact.all_dirty));
         summary.first_clock.get_or_insert(commit.clock.0);

@@ -749,6 +749,10 @@ impl ScriptedSender {
         }
         Ok(())
     }
+
+    pub(crate) fn stop(&self) {
+        let _ = self.raw.send(RawMessage::Stop);
+    }
 }
 
 /// Effects of one watch observation and any reconciliation it requested.
@@ -942,6 +946,15 @@ impl Watcher {
                 WORKER_PANICKED => Err(Error::WatchWorkerPanicked),
                 _ => Err(Error::WatchStopped),
             },
+        }
+    }
+
+    /// Check whether the background watch worker is still running without blocking.
+    pub(crate) fn check_alive(&self) -> Result<()> {
+        match self.worker_status.load(Ordering::Acquire) {
+            WORKER_RUNNING => Ok(()),
+            WORKER_PANICKED => Err(Error::WatchWorkerPanicked),
+            _ => Err(Error::WatchStopped),
         }
     }
 
