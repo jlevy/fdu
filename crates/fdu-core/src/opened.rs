@@ -9333,12 +9333,37 @@ mod tests {
     #[test]
     fn invalid_watch_configuration_remains_fatal_at_open() {
         let root = tempfile::tempdir().expect("temp root");
-        let options = OpenOptions {
+        // Invalid WatchConfig bounds fail open fatally on every platform.
+        let bad_config = OpenOptions {
+            observation: Some(crate::watch::WatchConfig {
+                event_capacity: 0,
+                ..crate::watch::WatchConfig::default()
+            }),
+            ..OpenOptions::default()
+        };
+        let err =
+            open_fixture(root.path(), bad_config).expect_err("invalid watch config must fail");
+        assert!(matches!(err, Error::UnsupportedScanConfig(_)), "{err:?}");
+
+        // Narrowed scan scope that observation cannot honor fails open fatally on every platform.
+        let bad_scope = OpenOptions {
             one_filesystem: true,
             observation: Some(crate::watch::WatchConfig::default()),
             ..OpenOptions::default()
         };
-        let err = open_fixture(root.path(), options).expect_err("invalid watch scope must fail");
+        let err = open_fixture(root.path(), bad_scope).expect_err("invalid watch scope must fail");
+        #[cfg(unix)]
         assert!(matches!(err, Error::UnsupportedScanConfig(_)), "{err:?}");
+        #[cfg(not(unix))]
+        assert!(
+            matches!(
+                err,
+                Error::InvalidRequest(crate::query::RequestError::ScopeUnsupported {
+                    axis: crate::query::ScopeAxis::OneFilesystem,
+                    ..
+                })
+            ),
+            "{err:?}"
+        );
     }
 }
