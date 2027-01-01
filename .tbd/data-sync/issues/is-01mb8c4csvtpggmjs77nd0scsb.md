@@ -5,7 +5,7 @@ title: C and C++ code-structure graph extraction (fdu-c-cpp)
 kind: epic
 status: in_progress
 priority: 1
-version: 10
+version: 11
 spec_path: docs/project/specs/active/plan-2027-01-01-fdu-c-cpp-graph-extraction.md
 delegate: antigravity-7b791e1d@spud10.local
 labels:
@@ -18,10 +18,11 @@ child_order_hints:
   - is-01mb8c4etw8ze3kwwbkr2ctsme
   - is-01mb95p0ykntz34zzv80m313ym
   - is-01mb95p9bgp053194qztw1gj08
+  - is-01mb97619xg8s611nv4fxq99wr
 hold: null
 hold_until: null
 created_at: 2027-01-01T10:18:37.754Z
-updated_at: 2027-01-01T17:45:18.447Z
+updated_at: 2027-01-01T18:11:23.068Z
 started_at: 2027-01-01T10:19:50.829Z
 ---
 Add unified pure-Rust C and C++ code-structure graph extraction (fdu-c-cpp) across fdu-core, CLI, and Python with content-aware .h disambiguation and iterative validation on cpython, zstd, fmt, and electron/shell.
