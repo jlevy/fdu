@@ -5,7 +5,7 @@ title: C and C++ code-structure graph extraction (fdu-c-cpp)
 kind: epic
 status: in_progress
 priority: 1
-version: 7
+version: 8
 spec_path: docs/project/specs/active/plan-2027-01-01-fdu-c-cpp-graph-extraction.md
 delegate: antigravity-7b791e1d@spud10.local
 labels:
@@ -19,11 +19,11 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2027-01-01T10:18:37.754Z
-updated_at: 2027-01-01T12:37:28.262Z
+updated_at: 2027-01-01T12:46:13.143Z
 started_at: 2027-01-01T10:19:50.829Z
 ---
 Add unified pure-Rust C and C++ code-structure graph extraction (fdu-c-cpp) across fdu-core, CLI, and Python with content-aware .h disambiguation and iterative validation on cpython, zstd, fmt, and electron/shell.
 
 ## Notes
 
-Delivered end-to-end as formal GitHub Stack #529 (3 PRs: #527 plan/c-cpp-graph-extraction [21/21 CI green], #528 feat/c-cpp-extractor-core [21/21 CI green], #530 feat/c-cpp-surfaces-and-docs [CI running]). Spike fdu-lwqq closed; implementation beads fdu-03rd, fdu-210u, fdu-3bqi, fdu-b12w left open pending stack merge.
+Delivered end-to-end as formal GitHub Stack #529 (all 3 PRs 21/21 CI GREEN): #527 plan/c-cpp-graph-extraction (f253cddb2), #528 feat/c-cpp-extractor-core (049e5779c), #530 feat/c-cpp-surfaces-and-docs (5e63fada6). Spike fdu-lwqq closed; implementation beads fdu-03rd, fdu-210u, fdu-3bqi, fdu-b12w left open pending user merge confirmation.
