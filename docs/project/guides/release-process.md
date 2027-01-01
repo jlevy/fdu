@@ -65,6 +65,10 @@ If the release commit changes, start again with a new directory.
    When none has failed but one was skipped or has not run, it exits 3 (`make` reports
    `Error 3`). That blocks the tag as a failure does, until the step runs or the record
    explains why it could not.
+   Any release introducing or materially modifying a built-in `StructureExtractor` also
+   requires a committed multi-codebase convergence record under
+   `docs/project/research/evidence/` per
+   [the parser qualification runbook](parser-qualification.md) before tagging.
    See [Stability Pass](#stability-pass).
 
 3. **Preflight.** Every line must print `ok`:

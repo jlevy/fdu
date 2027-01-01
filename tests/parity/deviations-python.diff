@@ -2197,8 +2197,8 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -    fdu . --extract=graph --graph-lang=python,typescript,rust --format=json
 -    fdu . --extract=metadata-graph --format=json
 -
--  --graph-lang accepts a comma-separated list of dialects (python, javascript,
--  jsx, typescript, tsx, rust, lean, c, cpp) or aliases (py, js, ts, rs, lean4, c++).
+-  --graph-lang accepts dialects (python, javascript, jsx, typescript, tsx, rust,
+-  lean, c, cpp) or aliases (py, js, ts, rs, lean4, c++, cxx, cc, hpp); .h uses source.
 -  --graph-max-file-bytes overrides the per-file source byte cap (default 4 MiB).
 -  --format accepts jsonl (default) or json. Scope, cache, --allow-partial,
 -  --color, and --quiet apply; view, selection, --analyze, and --watch flags are

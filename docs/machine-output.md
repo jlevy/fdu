@@ -443,7 +443,7 @@ fdu . --extract=metadata-graph --format=json
 and, under `--extract=graph` (or Python
 `PreparedGraph.write_graph(include_structure=True)`), in-process code-structure
 declarations and written relationships across Python, JavaScript/JSX, TypeScript/TSX,
-Rust, and Lean 4.
+Rust, Lean 4, C, and C++.
 
 - **JSON (`--format=json`):** one document with keys `schema` (`"fdu.graph/1"`),
   `inventory`, `nodes`, `edges`, and `summary`.
@@ -454,11 +454,22 @@ Rust, and Lean 4.
   `status`, `provenance`, `ignore_rules`), `snapshot` join token (matching
   `PreparedGraph.snapshot`), `producers` (`id`, `version`, `languages`), and `scope`
   (`offsets: "original-source-bytes"`, active `languages`, and protective `limits`).
+  When `--graph-lang` (or Python `languages`) is omitted, `inventory.scope.languages`
+  enumerates every dialect supported by the running `fdu` build in canonical order;
+  consumers supporting `fdu >= 0.8.0` should read `inventory.scope.languages` for
+  dialect capability discovery before passing newer names such as `c` or `cpp` to
+  `--graph-lang`.
 - **Node records:** directory (`d:<root>:...`) and file (`f:<root>:...`) nodes plus
   declaration entity nodes (`e:<file_key>:<idx>`) carrying `kind` (`namespace`, `class`,
   `interface`, `trait`, `struct`, `enum`, `union`, `type_alias`, `impl`, `function`,
   `method`, `constructor`, `field`, `constant`), `lsp_kind`, `name`, `parent`, `file`,
-  `language`, `byte_span`, `name_span`, `line_span`, and `modifiers`.
+  `language`, `byte_span`, `name_span`, `line_span`, and `modifiers`. In `fdu.graph/1`,
+  `kind: "file"` nodes are written from inventory before worker extraction and carry no
+  `"language"` field; only entity nodes and edge records emit `"language"`. An ambiguous
+  `.h` header that legitimately produces zero entities and zero edges (for example, a
+  forward-declaration-only `class Foo;` or `#pragma once` header) still increments
+  `admitted_files` (or `inapplicable_files` under a dialect filter), but no wire record
+  on `fdu.graph/1` records which dialect won.
 - **Edge records:** `kind` (`imports`, `inherits`, `implements`, `type_ref`), `source`
   (enclosing entity key or file key), `target`, `language`, and `byte_span`.
 - **Terminal `summary`:** `complete`, `nodes`, `edges`, and `coverage`

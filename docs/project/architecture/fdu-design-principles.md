@@ -1126,6 +1126,24 @@ Two hazards worth remembering, both found the hard way:
   `Drop`. Derived drop glue recurses per level, so a deep tree overflowed the stack on
   release even after rendering was fixed.
 
+### Parsers Qualify Against Independent Oracles on Real Codebases
+
+Unit fixtures and file-admission rates cannot verify a code-structure parser.
+Hand-written fixtures miss real-world preprocessor idioms, macro wrappers, and dialect
+overlaps, and a parser that admits 100% of files can still emit impossible parent chains
+across nested `#if 0` conditionals, publish truncated EOF state as complete, misclassify
+shared extensions such as `.h`, or stall quadratically on malformed attributes.
+Even extractors backed by third-party parser crates can misattribute parents or drop
+edges in their AST-to-`fdu.graph/1` visitor.
+
+Every built-in `StructureExtractor`—in-tree or third-party-backed—therefore qualifies
+against an independent standard parser or reference compiler across pinned real upstream
+codebases, checking exact entity, parent, span, and edge tuples, fail-closed EOF
+rejection, and O(N) adversarial bounds before a pull request leaves draft.
+Reference compilers stay strictly outside production dependencies.
+[The parser qualification runbook](../guides/parser-qualification.md) owns the oracle
+matrix, convergence gate, and committed evidence format.
+
 ## Performance
 
 ### Fast without the OS’s Help; Faster with It

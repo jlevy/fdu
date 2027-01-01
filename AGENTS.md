@@ -154,6 +154,14 @@ contain. [The correctness runbook](docs/project/guides/correctness-runbook.md) i
 manual pass for that: run it before tagging a release, and after any change to cache
 identity, serving, or reconciliation.
 
+Adding or materially changing any built-in code-structure parser—whether an in-tree
+pure-Rust scanner or an AST visitor wrapping a third-party Rust parser crate—requires
+completing
+[the parser qualification runbook](docs/project/guides/parser-qualification.md)
+(multi-codebase independent-oracle verification, adversarial O(N) and bounds probes,
+permanent unit tests per defect, and a committed convergence evidence record under
+`docs/project/research/evidence/`) before promoting the pull request out of draft.
+
 ### Terminology
 
 Compile-time Cargo features are **build features** in prose (comments, docs, commits,

@@ -365,7 +365,7 @@ answers. The Python package offers four entry-point groups over that same engine
 | --- | --- |
 | Report API: `fdu.report()` | One answer per job or invocation, from a summary to a detailed report |
 | Index API: `fdu.open()` / `fdu.scan()` | Prepare once, reuse queries, and control refresh; supports analysis and cache policy on open |
-| Graph API: `fdu.prepare_graph()` | Prepare one immutable snapshot to stream `fdu.graph/1` metadata or 5-language code-structure graphs |
+| Graph API: `fdu.prepare_graph()` | Prepare one immutable snapshot to stream `fdu.graph/1` metadata or multi-language code-structure graphs |
 | Progressive API: `fdu.opened.OpenedIndex.open()` | Read during discovery, consume bounded pages, or follow optional changes in offline jobs or interactive applications |
 
 Native inventory is not automatically exported to Python.
@@ -436,10 +436,11 @@ cargo add fdu
 
 `fdu` re-exports the engine.
 The default build features (`watch` and `structure`) add the OS-native watch layer and
-in-process 5-language code-structure extraction; `cargo add fdu --no-default-features`
-leaves both out, and each can be enabled independently.
-An embedding that wants none of the command line’s dependencies depends on `fdu-core`
-instead. The API reference is on [docs.rs/fdu](https://docs.rs/fdu) and
+in-process multi-language code-structure extraction;
+`cargo add fdu --no-default-features` leaves both out, and each can be enabled
+independently.
+An embedding that wants none of the command line’s dependencies depends on
+`fdu-core` instead. The API reference is on [docs.rs/fdu](https://docs.rs/fdu) and
 [docs.rs/fdu-core](https://docs.rs/fdu-core).
 `open` retains an index for many questions; `prepare_report` answers one report without
 retaining one; `prepare_capture` prepares an immutable snapshot for streaming

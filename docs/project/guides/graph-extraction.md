@@ -7,7 +7,7 @@ Both views share one prepared capture and `snapshot` token, so a consumer can jo
 declarations and edges to report rows without reconstructing paths or reading different
 filesystem states.
 
-fdu 0.8.0 ships language-extensible, in-process batch graph extraction across all three
+fdu ships language-extensible, in-process batch graph extraction across all three
 surfaces (`fdu --extract=graph`, Python `fdu.prepare_graph()`, and Rust
 `prepare_capture` and `PreparedCapture::write_graph`) in the `fdu.graph/1` JSON and JSON
 Lines format.
@@ -54,10 +54,36 @@ Accepted `--graph-lang` dialects are `python` (`py`), `javascript` (`js`), `jsx`
 `typescript` (`ts`), `tsx`, `rust` (`rs`), `lean` (`lean4`), `c`, and `cpp` (`c++`,
 `cxx`, `cc`, `hpp`). Because `jsx` and `tsx` are distinct dialects, filtering to
 `--graph-lang=typescript` leaves `.tsx` files inapplicable unless `tsx` is also named.
-Ambiguous `.h` headers are classified as `c` or `cpp` from their verified source bytes,
-ignoring comments, strings, preprocessor directives, and `#ifdef __cplusplus`
-compatibility guards, so `--graph-lang=c` admits C headers and `--graph-lang=cpp` admits
-C++ `.h` headers cleanly.
+
+### C and C++ Header Disambiguation and Projection Details
+
+- **Verified-source `.h` disambiguation:** Prepared graph export disambiguates `.h`
+  headers between `c` and `cpp` in one O(N) pass over verified source bytes, ignoring
+  comments, strings, raw strings, preprocessor directives, `#if 0` arms, and
+  `#ifdef __cplusplus` / inverted `#ifndef __cplusplus ... #else` compatibility guards.
+  Inherently ambiguous headers—empty headers, include-guard-only headers, plain
+  C/C++-valid prototypes, and headers using only C23-shared spellings (`constexpr`,
+  `nullptr`) without unambiguous C++ syntax—fall back to `c`. By contrast,
+  extension-only `StructureLanguage::from_path_and_type` always maps `.h` to `C`.
+- **Import edge targets and representation rules:** C and C++ `RelationKind::Imports`
+  edges record written targets verbatim: quoted local includes strip quotes (`"foo.h"`
+  becomes `foo.h`), angled includes and C++20 header imports retain angle brackets
+  (`<stdint.h>`), and C++20 module imports preserve their module or partition name.
+  Inside a `struct` or `union`, promoted C11 anonymous members (`struct { int x; };`
+  with no declarator) attach their fields to the enclosing record, whereas a named field
+  whose type is an anonymous record (`struct O { struct { int x; } inner; };`) emits
+  `Field inner` on `O` without promoting `x` as a sibling of `inner`. Out-of-line
+  qualified definitions (`ns::f() {}`) emit `Function` when the qualifier matches a
+  namespace declared in the same file and fall back to `Method` for record or unknown
+  qualifiers.
+- **Limits and `fdu.graph/1` consumer contracts:** `ExtractionLimits::max_total_files`
+  counts candidate source read attempts, including ambiguous `.h` headers read for
+  dialect classification and subsequently marked `inapplicable` under a single-dialect
+  filter. See
+  [the machine-output reference](../../machine-output.md#code-structure-graphs-fdugraph1)
+  for the `fdu.graph/1` `.h` file-node contract (entity-less/edge-less `.h` files carry
+  no `"language"` on `kind: "file"`) and dialect capability discovery via
+  `inventory.scope.languages` on unfiltered exports.
 
 Optional protective bounds use engine-owned defaults (`--graph-max-file-bytes`, default
 4 MiB per file). Every stream ends with a terminal `summary` record reporting exact
@@ -92,6 +118,16 @@ use fdu_core::graph::{GraphEncoding, GraphExportOptions};
 // (or pass a custom `StructureRegistry` with `write_graph_with_registry`).
 let report = capture.write_graph(&GraphExportOptions::structure(), GraphEncoding::JsonLines, &mut out)?;
 ```
+
+## Qualifying Built-in Parsers
+
+Adding or materially modifying any built-in `StructureExtractor`—whether an in-tree
+pure-Rust parser or an AST visitor wrapping a third-party Rust parser crate—requires
+completing [the parser qualification runbook](parser-qualification.md): differential
+verification against an independent reference compiler or standard parser across pinned
+real-world codebases, adversarial O(N) and fail-closed EOF tests, and a committed
+convergence evidence record under `docs/project/research/evidence/` (for example, the
+[C and C++ qualification record](../research/evidence/parser-qualification-c-cpp-2027-01-01.md)).
 
 ## Remaining Roadmap
 
