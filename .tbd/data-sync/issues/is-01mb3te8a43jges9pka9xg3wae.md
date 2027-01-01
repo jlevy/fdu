@@ -5,7 +5,7 @@ title: "Opened-root and graph-extraction roadmap (post-v0.8.1, #516)"
 kind: epic
 status: open
 priority: 1
-version: 17
+version: 18
 spec_path: docs/project/specs/active/plan-2026-12-30-fdu-opened-root-and-graph-roadmap.md
 labels:
   - opened-root
@@ -27,8 +27,9 @@ child_order_hints:
   - is-01mb4m7s65q706grkn0hbgk96f
   - is-01mb4m7snn2mqrfx2e9j3xw41t
   - is-01mb4m7t5z1a3q1vs3157h3z17
+  - is-01mb95p8m0mc7g237ka3e3j3vz
 created_at: 2026-12-30T15:52:28.619Z
-updated_at: 2026-12-31T18:53:36.817Z
+updated_at: 2027-01-01T17:45:17.693Z
 ---
 Consolidates all post-v0.8.1 general-purpose library, CLI, and Python capabilities tracked in GitHub issue #516 (superseding #215, with Q1-Q25 resolved): Track A Core Opened-Root Embedder Gate (Milestones 1-3: pinned lock-free reads, live position-resumable paging, separator-free PortablePath escaping, unified admission Filter across Flat/Aggregate/Report/CLI/graph, honest subtree aggregates and kind-respecting trees with #251 schema compatibility, classifier extension levels, opt-in ignore provenance, batched lookups, bounded/impact-only polls, structured Impact, graceful observation degradation), Track B Graph Extraction Enablers (filtered graph export, ContentUnit::Structure sidecar caching, Python streaming graph output), and Track C non-blocking Phase 2 performance, completeness, and wheel-coverage follow-ups.
 
