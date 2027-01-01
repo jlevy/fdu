@@ -7,6 +7,7 @@
 //! macros, `#if 0` dead-code skipping, and `#ifdef`/`#else`/`#endif` brace reconciliation.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use super::{
     ByteSpan, EntityKind, ExtractionLimits, FileOutcome, FileStructure, LineIndex,
@@ -56,7 +57,7 @@ impl StructureExtractor for CCppExtractor {
             Ok(text) => text,
             Err(outcome) => return outcome,
         };
-        let lexed = match lex_c_cpp(text) {
+        let lexed = match lex_c_cpp(language, text) {
             Ok(lexed) => lexed,
             Err(outcome) => return outcome,
         };
@@ -100,6 +101,7 @@ enum TokenKind {
     Eq,
     Star,
     Amp,
+    AmpAmp,
     Tilde,
     Bang,
     Dot,
@@ -108,10 +110,41 @@ enum TokenKind {
     PreprocInclude(u32),
     PreprocDefineObj(ByteSpan),
     PreprocDefineFn(ByteSpan),
-    PreprocIf { is_cplusplus: bool },
-    PreprocElif,
+    PreprocIf { cpp_guard: CppGuardKind },
+    PreprocElif { cpp_guard: CppGuardKind },
     PreprocElse,
     PreprocEndif,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CppGuardKind {
+    None,
+    /// `#ifdef __cplusplus`, `#if defined(__cplusplus)`, `#if __cplusplus`
+    Positive,
+    /// `#ifndef __cplusplus`, `#if !defined(__cplusplus)`, `#if !__cplusplus`
+    Negative,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LexCondFrame {
+    /// Normal conditional whose `#if`/`#elif`/`#else`/`#endif` are emitted into tokens.
+    Normal,
+    /// Inside a suppressed `#if 0` / `#if (0)` arm; no `PreprocIf` was emitted.
+    IfZeroSkipping,
+    /// Inside a live `#else` or non-zero `#elif` arm of a suppressed `#if 0`; tokens are emitted
+    /// but the matching `#endif` is NOT emitted (and any subsequent `#elif`/`#else` enters
+    /// [`Self::IfZeroDone`]).
+    IfZeroActive,
+    /// Remaining dead arms after [`Self::IfZeroActive`] until matching `#endif`.
+    IfZeroDone,
+    /// Any nested `#if`/`#ifdef`/`#ifndef` inside an already-skipped arm.
+    NestedSkipped,
+}
+
+impl LexCondFrame {
+    const fn is_skipping(self) -> bool {
+        matches!(self, Self::IfZeroSkipping | Self::IfZeroDone | Self::NestedSkipped)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -174,15 +207,15 @@ fn skip_line_splice(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
-fn lex_c_cpp(text: &str) -> Result<Lexed, FileOutcome> {
+fn lex_c_cpp(language: StructureLanguage, text: &str) -> Result<Lexed, FileOutcome> {
+    let is_cpp = matches!(language, StructureLanguage::Cpp);
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut i = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) { 3 } else { 0 };
     let mut tokens = Vec::with_capacity(len / 8);
     let mut includes: Vec<String> = Vec::new();
     let mut at_line_start = true;
-    // Non-zero when skipping a `#if 0` dead-code block.
-    let mut if_zero_skip_depth: usize = 0;
+    let mut cond_stack: Vec<LexCondFrame> = Vec::new();
 
     while i < len {
         let b = bytes[i];
@@ -202,14 +235,18 @@ fn lex_c_cpp(text: &str) -> Result<Lexed, FileOutcome> {
                 continue;
             }
         }
-        // Comments (tracked even inside `#if 0` so `/* #endif */` cannot terminate `#if 0`).
-        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            i = lex_line_comment(bytes, i + 2);
-            continue;
-        }
-        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            i = lex_block_comment(bytes, i + 2)?;
-            continue;
+        // Comments (tracked even inside `#if 0` so `/* #endif */` cannot terminate `#if 0`,
+        // honoring line splices between `/` and `/` or `*`).
+        if b == b'/' {
+            let next = skip_line_splice(bytes, i + 1);
+            if bytes.get(next) == Some(&b'/') {
+                i = lex_line_comment(bytes, next + 1);
+                continue;
+            }
+            if bytes.get(next) == Some(&b'*') {
+                i = lex_block_comment(bytes, next + 1)?;
+                continue;
+            }
         }
 
         // Preprocessor directive at start of physical line.
@@ -221,7 +258,7 @@ fn lex_c_cpp(text: &str) -> Result<Lexed, FileOutcome> {
                 dir_body,
                 dir_start,
                 dir_end,
-                &mut if_zero_skip_depth,
+                &mut cond_stack,
                 &mut tokens,
                 &mut includes,
             );
@@ -233,20 +270,20 @@ fn lex_c_cpp(text: &str) -> Result<Lexed, FileOutcome> {
         let line_start = at_line_start;
         at_line_start = false;
 
-        // Inside `#if 0`, skip normal tokens cleanly while honoring strings/raw strings.
-        if if_zero_skip_depth > 0 {
-            if let Some(after_raw) = lex_raw_string(bytes, i)? {
+        // Inside `#if 0`, skip normal tokens cleanly while tolerating prose apostrophes.
+        if cond_stack.last().is_some_and(|f| f.is_skipping()) {
+            if is_cpp && let Some(after_raw) = lex_raw_string(bytes, i)? {
                 i = after_raw;
             } else if b == b'"' || b == b'\'' {
-                i = lex_quoted(bytes, i + 1, b);
+                i = lex_quoted_lenient(bytes, i + 1, b);
             } else {
                 i += 1;
             }
             continue;
         }
 
-        // Raw string literal (`R"delim(...)delim"`, `u8R"..."`, `LR"..."`, `uR"..."`, `UR"..."`).
-        if let Some(end) = lex_raw_string(bytes, i)? {
+        // C++11 raw string literal (`R"delim(...)delim"`, `u8R"..."`, `LR"..."`, `uR"..."`, `UR"..."`).
+        if is_cpp && let Some(end) = lex_raw_string(bytes, i)? {
             tokens.push(Token {
                 kind: TokenKind::StringLit,
                 span: ByteSpan::new(i, end),
@@ -256,9 +293,9 @@ fn lex_c_cpp(text: &str) -> Result<Lexed, FileOutcome> {
             continue;
         }
 
-        // String literal.
+        // String literal (fail closed on unterminated literal outside `#if 0`).
         if b == b'"' {
-            let end = lex_quoted(bytes, i + 1, b'"');
+            let end = lex_quoted_strict(bytes, i + 1, b'"')?;
             tokens.push(Token {
                 kind: TokenKind::StringLit,
                 span: ByteSpan::new(i, end),
@@ -268,9 +305,9 @@ fn lex_c_cpp(text: &str) -> Result<Lexed, FileOutcome> {
             continue;
         }
 
-        // Char literal.
+        // Char literal (fail closed on unterminated literal outside `#if 0`).
         if b == b'\'' {
-            let end = lex_quoted(bytes, i + 1, b'\'');
+            let end = lex_quoted_strict(bytes, i + 1, b'\'')?;
             tokens.push(Token {
                 kind: TokenKind::CharLit,
                 span: ByteSpan::new(i, end),
@@ -296,7 +333,7 @@ fn lex_c_cpp(text: &str) -> Result<Lexed, FileOutcome> {
             if matches!(ident_slice, b"L" | b"u" | b"U" | b"u8")
                 && let Some(&q @ (b'"' | b'\'')) = bytes.get(i)
             {
-                let end = lex_quoted(bytes, i + 1, q);
+                let end = lex_quoted_strict(bytes, i + 1, q)?;
                 tokens.push(Token {
                     kind: if q == b'"' { TokenKind::StringLit } else { TokenKind::CharLit },
                     span: ByteSpan::new(start, end),
@@ -343,9 +380,12 @@ fn lex_line_comment(bytes: &[u8], mut i: usize) -> usize {
 
 fn lex_block_comment(bytes: &[u8], mut i: usize) -> Result<usize, FileOutcome> {
     let len = bytes.len();
-    while i + 1 < len {
-        if bytes[i] == b'*' && bytes[i + 1] == b'/' {
-            return Ok(i + 2);
+    while i < len {
+        if bytes[i] == b'*' {
+            let next = skip_line_splice(bytes, i + 1);
+            if bytes.get(next) == Some(&b'/') {
+                return Ok(next + 1);
+            }
         }
         i += 1;
     }
@@ -354,16 +394,30 @@ fn lex_block_comment(bytes: &[u8], mut i: usize) -> Result<usize, FileOutcome> {
 
 fn lex_logical_directive(bytes: &[u8], mut i: usize) -> Result<(usize, usize), FileOutcome> {
     let len = bytes.len();
+    // Do not treat apostrophes or quotes inside `#error` / `#warning` messages as literals.
+    let kw_pos = skip_dir_ws(bytes, i);
+    let is_message_dir = if kw_pos < len && is_c_ident_start(bytes[kw_pos]) {
+        let kw_end = advance_ident(bytes, kw_pos);
+        matches!(&bytes[kw_pos..kw_end], b"error" | b"warning")
+    } else {
+        false
+    };
+
     while i < len {
         match bytes[i] {
-            b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                i = lex_line_comment(bytes, i + 2);
+            b'/' if bytes.get(skip_line_splice(bytes, i + 1)) == Some(&b'/') => {
+                let next = skip_line_splice(bytes, i + 1);
+                i = lex_line_comment(bytes, next + 1);
             }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i = lex_block_comment(bytes, i + 2)?;
+            b'/' if bytes.get(skip_line_splice(bytes, i + 1)) == Some(&b'*') => {
+                let next = skip_line_splice(bytes, i + 1);
+                i = lex_block_comment(bytes, next + 1)?;
             }
-            b'"' | b'\'' => {
-                i = lex_quoted(bytes, i + 1, bytes[i]);
+            b'"' if !is_message_dir => {
+                i = lex_quoted_lenient(bytes, i + 1, b'"');
+            }
+            b'\'' if !is_message_dir => {
+                i = lex_quoted_if_closed_on_line(bytes, i + 1, b'\'');
             }
             b'\\' => {
                 let mut j = i + 1;
@@ -387,11 +441,36 @@ fn lex_logical_directive(bytes: &[u8], mut i: usize) -> Result<(usize, usize), F
     Ok((len, len))
 }
 
+fn lex_quoted_if_closed_on_line(bytes: &[u8], i: usize, quote: u8) -> usize {
+    let mut j = i;
+    while j < bytes.len() {
+        let b = bytes[j];
+        if b == b'\\' {
+            if bytes.get(j + 1) == Some(&b'\r') && bytes.get(j + 2) == Some(&b'\n') {
+                return i;
+            }
+            if matches!(bytes.get(j + 1), Some(b'\n' | b'\r') | None) {
+                return i;
+            }
+            j += 2;
+            continue;
+        }
+        if b == quote {
+            return j + 1;
+        }
+        if b == b'\n' || b == b'\r' {
+            return i;
+        }
+        j += 1;
+    }
+    i
+}
+
 fn lex_directive(
     dir_body: &str,
     dir_start: usize,
     dir_end: usize,
-    if_zero_skip_depth: &mut usize,
+    cond_stack: &mut Vec<LexCondFrame>,
     tokens: &mut Vec<Token>,
     includes: &mut Vec<String>,
 ) {
@@ -402,17 +481,34 @@ fn lex_directive(
         return;
     }
     let kw_end = advance_ident(bytes, kw_start);
-    let kw = &dir_body[kw_start..kw_end];
+    let kw = token_text(dir_body, ByteSpan::new(kw_start, kw_end));
     let rest_pos = skip_dir_ws(bytes, kw_end);
     let rest = &dir_body[rest_pos..];
 
-    if *if_zero_skip_depth > 0 {
-        match kw {
-            "if" | "ifdef" | "ifndef" => *if_zero_skip_depth += 1,
-            "endif" => *if_zero_skip_depth -= 1,
-            "else" if *if_zero_skip_depth == 1 => *if_zero_skip_depth = 0,
-            "elif" if *if_zero_skip_depth == 1 && !is_zero_condition(rest) => {
-                *if_zero_skip_depth = 0;
+    // Maintain balanced conditional frame stack so suppressed `#if 0` blocks (including
+    // `#if 0 ... #else ... #endif` and `#if 0 ... #elif 1 ... #else ... #endif`) never emit
+    // unmatched `PreprocElse` / `PreprocElif` / `PreprocEndif` tokens into the parser stream.
+    let skipping = cond_stack.last().is_some_and(|f| f.is_skipping());
+    if skipping {
+        match kw.as_ref() {
+            "if" | "ifdef" | "ifndef" => cond_stack.push(LexCondFrame::NestedSkipped),
+            "endif" => {
+                cond_stack.pop();
+            }
+            "else" | "elifdef" | "elifndef" => {
+                if let Some(top) = cond_stack.last_mut()
+                    && *top == LexCondFrame::IfZeroSkipping
+                {
+                    *top = LexCondFrame::IfZeroActive;
+                }
+            }
+            "elif" => {
+                if let Some(top) = cond_stack.last_mut()
+                    && *top == LexCondFrame::IfZeroSkipping
+                    && !is_zero_condition(rest)
+                {
+                    *top = LexCondFrame::IfZeroActive;
+                }
             }
             _ => {}
         }
@@ -420,7 +516,7 @@ fn lex_directive(
     }
 
     let full_span = ByteSpan::new(dir_start, dir_end);
-    match kw {
+    match kw.as_ref() {
         "include" | "include_next" => {
             if let Some(target) = parse_include_target(rest)
                 && let Ok(idx) = u32::try_from(includes.len())
@@ -459,38 +555,108 @@ fn lex_directive(
         }
         "if" => {
             if is_zero_condition(rest) {
-                *if_zero_skip_depth = 1;
+                cond_stack.push(LexCondFrame::IfZeroSkipping);
             } else {
-                let is_cplusplus = rest_mentions_cplusplus(rest.as_bytes());
+                cond_stack.push(LexCondFrame::Normal);
+                let cpp_guard = classify_cplusplus_guard_expr(rest);
                 tokens.push(Token {
-                    kind: TokenKind::PreprocIf { is_cplusplus },
+                    kind: TokenKind::PreprocIf { cpp_guard },
                     span: full_span,
                     line_start: true,
                 });
             }
         }
         "ifdef" => {
-            let is_cplusplus = first_ident(rest.as_bytes()) == Some(b"__cplusplus");
+            cond_stack.push(LexCondFrame::Normal);
+            let cpp_guard = if first_ident_unspliced(rest).as_deref() == Some("__cplusplus") {
+                CppGuardKind::Positive
+            } else {
+                CppGuardKind::None
+            };
             tokens.push(Token {
-                kind: TokenKind::PreprocIf { is_cplusplus },
+                kind: TokenKind::PreprocIf { cpp_guard },
                 span: full_span,
                 line_start: true,
             });
         }
         "ifndef" => {
+            cond_stack.push(LexCondFrame::Normal);
+            let cpp_guard = if first_ident_unspliced(rest).as_deref() == Some("__cplusplus") {
+                CppGuardKind::Negative
+            } else {
+                CppGuardKind::None
+            };
             tokens.push(Token {
-                kind: TokenKind::PreprocIf { is_cplusplus: false },
+                kind: TokenKind::PreprocIf { cpp_guard },
                 span: full_span,
                 line_start: true,
             });
         }
         "elif" => {
-            tokens.push(Token { kind: TokenKind::PreprocElif, span: full_span, line_start: true });
+            if let Some(top) = cond_stack.last_mut()
+                && *top == LexCondFrame::IfZeroActive
+            {
+                *top = LexCondFrame::IfZeroDone;
+                return;
+            }
+            let cpp_guard = classify_cplusplus_guard_expr(rest);
+            tokens.push(Token {
+                kind: TokenKind::PreprocElif { cpp_guard },
+                span: full_span,
+                line_start: true,
+            });
+        }
+        "elifdef" => {
+            if let Some(top) = cond_stack.last_mut()
+                && *top == LexCondFrame::IfZeroActive
+            {
+                *top = LexCondFrame::IfZeroDone;
+                return;
+            }
+            let cpp_guard = if first_ident_unspliced(rest).as_deref() == Some("__cplusplus") {
+                CppGuardKind::Positive
+            } else {
+                CppGuardKind::None
+            };
+            tokens.push(Token {
+                kind: TokenKind::PreprocElif { cpp_guard },
+                span: full_span,
+                line_start: true,
+            });
+        }
+        "elifndef" => {
+            if let Some(top) = cond_stack.last_mut()
+                && *top == LexCondFrame::IfZeroActive
+            {
+                *top = LexCondFrame::IfZeroDone;
+                return;
+            }
+            let cpp_guard = if first_ident_unspliced(rest).as_deref() == Some("__cplusplus") {
+                CppGuardKind::Negative
+            } else {
+                CppGuardKind::None
+            };
+            tokens.push(Token {
+                kind: TokenKind::PreprocElif { cpp_guard },
+                span: full_span,
+                line_start: true,
+            });
         }
         "else" => {
+            if let Some(top) = cond_stack.last_mut()
+                && *top == LexCondFrame::IfZeroActive
+            {
+                *top = LexCondFrame::IfZeroDone;
+                return;
+            }
             tokens.push(Token { kind: TokenKind::PreprocElse, span: full_span, line_start: true });
         }
         "endif" => {
+            if let Some(popped) = cond_stack.pop()
+                && popped == LexCondFrame::IfZeroActive
+            {
+                return;
+            }
             tokens.push(Token { kind: TokenKind::PreprocEndif, span: full_span, line_start: true });
         }
         _ => {}
@@ -558,29 +724,62 @@ fn is_zero_condition(rest: &str) -> bool {
     matches!(cleaned.as_slice(), b"0" | b"(0)")
 }
 
-fn first_ident(bytes: &[u8]) -> Option<&[u8]> {
+fn first_ident_unspliced(rest: &str) -> Option<String> {
+    let bytes = rest.as_bytes();
     let start = skip_dir_ws(bytes, 0);
     if start >= bytes.len() || !is_c_ident_start(bytes[start]) {
         return None;
     }
     let end = advance_ident(bytes, start);
-    Some(&bytes[start..end])
+    Some(token_text(rest, ByteSpan::new(start, end)).into_owned())
 }
 
-fn rest_mentions_cplusplus(bytes: &[u8]) -> bool {
+fn classify_cplusplus_guard_expr(rest: &str) -> CppGuardKind {
+    // Only classify as unconditionally C++-only when `__cplusplus` is not weakened by `||`
+    // (or `&&` for negated guards), matching C preprocessing semantics.
+    let bytes = rest.as_bytes();
+    let has_or = bytes.windows(2).any(|w| w == b"||");
+    let has_and = bytes.windows(2).any(|w| w == b"&&");
     let mut i = 0usize;
+    let mut negated = false;
     while i < bytes.len() {
+        i = skip_dir_ws(bytes, i);
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'!' {
+            negated = !negated;
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'(' {
+            i += 1;
+            continue;
+        }
         if is_c_ident_start(bytes[i]) {
             let end = advance_ident(bytes, i);
-            if &bytes[i..end] == b"__cplusplus" {
-                return true;
+            let word = token_text(rest, ByteSpan::new(i, end));
+            if word.as_ref() == "defined" {
+                i = end;
+                continue;
             }
+            if word.as_ref() == "__cplusplus" {
+                return if negated {
+                    if has_and { CppGuardKind::None } else { CppGuardKind::Negative }
+                } else if has_or {
+                    CppGuardKind::None
+                } else {
+                    CppGuardKind::Positive
+                };
+            }
+            negated = false;
             i = end;
-        } else {
-            i += 1;
+            continue;
         }
+        negated = false;
+        i += 1;
     }
-    false
+    CppGuardKind::None
 }
 
 fn parse_include_target(rest: &str) -> Option<String> {
@@ -589,7 +788,8 @@ fn parse_include_target(rest: &str) -> Option<String> {
     let &first = bytes.get(i)?;
     if first == b'<' {
         let close = bytes[i + 1..].iter().position(|&b| b == b'>')?;
-        let inner = rest.get(i + 1..i + 1 + close)?.trim();
+        let raw_inner = token_text(rest, ByteSpan::new(i + 1, i + 1 + close));
+        let inner = raw_inner.trim();
         if inner.is_empty() {
             return None;
         }
@@ -597,7 +797,8 @@ fn parse_include_target(rest: &str) -> Option<String> {
     }
     if first == b'"' {
         let close = bytes[i + 1..].iter().position(|&b| b == b'"')?;
-        let inner = rest.get(i + 1..i + 1 + close)?.trim();
+        let raw_inner = token_text(rest, ByteSpan::new(i + 1, i + 1 + close));
+        let inner = raw_inner.trim();
         if inner.is_empty() {
             return None;
         }
@@ -645,7 +846,36 @@ fn lex_raw_string(bytes: &[u8], i: usize) -> Result<Option<usize>, FileOutcome> 
     Ok(None)
 }
 
-fn lex_quoted(bytes: &[u8], mut i: usize, quote: u8) -> usize {
+fn lex_quoted_strict(bytes: &[u8], mut i: usize, quote: u8) -> Result<usize, FileOutcome> {
+    let len = bytes.len();
+    while i < len {
+        let b = bytes[i];
+        if b == b'\\' {
+            if bytes.get(i + 1) == Some(&b'\r') && bytes.get(i + 2) == Some(&b'\n') {
+                i += 3;
+            } else if i + 1 < len {
+                i += 2;
+            } else {
+                return Err(FileOutcome::ParseError(
+                    "unterminated string or character literal".to_owned(),
+                ));
+            }
+            continue;
+        }
+        if b == quote {
+            return Ok(i + 1);
+        }
+        if b == b'\n' || b == b'\r' {
+            return Err(FileOutcome::ParseError(
+                "unterminated string or character literal".to_owned(),
+            ));
+        }
+        i += 1;
+    }
+    Err(FileOutcome::ParseError("unterminated string or character literal".to_owned()))
+}
+
+fn lex_quoted_lenient(bytes: &[u8], mut i: usize, quote: u8) -> usize {
     let len = bytes.len();
     while i < len {
         let b = bytes[i];
@@ -731,8 +961,8 @@ fn lex_punct(bytes: &[u8], i: usize) -> (TokenKind, usize) {
         (b'>', Some(b'>'), _) => (TokenKind::RShift, i + 2),
         (b'<', Some(b'='), _) => (TokenKind::Le, i + 2),
         (b'>', Some(b'='), _) => (TokenKind::Ge, i + 2),
+        (b'&', Some(b'&'), _) => (TokenKind::AmpAmp, i + 2),
         (b'=' | b'!' | b'*' | b'/' | b'%' | b'^' | b'&' | b'|', Some(b'='), _)
-        | (b'&', Some(b'&'), _)
         | (b'|', Some(b'|'), _)
         | (b'+', Some(b'+' | b'='), _)
         | (b'-', Some(b'-' | b'='), _)
@@ -795,12 +1025,13 @@ struct Scope {
     access: Option<&'static str>,
     pending_typedef: Option<PendingTypedef>,
     nested_ns_entities: Vec<usize>,
+    decl_start: usize,
+    is_const: bool,
 }
 
 struct PreprocBranch {
     depth_at_if: usize,
-    #[allow(dead_code)]
-    is_cplusplus: bool,
+    cpp_guard: CppGuardKind,
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -821,6 +1052,9 @@ struct DeclSpecs {
     is_mutable: bool,
     is_export: bool,
     is_friend: bool,
+    /// Set when a leading inline `struct`/`union`/`enum` definition supplies the return type
+    /// of a trailing declarator (e.g. `struct S { int x; } make_s(void);`).
+    has_inline_type_prefix: bool,
 }
 
 impl DeclSpecs {
@@ -839,6 +1073,7 @@ impl DeclSpecs {
             || self.is_mutable
             || self.is_export
             || self.is_friend
+            || self.has_inline_type_prefix
     }
 }
 
@@ -852,6 +1087,8 @@ struct CParser<'a> {
     pos: usize,
     scopes: Vec<Scope>,
     pp_branches: Vec<PreprocBranch>,
+    known_namespaces: HashSet<String>,
+    known_records: HashSet<String>,
     entities: Vec<StructureEntity>,
     relations: Vec<StructureRelation>,
     relation_target_bytes: usize,
@@ -875,6 +1112,8 @@ impl<'a> CParser<'a> {
             pos: 0,
             scopes: Vec::new(),
             pp_branches: Vec::new(),
+            known_namespaces: HashSet::new(),
+            known_records: HashSet::new(),
             entities: Vec::new(),
             relations: Vec::new(),
             relation_target_bytes: 0,
@@ -927,12 +1166,26 @@ impl<'a> CParser<'a> {
     }
 
     fn enclosing_record_access(&self) -> Option<&'static str> {
+        if !self.is_cpp() {
+            return None;
+        }
         self.scopes
             .iter()
             .rev()
             .find(|s| s.kind != ScopeKind::Transparent)
             .filter(|s| s.kind.is_record())
             .and_then(|s| s.access)
+    }
+
+    fn remaining_entity_budget(&self) -> usize {
+        self.limits.max_entities_per_file.saturating_sub(self.entities.len())
+    }
+
+    fn entity_cap_err(&self) -> FileOutcome {
+        FileOutcome::Capped(format!(
+            "file exceeded max_entities_per_file ({})",
+            self.limits.max_entities_per_file
+        ))
     }
 
     fn push_scope(&mut self, scope: Scope) -> Result<(), FileOutcome> {
@@ -1015,6 +1268,13 @@ impl<'a> CParser<'a> {
                 }
             }
         }
+        // Fail closed if any scope block (`struct`, `class`, `namespace`, `enum`, `extern "C"`)
+        // remained open at EOF so unfinished declarations never leak as complete records.
+        if !self.scopes.is_empty() {
+            return Err(FileOutcome::ParseError(
+                "unterminated scope block at end of file".to_owned(),
+            ));
+        }
         Ok(())
     }
 
@@ -1064,23 +1324,47 @@ impl<'a> CParser<'a> {
                 self.pos += 1;
                 Ok(true)
             }
-            TokenKind::PreprocIf { is_cplusplus } => {
-                self.pp_branches
-                    .push(PreprocBranch { depth_at_if: self.scopes.len(), is_cplusplus });
+            TokenKind::PreprocIf { cpp_guard } => {
+                self.pp_branches.push(PreprocBranch { depth_at_if: self.scopes.len(), cpp_guard });
                 self.pos += 1;
+                // In C mode (`__cplusplus` is never defined), skip positive `__cplusplus` arms
+                // cleanly (both `extern "C" {` linkage guards and optional C++ helper blocks),
+                // matching C preprocessing semantics even if an upstream header omits a closing
+                // `#ifdef __cplusplus } #endif`.
+                if !self.is_cpp() && cpp_guard == CppGuardKind::Positive {
+                    self.skip_preproc_arm_to_sibling_or_endif();
+                }
                 Ok(true)
             }
-            TokenKind::PreprocElse | TokenKind::PreprocElif => {
+            TokenKind::PreprocElif { cpp_guard } => {
                 self.pos += 1;
-                // If the active `#if` branch opened a scope (e.g. split struct/class/namespace
-                // header `#ifdef A \n struct S { \n #else \n struct S : B { \n #endif`), skip
-                // the alternate header branch through its matching `#endif` so the shared body
-                // stays balanced.
-                if let Some(branch) = self.pp_branches.last()
-                    && self.scopes.len() > branch.depth_at_if
-                {
-                    self.skip_preproc_branch_to_endif();
-                    self.pp_branches.pop();
+                if let Some(branch) = self.pp_branches.last_mut() {
+                    if self.scopes.len() > branch.depth_at_if {
+                        self.skip_preproc_branch_to_endif();
+                        self.pp_branches.pop();
+                        return Ok(true);
+                    }
+                    branch.cpp_guard = cpp_guard;
+                }
+                if !self.is_cpp() && cpp_guard == CppGuardKind::Positive {
+                    self.skip_preproc_arm_to_sibling_or_endif();
+                }
+                Ok(true)
+            }
+            TokenKind::PreprocElse => {
+                self.pos += 1;
+                if let Some(branch) = self.pp_branches.last_mut() {
+                    if self.scopes.len() > branch.depth_at_if {
+                        self.skip_preproc_branch_to_endif();
+                        self.pp_branches.pop();
+                        return Ok(true);
+                    }
+                    let entering_cpp_arm = branch.cpp_guard == CppGuardKind::Negative;
+                    branch.cpp_guard =
+                        if entering_cpp_arm { CppGuardKind::Positive } else { CppGuardKind::None };
+                    if !self.is_cpp() && entering_cpp_arm {
+                        self.skip_preproc_arm_to_sibling_or_endif();
+                    }
                 }
                 Ok(true)
             }
@@ -1090,6 +1374,34 @@ impl<'a> CParser<'a> {
                 Ok(true)
             }
             _ => Ok(false),
+        }
+    }
+
+    /// Skip tokens in a disabled C++-only arm until the matching `#else`, `#elif`, or `#endif`
+    /// (leaving that terminating directive at `self.pos` so `try_handle_preproc` processes it).
+    fn skip_preproc_arm_to_sibling_or_endif(&mut self) {
+        let mut nested = 0usize;
+        while let Some(tok) = self.peek() {
+            match tok.kind {
+                TokenKind::PreprocIf { .. } => {
+                    nested += 1;
+                    self.pos += 1;
+                }
+                TokenKind::PreprocEndif if nested > 0 => {
+                    nested -= 1;
+                    self.pos += 1;
+                }
+                TokenKind::PreprocElif { .. }
+                | TokenKind::PreprocElse
+                | TokenKind::PreprocEndif
+                    if nested == 0 =>
+                {
+                    return;
+                }
+                _ => {
+                    self.pos += 1;
+                }
+            }
         }
     }
 
@@ -1142,10 +1454,23 @@ impl<'a> CParser<'a> {
             return Ok(());
         }
         if scope.kind.is_record() || scope.kind == ScopeKind::Enum {
-            // Skip trailing variable declarators (`struct S { int x; } a, b;`) or `;`.
-            if let Some(semi_end) = self.consume_post_record_tail()? {
-                end_byte = semi_end;
+            // Update the record/enum span before parsing a trailing function or const declarator
+            // (`struct S { int x; } make_s(void) { ... }` or `struct Inner { int a; } field;`).
+            if let Some(idx) = scope.entity_idx
+                && let Some(ent) = self.entities.get_mut(idx)
+            {
+                ent.byte_span.end = end_byte;
+                ent.line_span = self.line_idx.line_span(ent.byte_span);
             }
+            if let Some(semi_end) =
+                self.consume_post_record_tail(scope.decl_start, scope.is_const)?
+                && let Some(idx) = scope.entity_idx
+                && let Some(ent) = self.entities.get_mut(idx)
+            {
+                ent.byte_span.end = semi_end;
+                ent.line_span = self.line_idx.line_span(ent.byte_span);
+            }
+            return Ok(());
         }
         if let Some(idx) = scope.entity_idx
             && let Some(ent) = self.entities.get_mut(idx)
@@ -1156,12 +1481,12 @@ impl<'a> CParser<'a> {
         Ok(())
     }
 
-    fn consume_post_record_tail(&mut self) -> Result<Option<usize>, FileOutcome> {
-        // Consume optional declarator list after `}` of struct/class/union/enum up to `;`.
-        // If the immediately following token is `;`, return its end; if a variable list like
-        // `} instance = { 0 };` follows, skip balanced delimiters up to `;` without emitting a
-        // phantom function/field (unless inside a record where `struct { int x; } member;` IS
-        // a named field!).
+    fn consume_post_record_tail(
+        &mut self,
+        record_decl_start: usize,
+        record_is_const: bool,
+    ) -> Result<Option<usize>, FileOutcome> {
+        // Immediately following `;`: simple record/enum definition `struct S { ... };`.
         if let Some(tok) = self.peek()
             && tok.kind == TokenKind::Semi
         {
@@ -1170,7 +1495,7 @@ impl<'a> CParser<'a> {
         }
         if self.in_record() {
             // `struct Inner { int a; } inner_field;` inside an outer struct/class: emit
-            // `inner_field` as a `Field` of the outer record!
+            // `inner_field` as a `Field` of the outer record with span starting at `struct`.
             let start_pos = self.pos;
             let parent = self.current_parent();
             let access = self.enclosing_record_access();
@@ -1178,39 +1503,37 @@ impl<'a> CParser<'a> {
             if let Some(acc) = access {
                 mods.push(acc.to_owned());
             }
-            if let Some(end_byte) = self.parse_field_declarator_list(
-                self.peek().map_or(0, |t| t.span.start),
-                parent,
-                &mods,
-            )? {
+            if let Some(end_byte) =
+                self.parse_field_declarator_list(record_decl_start, parent, &mods)?
+            {
                 return Ok(Some(end_byte));
             }
             self.pos = start_pos;
         }
-        // At file/namespace scope: skip optional variable declarators up to `;`.
-        let mut depth = 0usize;
-        while let Some(tok) = self.peek() {
-            match tok.kind {
-                TokenKind::Semi if depth == 0 => {
-                    self.pos += 1;
-                    return Ok(Some(tok.span.end));
-                }
-                TokenKind::RBrace if depth == 0 => return Ok(None),
-                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
-                    depth += 1;
-                    if depth > MAX_NESTING_DEPTH {
-                        return Err(FileOutcome::Capped(format!(
-                            "source exceeded maximum C/C++ nesting depth ({MAX_NESTING_DEPTH})"
-                        )));
-                    }
-                    self.pos += 1;
-                }
-                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
-                    depth = depth.saturating_sub(1);
-                    self.pos += 1;
-                }
-                _ => self.pos += 1,
-            }
+        // At file/namespace scope: check if `}` is followed by a function returning the inline
+        // record (`struct S { int x; } make_s(void) { ... }`), a `const` variable
+        // (`const struct S { int x; } c = {1};`), or a regular variable (`struct S { ... } g;`).
+        if let Some(tok) = self.peek()
+            && !matches!(
+                tok.kind,
+                TokenKind::RBrace
+                    | TokenKind::PreprocIf { .. }
+                    | TokenKind::PreprocElif { .. }
+                    | TokenKind::PreprocElse
+                    | TokenKind::PreprocEndif
+                    | TokenKind::PreprocInclude(_)
+                    | TokenKind::PreprocDefineObj(_)
+                    | TokenKind::PreprocDefineFn(_)
+            )
+        {
+            let tail_specs = DeclSpecs {
+                is_const: record_is_const,
+                has_inline_type_prefix: true,
+                ..DeclSpecs::default()
+            };
+            self.parse_declarator_statement(record_decl_start, &tail_specs)?;
+            // Do not expand the record's own span across a trailing function body.
+            return Ok(None);
         }
         Ok(None)
     }
@@ -1221,7 +1544,12 @@ impl<'a> CParser<'a> {
         close_brace_end: usize,
     ) -> Result<usize, FileOutcome> {
         let mut aliases: Vec<(String, ByteSpan)> = Vec::new();
+        // Anonymous typedef reuses the existing placeholder entity for its first alias.
+        let alias_budget = self
+            .remaining_entity_budget()
+            .saturating_add(usize::from(pending.anon_entity_idx.is_some()));
         let mut semi_end = close_brace_end;
+        let mut saw_semi = false;
         loop {
             self.skip_attributes()?;
             let decl_start = self.pos;
@@ -1246,17 +1574,26 @@ impl<'a> CParser<'a> {
                 }
             }
             if let Some((name, span)) = self.extract_declarator_name(decl_start, self.pos) {
+                if aliases.len() >= alias_budget {
+                    return Err(self.entity_cap_err());
+                }
                 aliases.push((name, span));
             }
             match self.peek().map(|t| (t.kind, t.span.end)) {
                 Some((TokenKind::Comma, _)) => self.pos += 1,
                 Some((TokenKind::Semi, end)) => {
                     semi_end = end;
+                    saw_semi = true;
                     self.pos += 1;
                     break;
                 }
                 _ => break,
             }
+        }
+        if !saw_semi && self.peek().is_none() {
+            return Err(FileOutcome::ParseError(
+                "unterminated typedef declaration at end of file".to_owned(),
+            ));
         }
 
         let parent = self.current_parent();
@@ -1271,6 +1608,19 @@ impl<'a> CParser<'a> {
                 }
             } else if anon_idx + 1 == self.entities.len() {
                 self.entities.pop();
+                // Clean up any relations (e.g. `typedef struct : Base {};`) referencing the
+                // removed anonymous entity so no dangling or shifted relation index survives.
+                let mut removed_bytes = 0usize;
+                self.relations.retain(|rel| {
+                    if rel.source == Some(anon_idx) {
+                        removed_bytes = removed_bytes.saturating_add(rel.target.len());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                self.relation_target_bytes =
+                    self.relation_target_bytes.saturating_sub(removed_bytes);
             } else if let Some(ent) = self.entities.get_mut(anon_idx) {
                 "<anonymous>".clone_into(&mut ent.name);
             }
@@ -1325,7 +1675,7 @@ impl<'a> CParser<'a> {
             if matches!(
                 t.kind,
                 TokenKind::PreprocIf { .. }
-                    | TokenKind::PreprocElif
+                    | TokenKind::PreprocElif { .. }
                     | TokenKind::PreprocElse
                     | TokenKind::PreprocEndif
                     | TokenKind::PreprocInclude(_)
@@ -1418,13 +1768,18 @@ impl<'a> CParser<'a> {
     }
 
     fn parse_declaration(&mut self) -> Result<(), FileOutcome> {
-        let decl_start = self.peek().map_or(0, |t| t.span.start);
+        let mut decl_start = self.peek().map_or(0, |t| t.span.start);
         let mut specs = DeclSpecs::default();
 
         // Accumulate leading specifiers, `template<...>`, attributes, `extern "C" {`, etc.
         loop {
             self.skip_attributes()?;
             let Some(tok) = self.peek() else {
+                if specs.any() {
+                    return Err(FileOutcome::ParseError(
+                        "unterminated declaration at end of file".to_owned(),
+                    ));
+                }
                 return Ok(());
             };
             if tok.kind != TokenKind::Ident {
@@ -1462,6 +1817,8 @@ impl<'a> CParser<'a> {
                                 access: None,
                                 pending_typedef: None,
                                 nested_ns_entities: Vec::new(),
+                                decl_start,
+                                is_const: false,
                             })?;
                             return Ok(());
                         }
@@ -1479,6 +1836,8 @@ impl<'a> CParser<'a> {
                             access: None,
                             pending_typedef: None,
                             nested_ns_entities: Vec::new(),
+                            decl_start,
+                            is_const: false,
                         })?;
                         return Ok(());
                     }
@@ -1530,6 +1889,13 @@ impl<'a> CParser<'a> {
                     specs.is_friend = true;
                     self.pos += 1;
                 }
+                "_Atomic" => {
+                    self.pos += 1;
+                    if self.peek().is_some_and(|t| t.kind == TokenKind::LParen) {
+                        self.skip_balanced(TokenKind::LParen, TokenKind::RParen)?;
+                        specs.has_inline_type_prefix = true;
+                    }
+                }
                 "volatile" | "register" | "thread_local" | "_Thread_local" | "__thread"
                 | "_Noreturn" => {
                     self.pos += 1;
@@ -1542,9 +1908,17 @@ impl<'a> CParser<'a> {
                     if self.peek().is_some_and(|t| t.kind == TokenKind::LParen) {
                         self.skip_balanced(TokenKind::LParen, TokenKind::RParen)?;
                     }
+                    // When a skipped macro occupied an earlier line (e.g. `FMT_BEGIN_NAMESPACE`),
+                    // advance `decl_start` to the actual declaration on the following line.
+                    if !specs.any()
+                        && let Some(next_tok) = self.peek()
+                        && next_tok.line_start
+                    {
+                        decl_start = next_tok.span.start;
+                    }
                 }
-                // Standalone macro lines like `FMT_END_NAMESPACE` / `PyObject_HEAD` before `}`,
-                // `#endif`, or a struct member on the next line.
+                // Standalone macro lines like `FMT_END_NAMESPACE`, `PyObject_HEAD`,
+                // `WRAP_BINARY(...)`, or `C(sse3, 0)` before `}`, `#endif`, EOF, or a declaration.
                 _ if !specs.any() && self.is_standalone_macro_before_decl() => {
                     self.pos += 1;
                     if self.peek().is_some_and(|t| t.kind == TokenKind::LParen) {
@@ -1557,6 +1931,11 @@ impl<'a> CParser<'a> {
         }
 
         let Some(tok) = self.peek() else {
+            if specs.any() {
+                return Err(FileOutcome::ParseError(
+                    "unterminated declaration at end of file".to_owned(),
+                ));
+            }
             return Ok(());
         };
         if tok.kind == TokenKind::Semi {
@@ -1567,9 +1946,18 @@ impl<'a> CParser<'a> {
             return Ok(());
         }
 
-        // Handle `friend` declarations and C++ explicit template instantiations
-        // (`template class Foo<int>;`, `extern template void bar<int>(int);`).
-        if specs.is_friend || specs.is_explicit_instantiation {
+        // Handle explicit template instantiations (`template class Foo<int>;`,
+        // `extern template void bar<int>(int);`) and `friend class/struct/union/enum` decls.
+        // Inline `{...}`-bodied `friend` function definitions are handled by
+        // `parse_declarator_statement` below.
+        if specs.is_explicit_instantiation {
+            self.skip_statement_or_block()?;
+            return Ok(());
+        }
+        if specs.is_friend
+            && tok.kind == TokenKind::Ident
+            && matches!(self.text_of(tok).as_ref(), "class" | "struct" | "union" | "enum")
+        {
             self.skip_statement_or_block()?;
             return Ok(());
         }
@@ -1722,7 +2110,8 @@ impl<'a> CParser<'a> {
             false
         };
         let Some(next) = self.tokens.get(next_idx).copied() else {
-            return false;
+            // Standalone ALL_CAPS macro line at EOF (e.g. `FMT_END_NAMESPACE` / `END_EXTERN_C`).
+            return is_macro_like_ident(word.as_ref());
         };
         if !next.line_start {
             return false;
@@ -1734,7 +2123,7 @@ impl<'a> CParser<'a> {
         if matches!(
             next.kind,
             TokenKind::PreprocIf { .. }
-                | TokenKind::PreprocElif
+                | TokenKind::PreprocElif { .. }
                 | TokenKind::PreprocElse
                 | TokenKind::PreprocEndif
                 | TokenKind::PreprocInclude(_)
@@ -1770,12 +2159,31 @@ impl<'a> CParser<'a> {
         ) {
             return true;
         }
+        // Semicolon-less ALL_CAPS macro call lines like `WRAP_BINARY(proxy_add, ...)` or
+        // `C(sse3, 0)` followed on the next line by a storage/cv declaration starter or another
+        // ALL_CAPS macro line (preserves exact `start_line` of the real declaration that follows).
+        let is_caps_macro = is_macro_like_ident(word.as_ref())
+            || (had_parens && word.len() == 1 && word.bytes().all(|b| b.is_ascii_uppercase()));
+        if is_caps_macro
+            && (matches!(
+                next_word.as_ref(),
+                "static"
+                    | "inline"
+                    | "__inline"
+                    | "__inline__"
+                    | "const"
+                    | "constexpr"
+                    | "consteval"
+                    | "constinit"
+            ) || is_macro_like_ident(next_word.as_ref())
+                || (next_word.len() == 1
+                    && next_word.bytes().all(|b| b.is_ascii_uppercase())
+                    && self.tokens.get(next_idx + 1).is_some_and(|t| t.kind == TokenKind::LParen)))
+        {
+            return true;
+        }
         // Inside a struct/class, `PyObject_HEAD` / `PyObject_VAR_HEAD` / `Q_OBJECT` /
-        // `DISALLOW_COPY_AND_ASSIGN(X)` is followed on the next line by a type + member name
-        // (i.e. NOT `(` or `;` or `,` or `=` directly after the next identifier unless that's
-        // another member macro or constructor!). Specifically, if `word` is ALL_CAPS-like
-        // (contains uppercase and no lowercase, or starts with `PyObject_`), treat it as a
-        // standalone member macro line when followed on the next line by an identifier/type!
+        // `DISALLOW_COPY_AND_ASSIGN(X)` is followed on the next line by a type + member name.
         if self.in_record()
             && !had_parens
             && (is_macro_like_ident(word.as_ref()) || word.as_ref().starts_with("PyObject_"))
@@ -1824,12 +2232,15 @@ impl<'a> CParser<'a> {
                 access: None,
                 pending_typedef: None,
                 nested_ns_entities: Vec::new(),
+                decl_start,
+                is_const: false,
             })?;
             return Ok(());
         }
 
         // Collect segments for `namespace a::b::c {` or `namespace a = b::c;`
         let mut segments: Vec<(String, ByteSpan, bool)> = Vec::new();
+        let budget = self.remaining_entity_budget();
         loop {
             let mut seg_inline = false;
             if self.peek().is_some_and(|t| self.is_ident(t, "inline")) {
@@ -1840,6 +2251,12 @@ impl<'a> CParser<'a> {
             let Some(name_tok) = self.peek().filter(|t| t.kind == TokenKind::Ident) else {
                 break;
             };
+            if segments.len() >= budget {
+                // Only cap once we know it's a namespace block (not an alias `namespace a = b;`).
+                if !self.peek_at(1).is_some_and(|t| t.kind == TokenKind::Eq) {
+                    return Err(self.entity_cap_err());
+                }
+            }
             segments.push((self.text_of(name_tok).into_owned(), name_tok.span, seg_inline));
             self.pos += 1;
             if self.peek().is_some_and(|t| t.kind == TokenKind::ColonColon) {
@@ -1851,7 +2268,11 @@ impl<'a> CParser<'a> {
 
         // Namespace alias `namespace foo = bar::baz;`
         if self.peek().is_some_and(|t| t.kind == TokenKind::Eq) {
-            self.skip_to_semi()?;
+            if self.skip_to_semi()?.is_none() && self.peek().is_none() {
+                return Err(FileOutcome::ParseError(
+                    "unterminated namespace alias at end of file".to_owned(),
+                ));
+            }
             return Ok(());
         }
 
@@ -1860,7 +2281,14 @@ impl<'a> CParser<'a> {
             self.pos += 1;
             let mut parent = self.current_parent();
             let mut created = Vec::with_capacity(segments.len());
+            let mut qualified = String::new();
             for (i, (name, name_span, seg_inline)) in segments.into_iter().enumerate() {
+                self.known_namespaces.insert(name.clone());
+                if !qualified.is_empty() {
+                    qualified.push_str("::");
+                }
+                qualified.push_str(&name);
+                self.known_namespaces.insert(qualified.clone());
                 let mut modifiers = Vec::new();
                 if specs.is_export && i == 0 {
                     modifiers.push("export".to_owned());
@@ -1889,7 +2317,13 @@ impl<'a> CParser<'a> {
                 access: None,
                 pending_typedef: None,
                 nested_ns_entities: created,
+                decl_start,
+                is_const: false,
             })?;
+        } else if self.peek().is_none() {
+            return Err(FileOutcome::ParseError(
+                "unterminated namespace declaration at end of file".to_owned(),
+            ));
         }
         Ok(())
     }
@@ -1918,7 +2352,11 @@ impl<'a> CParser<'a> {
         }
         // Private module fragment `module :private;`
         if self.peek().is_some_and(|t| t.kind == TokenKind::Colon) {
-            self.skip_to_semi()?;
+            if self.skip_to_semi()?.is_none() && self.peek().is_none() {
+                return Err(FileOutcome::ParseError(
+                    "unterminated module fragment at end of file".to_owned(),
+                ));
+            }
             return Ok(());
         }
         let name_start = self.peek().map_or(decl_start, |t| t.span.start);
@@ -1950,7 +2388,9 @@ impl<'a> CParser<'a> {
             self.pos += 1;
             e
         } else {
-            name_end
+            return Err(FileOutcome::ParseError(
+                "unterminated module declaration at end of file".to_owned(),
+            ));
         };
         if !name.is_empty() {
             let mut modifiers = Vec::new();
@@ -2033,7 +2473,11 @@ impl<'a> CParser<'a> {
             }
             _ => return Ok(()),
         };
-        let end_byte = self.skip_to_semi()?.unwrap_or(decl_start);
+        let Some(end_byte) = self.skip_to_semi()? else {
+            return Err(FileOutcome::ParseError(
+                "unterminated import declaration at end of file".to_owned(),
+            ));
+        };
         if !target.is_empty() {
             self.push_relation(StructureRelation {
                 kind: RelationKind::Imports,
@@ -2048,13 +2492,21 @@ impl<'a> CParser<'a> {
     fn parse_concept(&mut self, decl_start: usize, specs: &DeclSpecs) -> Result<(), FileOutcome> {
         self.pos += 1; // consume `concept`
         let Some(name_tok) = self.peek().filter(|t| t.kind == TokenKind::Ident) else {
-            self.skip_to_semi()?;
+            if self.skip_to_semi()?.is_none() && self.peek().is_none() {
+                return Err(FileOutcome::ParseError(
+                    "unterminated concept declaration at end of file".to_owned(),
+                ));
+            }
             return Ok(());
         };
         let name = self.text_of(name_tok).into_owned();
         let name_span = name_tok.span;
         self.pos += 1;
-        let end_byte = self.skip_to_semi()?.unwrap_or(name_span.end);
+        let Some(end_byte) = self.skip_to_semi()? else {
+            return Err(FileOutcome::ParseError(
+                "unterminated concept declaration at end of file".to_owned(),
+            ));
+        };
         let mut modifiers = vec!["concept".to_owned()];
         if specs.is_template {
             modifiers.push("template".to_owned());
@@ -2079,11 +2531,19 @@ impl<'a> CParser<'a> {
     fn parse_using(&mut self, decl_start: usize, specs: &DeclSpecs) -> Result<(), FileOutcome> {
         self.pos += 1; // consume `using`
         if self.peek().is_some_and(|t| self.is_ident(t, "namespace")) {
-            self.skip_to_semi()?;
+            if self.skip_to_semi()?.is_none() && self.peek().is_none() {
+                return Err(FileOutcome::ParseError(
+                    "unterminated using directive at end of file".to_owned(),
+                ));
+            }
             return Ok(());
         }
         let Some(name_tok) = self.peek().filter(|t| t.kind == TokenKind::Ident) else {
-            self.skip_to_semi()?;
+            if self.skip_to_semi()?.is_none() && self.peek().is_none() {
+                return Err(FileOutcome::ParseError(
+                    "unterminated using declaration at end of file".to_owned(),
+                ));
+            }
             return Ok(());
         };
         let save = self.pos;
@@ -2092,7 +2552,11 @@ impl<'a> CParser<'a> {
         self.pos += 1;
         self.skip_attributes()?;
         if self.peek().is_some_and(|t| t.kind == TokenKind::Eq) {
-            let end_byte = self.skip_to_semi()?.unwrap_or(name_span.end);
+            let Some(end_byte) = self.skip_to_semi()? else {
+                return Err(FileOutcome::ParseError(
+                    "unterminated using alias at end of file".to_owned(),
+                ));
+            };
             let mut modifiers = vec!["using".to_owned()];
             if specs.is_template {
                 modifiers.push("template".to_owned());
@@ -2118,7 +2582,11 @@ impl<'a> CParser<'a> {
         }
         // `using Base::member;` or `using enum E;` — not a type alias.
         self.pos = save;
-        self.skip_to_semi()?;
+        if self.skip_to_semi()?.is_none() && self.peek().is_none() {
+            return Err(FileOutcome::ParseError(
+                "unterminated using declaration at end of file".to_owned(),
+            ));
+        }
         Ok(())
     }
 
@@ -2140,8 +2608,8 @@ impl<'a> CParser<'a> {
         self.pos += 1;
         self.skip_attributes()?;
 
-        // Parse optional export-macro + tag name (including qualified `ns::Foo` and template
-        // specialization `Foo<int>`).
+        // Parse optional export/visibility macro(s) + tag name (including qualified `ns::Foo`,
+        // template specialization `Foo<int>`, and nested template definitions `Outer<T>::Inner`).
         let mut tag_name: Option<(String, ByteSpan)> = None;
         let mut is_final = false;
         let mut look_name_tokens: Vec<(String, ByteSpan)> = Vec::new();
@@ -2153,41 +2621,55 @@ impl<'a> CParser<'a> {
                     self.pos += 1;
                     break;
                 }
+                // Skip function-like visibility/attribute macros BEFORE the tag name such as
+                // `class FMT_SO_VISIBILITY("default") format_error : public std::runtime_error {`
+                // (never after a tag name, e.g. `static struct sipkey ENTROPY_DEBUG(...) {`).
+                if look_name_tokens.is_empty()
+                    && is_export_macro_prefix(&text)
+                    && self.peek_at(1).is_some_and(|t| t.kind == TokenKind::LParen)
+                {
+                    self.pos += 1;
+                    self.skip_balanced(TokenKind::LParen, TokenKind::RParen)?;
+                    self.skip_attributes()?;
+                    continue;
+                }
                 let mut full_name = text;
                 let mut end_span = tok.span.end;
                 let start_span = tok.span.start;
                 self.pos += 1;
-                while self.peek().is_some_and(|t| t.kind == TokenKind::ColonColon) {
-                    self.pos += 1;
-                    if let Some(seg) = self.peek().filter(|t| t.kind == TokenKind::Ident) {
-                        full_name.push_str("::");
-                        full_name.push_str(&self.text_of(seg));
-                        end_span = seg.span.end;
-                        self.pos += 1;
-                    } else {
-                        break;
+                loop {
+                    if self.peek().is_some_and(|t| t.kind == TokenKind::LAngle) {
+                        if let Some(ang_end) = self.skip_angle_brackets()? {
+                            let spec_text = self
+                                .text
+                                .get(end_span..ang_end)
+                                .unwrap_or("")
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            full_name.push_str(&spec_text);
+                            end_span = ang_end;
+                        } else {
+                            break;
+                        }
                     }
-                }
-                look_name_tokens.push((full_name, ByteSpan::new(start_span, end_span)));
-                self.skip_attributes()?;
-                // Optional template specialization `struct Foo<int, T>`
-                if self.peek().is_some_and(|t| t.kind == TokenKind::LAngle) {
-                    if let Some(ang_end) = self.skip_angle_brackets()?
-                        && let Some((last_name, last_span)) = look_name_tokens.last_mut()
-                    {
-                        let spec_text = self
-                            .text
-                            .get(last_span.end..ang_end)
-                            .unwrap_or("")
-                            .split_whitespace()
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        last_name.push_str(&spec_text);
-                        last_span.end = ang_end;
+                    if self.peek().is_some_and(|t| t.kind == TokenKind::ColonColon) {
+                        self.pos += 1;
+                        if let Some(seg) = self.peek().filter(|t| t.kind == TokenKind::Ident) {
+                            full_name.push_str("::");
+                            full_name.push_str(&self.text_of(seg));
+                            end_span = seg.span.end;
+                            self.pos += 1;
+                            continue;
+                        }
                     }
                     break;
                 }
-                if look_name_tokens.len() >= 4 {
+                look_name_tokens.push((full_name, ByteSpan::new(start_span, end_span)));
+                self.skip_attributes()?;
+                if look_name_tokens.last().is_some_and(|(n, _)| n.contains('<'))
+                    || look_name_tokens.len() >= 4
+                {
                     break;
                 }
             } else {
@@ -2199,6 +2681,33 @@ impl<'a> CParser<'a> {
             is_final = true;
             self.pos += 1;
         }
+
+        // Distinguish an elaborated type specifier followed by a declarator (`struct Node node;`,
+        // `union U u;`, `extern const struct Node n;`, `struct Foo x{1};`) from a genuine record
+        // forward-declaration or definition (`struct API_EXPORT Foo { ... };`).
+        let next_kind = self.peek().map(|t| t.kind);
+        if look_name_tokens.len() >= 2 {
+            let prefix_all_export_macros = look_name_tokens[..look_name_tokens.len() - 1]
+                .iter()
+                .all(|(n, _)| !n.contains("::") && !n.contains('<') && is_export_macro_prefix(n));
+            if !prefix_all_export_macros {
+                self.pos = save;
+                return Ok(false);
+            }
+            // Inside a record, or with storage/cv specifiers (`extern`/`static`/`const`),
+            // `struct MACRO_TAG field;` followed by `;` is a field/variable, not a forward decl.
+            if next_kind == Some(TokenKind::Semi)
+                && (self.in_record()
+                    || specs.is_extern
+                    || specs.is_static
+                    || specs.is_const
+                    || specs.is_constexpr
+                    || specs.is_constinit)
+            {
+                self.pos = save;
+                return Ok(false);
+            }
+        }
         if let Some(last) = look_name_tokens.pop() {
             tag_name = Some(last);
         }
@@ -2207,7 +2716,6 @@ impl<'a> CParser<'a> {
         // - `;` => forward declaration (skip unless `typedef`, which falls back to typedef parser)
         // - `:` or `{` => record definition!
         // - anything else => elaborated type specifier in a function/variable/typedef!
-        let next_kind = self.peek().map(|t| t.kind);
         if next_kind == Some(TokenKind::Semi) && !specs.is_typedef {
             self.pos += 1;
             return Ok(true);
@@ -2218,6 +2726,9 @@ impl<'a> CParser<'a> {
         }
 
         // Capture base-class clause tokens if `:` is present, verifying `{` follows!
+        // Break unconditionally on `;` and on `}` at `paren_depth == 0`, enforce `MAX_NESTING_DEPTH`,
+        // and only adjust `angle_depth` when `paren_depth == 0` (handles `B<(1 < 2)>` and prevents
+        // O(N^2) rescanning on malformed `struct a:<;` / `struct a:}`).
         let base_start = if next_kind == Some(TokenKind::Colon) {
             self.pos += 1;
             let b_start = self.pos;
@@ -2226,27 +2737,41 @@ impl<'a> CParser<'a> {
             while let Some(t) = self.peek() {
                 match t.kind {
                     TokenKind::LBrace if angle_depth == 0 && paren_depth == 0 => break,
-                    TokenKind::Semi if angle_depth == 0 && paren_depth == 0 => {
+                    TokenKind::Semi => {
                         self.pos = save;
                         return Ok(false);
                     }
-                    TokenKind::LAngle => {
+                    TokenKind::RBrace if paren_depth == 0 => {
+                        self.pos = save;
+                        return Ok(false);
+                    }
+                    TokenKind::LAngle if paren_depth == 0 => {
                         angle_depth += 1;
+                        if angle_depth > MAX_NESTING_DEPTH {
+                            return Err(FileOutcome::Capped(format!(
+                                "source exceeded maximum C/C++ nesting depth ({MAX_NESTING_DEPTH})"
+                            )));
+                        }
                         self.pos += 1;
                     }
-                    TokenKind::RAngle => {
+                    TokenKind::RAngle if paren_depth == 0 => {
                         angle_depth = angle_depth.saturating_sub(1);
                         self.pos += 1;
                     }
-                    TokenKind::RShift => {
+                    TokenKind::RShift if paren_depth == 0 => {
                         angle_depth = angle_depth.saturating_sub(2);
                         self.pos += 1;
                     }
-                    TokenKind::LParen => {
+                    TokenKind::LParen | TokenKind::LBracket => {
                         paren_depth += 1;
+                        if paren_depth > MAX_NESTING_DEPTH {
+                            return Err(FileOutcome::Capped(format!(
+                                "source exceeded maximum C/C++ nesting depth ({MAX_NESTING_DEPTH})"
+                            )));
+                        }
                         self.pos += 1;
                     }
-                    TokenKind::RParen => {
+                    TokenKind::RParen | TokenKind::RBracket => {
                         paren_depth = paren_depth.saturating_sub(1);
                         self.pos += 1;
                     }
@@ -2262,6 +2787,7 @@ impl<'a> CParser<'a> {
             self.pos = save;
             return Ok(false);
         };
+        let open_brace_idx = self.pos;
         self.pos += 1; // consume `{`
 
         let parent = self.current_parent();
@@ -2282,15 +2808,16 @@ impl<'a> CParser<'a> {
             modifiers.push(acc.to_owned());
         }
 
+        let scope_access = self.is_cpp().then_some(default_access);
+        let scope_is_const = specs.is_const || specs.is_constexpr || specs.is_constinit;
+
         let (entity_idx, type_name, pending_typedef) = if let Some((name, name_span)) = tag_name {
-            let short_name = name
-                .rsplit("::")
-                .next()
-                .unwrap_or(&name)
-                .split('<')
-                .next()
-                .unwrap_or(&name)
-                .to_owned();
+            // Strip template arguments BEFORE splitting on `::` so partial specializations like
+            // `iterator_buffer<T, typename It::value_type>` keep `short_name = "iterator_buffer"`.
+            let before_tpl = name.split('<').next().unwrap_or(&name);
+            let short_name = before_tpl.rsplit("::").next().unwrap_or(before_tpl).to_owned();
+            self.known_records.insert(short_name.clone());
+            self.known_records.insert(before_tpl.to_owned());
             let span = ByteSpan::new(decl_start, open_brace.span.end);
             let idx = self.push_entity(StructureEntity {
                 kind: entity_kind,
@@ -2325,15 +2852,38 @@ impl<'a> CParser<'a> {
             )
         } else {
             // Anonymous non-typedef `struct { ... }` / `union { ... }`:
-            // Inside a record, act as a transparent container so fields belong to the outer
-            // struct/class! At file scope, still allow inner declarations without polluting parent.
+            // Inside a record, distinguish promoted C11 anonymous members (`struct { int x; };`,
+            // where `x` is directly accessed on the outer record) from a named field whose type
+            // is anonymous (`struct { int x; } inner;`, where `inner` is the member of the outer
+            // record and `x` is NOT promoted as a sibling of `inner`).
+            if self.in_record()
+                && let Some(after_close) =
+                    self.find_matching_delim(open_brace_idx, TokenKind::LBrace, TokenKind::RBrace)
+                && self
+                    .tokens
+                    .get(after_close)
+                    .is_some_and(|t| !matches!(t.kind, TokenKind::Semi | TokenKind::RBrace))
+            {
+                // Skip the inner anonymous body (still collecting any `#include`/`#define`),
+                // then parse the named field declarator(s) with `decl_start` at `struct`.
+                self.pos = open_brace_idx;
+                let _ = self.skip_function_body()?;
+                let mut field_mods = Vec::new();
+                if let Some(acc) = self.enclosing_record_access() {
+                    field_mods.push(acc.to_owned());
+                }
+                self.parse_field_declarator_list(decl_start, parent, &field_mods)?;
+                return Ok(true);
+            }
             self.push_scope(Scope {
                 kind: if self.in_record() { ScopeKind::Transparent } else { scope_kind },
                 entity_idx: None,
                 type_name: None,
-                access: Some(default_access),
+                access: scope_access,
                 pending_typedef: None,
                 nested_ns_entities: Vec::new(),
+                decl_start,
+                is_const: scope_is_const,
             })?;
             return Ok(true);
         };
@@ -2346,9 +2896,11 @@ impl<'a> CParser<'a> {
             kind: scope_kind,
             entity_idx,
             type_name,
-            access: Some(default_access),
+            access: scope_access,
             pending_typedef,
             nested_ns_entities: Vec::new(),
+            decl_start,
+            is_const: scope_is_const,
         })?;
         Ok(true)
     }
@@ -2367,11 +2919,17 @@ impl<'a> CParser<'a> {
             while i < end {
                 match self.tokens[i].kind {
                     TokenKind::Comma if angle_depth == 0 && paren_depth == 0 => break,
-                    TokenKind::LAngle => angle_depth += 1,
-                    TokenKind::RAngle => angle_depth = angle_depth.saturating_sub(1),
-                    TokenKind::RShift => angle_depth = angle_depth.saturating_sub(2),
-                    TokenKind::LParen => paren_depth += 1,
-                    TokenKind::RParen => paren_depth = paren_depth.saturating_sub(1),
+                    TokenKind::LAngle if paren_depth == 0 => angle_depth += 1,
+                    TokenKind::RAngle if paren_depth == 0 => {
+                        angle_depth = angle_depth.saturating_sub(1);
+                    }
+                    TokenKind::RShift if paren_depth == 0 => {
+                        angle_depth = angle_depth.saturating_sub(2);
+                    }
+                    TokenKind::LParen | TokenKind::LBracket => paren_depth += 1,
+                    TokenKind::RParen | TokenKind::RBracket => {
+                        paren_depth = paren_depth.saturating_sub(1);
+                    }
                     _ => {}
                 }
                 i += 1;
@@ -2454,11 +3012,11 @@ impl<'a> CParser<'a> {
         } else {
             None
         };
-        // Optional underlying type `: uint32_t`
+        // Optional underlying type `: uint32_t` (stop on `{`, `;`, or `}` to prevent O(N^2) scans).
         if self.peek().is_some_and(|t| t.kind == TokenKind::Colon) {
             self.pos += 1;
             while let Some(t) = self.peek() {
-                if matches!(t.kind, TokenKind::LBrace | TokenKind::Semi) {
+                if matches!(t.kind, TokenKind::LBrace | TokenKind::Semi | TokenKind::RBrace) {
                     break;
                 }
                 self.pos += 1;
@@ -2529,33 +3087,51 @@ impl<'a> CParser<'a> {
             access: None,
             pending_typedef,
             nested_ns_entities: Vec::new(),
+            decl_start,
+            is_const: specs.is_const || specs.is_constexpr || specs.is_constinit,
         })?;
         Ok(true)
     }
 
     fn parse_plain_typedef(&mut self, decl_start: usize) -> Result<(), FileOutcome> {
-        let mut declarator_ranges: Vec<(usize, usize)> = Vec::new();
+        let mut aliases: Vec<(String, ByteSpan)> = Vec::new();
+        let budget = self.remaining_entity_budget();
         let mut item_start = self.pos;
         let mut depth = 0usize;
         let mut angle_depth = 0usize;
-        let mut semi_end = decl_start;
+        let mut semi_end: Option<usize> = None;
 
         while let Some(tok) = self.peek() {
             match tok.kind {
                 TokenKind::Comma if depth == 0 && angle_depth == 0 => {
-                    declarator_ranges.push((item_start, self.pos));
+                    if let Some(pair) = self.extract_declarator_name(item_start, self.pos) {
+                        if aliases.len() >= budget {
+                            return Err(self.entity_cap_err());
+                        }
+                        aliases.push(pair);
+                    }
                     self.pos += 1;
                     item_start = self.pos;
                 }
                 TokenKind::Semi if depth == 0 && angle_depth == 0 => {
-                    declarator_ranges.push((item_start, self.pos));
-                    semi_end = tok.span.end;
+                    if let Some(pair) = self.extract_declarator_name(item_start, self.pos) {
+                        if aliases.len() >= budget {
+                            return Err(self.entity_cap_err());
+                        }
+                        aliases.push(pair);
+                    }
+                    semi_end = Some(tok.span.end);
                     self.pos += 1;
                     break;
                 }
                 TokenKind::RBrace if depth == 0 => {
-                    declarator_ranges.push((item_start, self.pos));
-                    semi_end = tok.span.start;
+                    if let Some(pair) = self.extract_declarator_name(item_start, self.pos) {
+                        if aliases.len() >= budget {
+                            return Err(self.entity_cap_err());
+                        }
+                        aliases.push(pair);
+                    }
+                    semi_end = Some(tok.span.start);
                     break;
                 }
                 TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
@@ -2587,25 +3163,28 @@ impl<'a> CParser<'a> {
             }
         }
 
+        let Some(end_byte) = semi_end else {
+            return Err(FileOutcome::ParseError(
+                "unterminated typedef declaration at end of file".to_owned(),
+            ));
+        };
         let parent = self.current_parent();
         let access = self.enclosing_record_access();
-        for (start, end) in declarator_ranges {
-            if let Some((name, name_span)) = self.extract_declarator_name(start, end) {
-                let mut modifiers = vec!["typedef".to_owned()];
-                if let Some(acc) = access {
-                    modifiers.push(acc.to_owned());
-                }
-                let span = ByteSpan::new(decl_start, semi_end);
-                self.push_entity(StructureEntity {
-                    kind: EntityKind::TypeAlias,
-                    name,
-                    parent,
-                    byte_span: span,
-                    name_span,
-                    line_span: self.line_idx.line_span(span),
-                    modifiers,
-                })?;
+        for (name, name_span) in aliases {
+            let mut modifiers = vec!["typedef".to_owned()];
+            if let Some(acc) = access {
+                modifiers.push(acc.to_owned());
             }
+            let span = ByteSpan::new(decl_start, end_byte);
+            self.push_entity(StructureEntity {
+                kind: EntityKind::TypeAlias,
+                name,
+                parent,
+                byte_span: span,
+                name_span,
+                line_span: self.line_idx.line_span(span),
+                modifiers,
+            })?;
         }
         Ok(())
     }
@@ -2618,13 +3197,17 @@ impl<'a> CParser<'a> {
         let header_start = self.pos;
         let in_rec = self.in_record();
 
-        // Scan up to the first top-level `;`, `{`, or `=` (tracking `(...)` groups so we can
-        // distinguish functions, constructors, destructors, operators, `PyAPI_FUNC(Ret) f(...)`,
-        // function-pointer variables/fields `int (*cb)(int)`, direct-init variables, and macro calls).
+        // Scan up to the first top-level `;`, `{`, or `=` (tracking `(...)` groups and top-level
+        // commas so we can distinguish functions, multi-declarator prototypes, constructors,
+        // destructors, operators, `PyAPI_FUNC(Ret) f(...)`, function-try-blocks, trailing
+        // `requires` clauses, function-pointer fields, direct-init variables, and macro calls).
         let mut top_parens: Vec<(usize, usize)> = Vec::new();
+        let mut top_commas: Vec<usize> = Vec::new();
         let mut depth = 0usize;
         let mut angle_depth = 0usize;
         let mut term: Option<TokenKind> = None;
+        let mut saw_function_try = false;
+        let mut header_end_override: Option<usize> = None;
 
         while let Some(tok) = self.peek() {
             if depth == 0 && angle_depth == 0 {
@@ -2640,15 +3223,21 @@ impl<'a> CParser<'a> {
                         break;
                     }
                     TokenKind::RBrace => break,
+                    TokenKind::Comma => {
+                        // Do not split `operator,` as a multi-declarator separator in C++.
+                        if !self.prev_is_operator_kw() {
+                            top_commas.push(self.pos);
+                        }
+                        self.pos += 1;
+                        continue;
+                    }
                     TokenKind::PreprocIf { .. }
-                    | TokenKind::PreprocElif
+                    | TokenKind::PreprocElif { .. }
                     | TokenKind::PreprocElse
                     | TokenKind::PreprocEndif
                     | TokenKind::PreprocInclude(_)
                     | TokenKind::PreprocDefineObj(_)
                     | TokenKind::PreprocDefineFn(_) => {
-                        // A preprocessor directive inside an unfinished declaration header:
-                        // handle `#if`/`#endif` transparently or stop if header is empty.
                         if self.pos == header_start {
                             return Ok(());
                         }
@@ -2669,11 +3258,41 @@ impl<'a> CParser<'a> {
                         self.skip_balanced(TokenKind::LBracket, TokenKind::RBracket)?;
                         continue;
                     }
+                    // C++20 trailing `requires` clause (including `requires requires(T a) { ... }`):
+                    // consume the entire constraint expression so its `{...}` never terminates the
+                    // function header prematurely.
+                    TokenKind::Ident
+                        if self.is_cpp()
+                            && !top_parens.is_empty()
+                            && self.text_of(tok).as_ref() == "requires" =>
+                    {
+                        if header_end_override.is_none() {
+                            header_end_override = Some(self.pos);
+                        }
+                        self.skip_requires_clause()?;
+                        continue;
+                    }
+                    // C++ function-try-block: `int f() try { ... } catch (...) { ... }` or
+                    // `C() try : x_(1) { ... } catch (...) { ... }`.
+                    TokenKind::Ident
+                        if self.is_cpp()
+                            && !top_parens.is_empty()
+                            && self.text_of(tok).as_ref() == "try" =>
+                    {
+                        saw_function_try = true;
+                        if header_end_override.is_none() {
+                            header_end_override = Some(self.pos);
+                        }
+                        self.pos += 1;
+                        continue;
+                    }
                     // Member initializer list `: x_(x), y_{y} {` after a constructor parameter list!
                     TokenKind::Colon
                         if !top_parens.is_empty() && !self.looks_like_bitfield_colon() =>
                     {
-                        // Advance through member initializer list until `{` or `;`.
+                        if header_end_override.is_none() {
+                            header_end_override = Some(self.pos);
+                        }
                         self.skip_member_init_list()?;
                         term = self.peek().map(|t| t.kind);
                         break;
@@ -2683,8 +3302,6 @@ impl<'a> CParser<'a> {
             }
             match tok.kind {
                 TokenKind::LAngle if depth == 0 && !self.prev_is_operator_kw() => {
-                    // Only treat `<` as template arg open when preceded by an identifier or `>`
-                    // (avoiding `operator<` confusion).
                     if self.pos > header_start
                         && matches!(
                             self.tokens[self.pos - 1].kind,
@@ -2716,13 +3333,32 @@ impl<'a> CParser<'a> {
             self.pos += 1;
         }
 
-        let header_end = self.pos;
+        // Fail closed on unfinished non-empty declaration fragment at EOF.
+        if term.is_none() && self.peek().is_none() && self.pos > header_start {
+            return Err(FileOutcome::ParseError(
+                "unterminated declaration at end of file".to_owned(),
+            ));
+        }
+
+        let header_end = header_end_override.unwrap_or(self.pos);
+
+        // Hidden-friend declarations: skip bodyless `friend void foo();` prototypes cleanly,
+        // while admitting inline `{ ... }`-bodied `friend` function definitions as `Function`.
+        if specs.is_friend && term != Some(TokenKind::LBrace) {
+            if term == Some(TokenKind::Semi) {
+                self.pos += 1;
+            } else {
+                self.skip_statement_or_block()?;
+            }
+            return Ok(());
+        }
 
         // Detect K&R C function definition: `int foo(a, b) int a; int b; { ... }`
         let mut is_knr_def = false;
         if term == Some(TokenKind::Semi)
             && !in_rec
             && !top_parens.is_empty()
+            && top_commas.is_empty()
             && self.looks_like_knr_params(&top_parens)
         {
             let save_pos = self.pos;
@@ -2731,6 +3367,112 @@ impl<'a> CParser<'a> {
                 is_knr_def = true;
             } else {
                 self.pos = save_pos;
+            }
+        }
+
+        // Multi-declarator prototype statement: e.g. `int first(void), second(void);` or
+        // `struct S { void f(), g(); };`. Classify each comma-separated declarator independently.
+        if term == Some(TokenKind::Semi)
+            && !is_knr_def
+            && !top_commas.is_empty()
+            && !top_parens.is_empty()
+        {
+            let semi_end = self.peek().map_or(header_end, |t| t.span.end);
+            let mut slices: Vec<(usize, usize)> = Vec::with_capacity(top_commas.len() + 1);
+            let mut seg_start = header_start;
+            for &comma_idx in &top_commas {
+                slices.push((seg_start, comma_idx));
+                seg_start = comma_idx + 1;
+            }
+            slices.push((seg_start, header_end));
+
+            let mut any_callable = false;
+            let mut parsed_slices: Vec<(usize, usize, Option<CallableInfo>)> =
+                Vec::with_capacity(slices.len());
+            for (slice_idx, &(s, e)) in slices.iter().enumerate() {
+                let slice_parens: Vec<(usize, usize)> =
+                    top_parens.iter().copied().filter(|&(po, pa)| po >= s && pa <= e).collect();
+                let mut slice_specs = DeclSpecs {
+                    is_typedef: specs.is_typedef,
+                    is_template: specs.is_template,
+                    is_explicit_instantiation: specs.is_explicit_instantiation,
+                    is_static: specs.is_static,
+                    is_inline: specs.is_inline,
+                    is_extern: specs.is_extern,
+                    is_const: specs.is_const,
+                    is_constexpr: specs.is_constexpr,
+                    is_consteval: specs.is_consteval,
+                    is_constinit: specs.is_constinit,
+                    is_virtual: specs.is_virtual,
+                    is_explicit: specs.is_explicit,
+                    is_mutable: specs.is_mutable,
+                    is_export: specs.is_export,
+                    is_friend: specs.is_friend,
+                    has_inline_type_prefix: specs.has_inline_type_prefix || slice_idx > 0,
+                };
+                if slice_idx == 0 {
+                    slice_specs.has_inline_type_prefix = specs.has_inline_type_prefix;
+                }
+                let info = self.classify_callable_header(
+                    (s, e),
+                    &slice_parens,
+                    Some(TokenKind::Semi),
+                    in_rec,
+                    false,
+                    &slice_specs,
+                );
+                if info.is_some() {
+                    any_callable = true;
+                }
+                parsed_slices.push((s, e, info));
+            }
+            if any_callable {
+                self.pos += 1; // consume `;`
+                let parent = self.current_parent();
+                for (s, e, info) in parsed_slices {
+                    if let Some(mut fn_info) = info {
+                        push_unique(&mut fn_info.modifiers, "prototype");
+                        let span = ByteSpan::new(decl_start, semi_end);
+                        self.push_entity(StructureEntity {
+                            kind: fn_info.kind,
+                            name: fn_info.name,
+                            parent,
+                            byte_span: span,
+                            name_span: fn_info.name_span,
+                            line_span: self.line_idx.line_span(span),
+                            modifiers: fn_info.modifiers,
+                        })?;
+                    } else if in_rec
+                        && let Some((name, name_span)) = self.extract_declarator_name(s, e)
+                        && !is_dialect_keyword(&name, self.is_cpp())
+                    {
+                        let mut mods = collect_data_modifiers_without_const(
+                            specs,
+                            self.enclosing_record_access(),
+                        );
+                        if self.declarator_is_const_binding(
+                            specs,
+                            specs.is_const || specs.is_constexpr || specs.is_constinit,
+                            s,
+                            e,
+                        ) && !specs.is_constexpr
+                            && !specs.is_constinit
+                        {
+                            push_unique(&mut mods, "const");
+                        }
+                        let span = ByteSpan::new(decl_start, semi_end);
+                        self.push_entity(StructureEntity {
+                            kind: EntityKind::Field,
+                            name,
+                            parent,
+                            byte_span: span,
+                            name_span,
+                            line_span: self.line_idx.line_span(span),
+                            modifiers: mods,
+                        })?;
+                    }
+                }
+                return Ok(());
             }
         }
 
@@ -2745,7 +3487,23 @@ impl<'a> CParser<'a> {
         ) {
             let (end_byte, extra_mod) = match term {
                 Some(TokenKind::LBrace) => {
-                    let body_end = self.skip_function_body()?;
+                    let mut body_end = self.skip_function_body()?;
+                    // Consume trailing `catch (...) { ... }` handlers of a C++ function-try-block.
+                    if saw_function_try
+                        || (self.is_cpp() && self.peek().is_some_and(|t| self.is_ident(t, "catch")))
+                    {
+                        while self.peek().is_some_and(|t| self.is_ident(t, "catch")) {
+                            self.pos += 1;
+                            if self.peek().is_some_and(|t| t.kind == TokenKind::LParen) {
+                                self.skip_balanced(TokenKind::LParen, TokenKind::RParen)?;
+                            }
+                            if self.peek().is_some_and(|t| t.kind == TokenKind::LBrace) {
+                                body_end = self.skip_function_body()?;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
                     (body_end, None)
                 }
                 Some(TokenKind::Eq) => {
@@ -2761,7 +3519,12 @@ impl<'a> CParser<'a> {
                         TokenKind::Ident if self.text_of(t).as_ref() == "delete" => Some("delete"),
                         _ => None,
                     });
-                    let end = self.skip_to_semi()?.unwrap_or(fn_info.name_span.end);
+                    let Some(end) = self.skip_to_semi()? else {
+                        return Err(FileOutcome::ParseError(
+                            "unterminated defaulted/deleted function declaration at end of file"
+                                .to_owned(),
+                        ));
+                    };
                     (end, eq_mod)
                 }
                 Some(TokenKind::Semi) => {
@@ -2793,73 +3556,80 @@ impl<'a> CParser<'a> {
             return Ok(());
         }
 
-        // Not a callable: either a class/struct/union data member (`Field`), a file/namespace
-        // constant (`Constant`), or a non-const global variable / macro call (skip cleanly).
+        // If an unrecognized `{ ... }` block ended the statement (and is NOT a C++ brace-initialized
+        // data member like `int x{42};` followed by `;` or `,`), skip only the `{ ... }` block so
+        // we never eat past `}` into subsequent declarations!
+        if term == Some(TokenKind::LBrace) {
+            let after_brace =
+                self.find_matching_delim(self.pos, TokenKind::LBrace, TokenKind::RBrace);
+            let is_brace_init_var = after_brace.is_some_and(|idx| {
+                self.tokens
+                    .get(idx)
+                    .is_some_and(|t| matches!(t.kind, TokenKind::Semi | TokenKind::Comma))
+            });
+            if !is_brace_init_var {
+                let _ = self.skip_function_body()?;
+                return Ok(());
+            }
+        }
+
+        // Not a callable: either a class/struct/union data member (`Field` / static `Constant`),
+        // a file/namespace constant (`Constant`), or a non-const global / macro call (skip cleanly).
         self.pos = header_start;
         if in_rec {
             let parent = self.current_parent();
-            let mut mods = collect_data_modifiers(specs, self.enclosing_record_access());
-            // Note: emit `static` `const`/`constexpr`/`constinit` class members as `Constant`
-            // (matching Clang `VarDecl` and Rust associated `const`) and regular members as `Field`.
-            let is_const_member =
-                specs.is_static && (specs.is_const || specs.is_constexpr || specs.is_constinit);
-            if is_const_member {
-                self.parse_data_declarator_list(decl_start, parent, EntityKind::Constant, &mods)?;
-            } else {
-                // Check if `const` appeared inside type tokens (e.g., `static const int kX = 1;`).
-                if specs.is_const && !mods.iter().any(|m| m == "const") {
-                    mods.push("const".to_owned());
-                }
-                self.parse_field_declarator_list(decl_start, parent, &mods)?;
-            }
+            let base_mods =
+                collect_data_modifiers_without_const(specs, self.enclosing_record_access());
+            self.parse_member_or_const_declarators(decl_start, parent, specs, &base_mods, true)?;
             return Ok(());
         }
 
-        // At file / namespace scope: emit `Constant` for `const`/`constexpr`/`constinit`
-        // declarations (excluding standalone macro invocations).
-        let is_const_decl = specs.is_const
-            || specs.is_constexpr
-            || specs.is_constinit
-            || self.tokens[header_start..header_end].iter().any(|t| {
-                t.kind == TokenKind::Ident
-                    && matches!(self.text_of(*t).as_ref(), "const" | "constexpr" | "constinit")
-            });
-        if is_const_decl && !is_macro_invocation_only(header_start, header_end, &top_parens) {
+        if !is_macro_invocation_only(header_start, header_end, &top_parens) {
             let parent = self.current_parent();
-            let mods = collect_data_modifiers(specs, None);
-            self.parse_data_declarator_list(decl_start, parent, EntityKind::Constant, &mods)?;
+            let base_mods = collect_data_modifiers_without_const(specs, None);
+            self.parse_member_or_const_declarators(decl_start, parent, specs, &base_mods, false)?;
             return Ok(());
         }
 
-        // Mutable global variable or macro invocation: skip statement cleanly.
-        self.skip_to_semi()?;
+        // Standalone macro invocation: skip statement cleanly.
+        self.skip_statement_or_block()?;
         Ok(())
     }
 
-    fn parse_field_declarator_list(
+    /// Parse comma-separated data declarators, computing per-declarator `const`-binding accurately
+    /// (`const int *p;` is a mutable pointer-to-const; `int *const q = 0;` is a const pointer;
+    /// `static int const kC = 1;` is a const static member).
+    fn parse_member_or_const_declarators(
         &mut self,
         decl_start: usize,
         parent: Option<usize>,
-        modifiers: &[String],
+        specs: &DeclSpecs,
+        base_mods: &[String],
+        in_rec: bool,
     ) -> Result<Option<usize>, FileOutcome> {
-        self.parse_data_declarator_list(decl_start, parent, EntityKind::Field, modifiers)
-    }
-
-    fn parse_data_declarator_list(
-        &mut self,
-        decl_start: usize,
-        parent: Option<usize>,
-        kind: EntityKind,
-        modifiers: &[String],
-    ) -> Result<Option<usize>, FileOutcome> {
-        let mut items: Vec<(String, ByteSpan)> = Vec::new();
+        // `(name, name_span, is_const_binding)`
+        let mut items: Vec<(String, ByteSpan, bool)> = Vec::new();
+        let budget = self.remaining_entity_budget();
         let mut item_start = self.pos;
         let mut item_name_end: Option<usize> = None;
         let mut depth = 0usize;
         let mut angle_depth = 0usize;
         let mut semi_end: Option<usize> = None;
+        let mut shared_type_const =
+            specs.is_const || specs.is_constexpr || specs.is_consteval || specs.is_constinit;
+        let mut first_item_checked = false;
 
         while let Some(tok) = self.peek() {
+            // Still extract `#include` and `#define` appearing inside global array initializers!
+            if matches!(
+                tok.kind,
+                TokenKind::PreprocInclude(_)
+                    | TokenKind::PreprocDefineObj(_)
+                    | TokenKind::PreprocDefineFn(_)
+            ) {
+                self.try_handle_preproc(tok)?;
+                continue;
+            }
             if depth == 0 && angle_depth == 0 {
                 match tok.kind {
                     TokenKind::Eq | TokenKind::Colon if item_name_end.is_none() => {
@@ -2868,16 +3638,33 @@ impl<'a> CParser<'a> {
                         continue;
                     }
                     TokenKind::LBrace if item_name_end.is_none() => {
-                        // C++ brace initializer `int x{42};`
                         item_name_end = Some(self.pos);
                         self.skip_balanced(TokenKind::LBrace, TokenKind::RBrace)?;
                         continue;
                     }
                     TokenKind::Comma => {
                         let name_slice_end = item_name_end.unwrap_or(self.pos);
-                        if let Some(pair) = self.extract_declarator_name(item_start, name_slice_end)
+                        if !first_item_checked {
+                            shared_type_const |=
+                                self.type_prefix_has_top_level_const(item_start, name_slice_end);
+                            first_item_checked = true;
+                        }
+                        if let Some((name, span)) =
+                            self.extract_declarator_name(item_start, name_slice_end)
+                            && !is_dialect_keyword(&name, self.is_cpp())
                         {
-                            items.push(pair);
+                            let is_const_binding = self.declarator_is_const_binding(
+                                specs,
+                                shared_type_const,
+                                item_start,
+                                name_slice_end,
+                            );
+                            if in_rec || is_const_binding {
+                                if items.len() >= budget {
+                                    return Err(self.entity_cap_err());
+                                }
+                                items.push((name, span, is_const_binding));
+                            }
                         }
                         self.pos += 1;
                         item_start = self.pos;
@@ -2886,9 +3673,26 @@ impl<'a> CParser<'a> {
                     }
                     TokenKind::Semi => {
                         let name_slice_end = item_name_end.unwrap_or(self.pos);
-                        if let Some(pair) = self.extract_declarator_name(item_start, name_slice_end)
+                        if !first_item_checked {
+                            shared_type_const |=
+                                self.type_prefix_has_top_level_const(item_start, name_slice_end);
+                        }
+                        if let Some((name, span)) =
+                            self.extract_declarator_name(item_start, name_slice_end)
+                            && !is_dialect_keyword(&name, self.is_cpp())
                         {
-                            items.push(pair);
+                            let is_const_binding = self.declarator_is_const_binding(
+                                specs,
+                                shared_type_const,
+                                item_start,
+                                name_slice_end,
+                            );
+                            if in_rec || is_const_binding {
+                                if items.len() >= budget {
+                                    return Err(self.entity_cap_err());
+                                }
+                                items.push((name, span, is_const_binding));
+                            }
                         }
                         semi_end = Some(tok.span.end);
                         self.pos += 1;
@@ -2912,8 +3716,10 @@ impl<'a> CParser<'a> {
                 TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
                     depth = depth.saturating_sub(1);
                 }
-                TokenKind::LAngle if depth == 0 && item_name_end.is_none() => {
-                    angle_depth += 1;
+                TokenKind::LAngle if depth == 0 => {
+                    if item_name_end.is_none() || self.rhs_langle_looks_like_template_args() {
+                        angle_depth += 1;
+                    }
                 }
                 TokenKind::RAngle if depth == 0 && angle_depth > 0 => {
                     angle_depth -= 1;
@@ -2926,10 +3732,25 @@ impl<'a> CParser<'a> {
             self.pos += 1;
         }
 
+        if semi_end.is_none() && self.peek().is_none() {
+            return Err(FileOutcome::ParseError(
+                "unterminated declaration at end of file".to_owned(),
+            ));
+        }
         let end_byte = semi_end.unwrap_or_else(|| self.peek().map_or(decl_start, |t| t.span.start));
-        for (name, name_span) in items {
-            if is_dialect_keyword(&name, self.is_cpp()) {
-                continue;
+        for (name, name_span, is_const_binding) in items {
+            let kind = if in_rec {
+                if specs.is_static && is_const_binding {
+                    EntityKind::Constant
+                } else {
+                    EntityKind::Field
+                }
+            } else {
+                EntityKind::Constant
+            };
+            let mut mods = base_mods.to_vec();
+            if is_const_binding && !specs.is_constexpr && !specs.is_constinit {
+                push_unique(&mut mods, "const");
             }
             let span = ByteSpan::new(decl_start, end_byte);
             self.push_entity(StructureEntity {
@@ -2939,20 +3760,204 @@ impl<'a> CParser<'a> {
                 byte_span: span,
                 name_span,
                 line_span: self.line_idx.line_span(span),
-                modifiers: modifiers.to_vec(),
+                modifiers: mods,
             })?;
         }
         Ok(semi_end)
     }
 
+    /// Check whether a `<` on the RHS of `=` opens a template argument list like
+    /// `helper<A, B>::value` (bounded lookahead <= 128 tokens so it stays O(1) per `<`).
+    fn rhs_langle_looks_like_template_args(&self) -> bool {
+        if self.pos == 0
+            || !matches!(
+                self.tokens[self.pos - 1].kind,
+                TokenKind::Ident | TokenKind::RAngle | TokenKind::RShift
+            )
+        {
+            return false;
+        }
+        let mut angle = 1usize;
+        let mut paren = 0usize;
+        let max_idx = (self.pos + 128).min(self.tokens.len());
+        let mut j = self.pos + 1;
+        while j < max_idx {
+            match self.tokens[j].kind {
+                TokenKind::Semi | TokenKind::LBrace | TokenKind::RBrace if paren == 0 => {
+                    return false;
+                }
+                TokenKind::LParen | TokenKind::LBracket => paren += 1,
+                TokenKind::RParen | TokenKind::RBracket => {
+                    if paren == 0 {
+                        return false;
+                    }
+                    paren -= 1;
+                }
+                TokenKind::LAngle if paren == 0 => {
+                    if matches!(
+                        self.tokens[j - 1].kind,
+                        TokenKind::Ident | TokenKind::RAngle | TokenKind::RShift
+                    ) {
+                        angle += 1;
+                    } else {
+                        return false;
+                    }
+                }
+                TokenKind::RAngle if paren == 0 => {
+                    angle -= 1;
+                    if angle == 0 {
+                        return self.tokens.get(j + 1).is_some_and(|t| {
+                            matches!(
+                                t.kind,
+                                TokenKind::ColonColon
+                                    | TokenKind::LParen
+                                    | TokenKind::LBrace
+                                    | TokenKind::RParen
+                                    | TokenKind::Comma
+                                    | TokenKind::Semi
+                                    | TokenKind::RAngle
+                                    | TokenKind::RShift
+                            )
+                        });
+                    }
+                }
+                TokenKind::RShift if paren == 0 => {
+                    if angle <= 2 {
+                        return self.tokens.get(j + 1).is_some_and(|t| {
+                            matches!(
+                                t.kind,
+                                TokenKind::ColonColon
+                                    | TokenKind::LParen
+                                    | TokenKind::LBrace
+                                    | TokenKind::RParen
+                                    | TokenKind::Comma
+                                    | TokenKind::Semi
+                                    | TokenKind::RAngle
+                                    | TokenKind::RShift
+                            )
+                        });
+                    }
+                    angle -= 2;
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        false
+    }
+
+    /// Check for `const` in the shared type specifier before any top-level `*`, including a
+    /// leading type-wrapper macro like `PyAPI_DATA(const unsigned int) _Py_ctype_table[256];`
+    /// (while still treating `PyAPI_DATA(const struct _frozen *) ptr;` as pointer-to-const).
+    fn type_prefix_has_top_level_const(&self, start: usize, end: usize) -> bool {
+        if start + 2 < end
+            && self.tokens[start].kind == TokenKind::Ident
+            && self.tokens[start + 1].kind == TokenKind::LParen
+            && let Some(after) =
+                self.find_matching_delim(start + 1, TokenKind::LParen, TokenKind::RParen)
+            && after < end
+            && self.declarator_is_const_binding(&DeclSpecs::default(), false, start + 2, after - 1)
+        {
+            return true;
+        }
+        let mut depth = 0usize;
+        let mut angle = 0usize;
+        for &tok in &self.tokens[start..end] {
+            if depth == 0 && angle == 0 {
+                if tok.kind == TokenKind::Star {
+                    break;
+                }
+                if tok.kind == TokenKind::Ident
+                    && matches!(
+                        self.text_of(tok).as_ref(),
+                        "const" | "__const" | "constexpr" | "constinit"
+                    )
+                {
+                    return true;
+                }
+            }
+            match tok.kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                }
+                TokenKind::LAngle if depth == 0 => angle += 1,
+                TokenKind::RAngle if depth == 0 => angle = angle.saturating_sub(1),
+                TokenKind::RShift if depth == 0 => angle = angle.saturating_sub(2),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Determine whether a single declarator binds a constant object itself (not merely a mutable
+    /// pointer to `const`, e.g. `const int *p;` -> `false`, `int *const q = 0;` -> `true`).
+    fn declarator_is_const_binding(
+        &self,
+        specs: &DeclSpecs,
+        shared_type_const: bool,
+        start: usize,
+        end: usize,
+    ) -> bool {
+        if specs.is_constexpr || specs.is_consteval || specs.is_constinit {
+            return true;
+        }
+        let mut depth = 0usize;
+        let mut angle = 0usize;
+        let mut last_star: Option<usize> = None;
+        let mut saw_const_after_star = false;
+        let mut saw_any_const = shared_type_const;
+
+        for (offset, &tok) in self.tokens[start..end].iter().enumerate() {
+            if depth == 0 && angle == 0 {
+                if tok.kind == TokenKind::Star {
+                    last_star = Some(offset);
+                    saw_const_after_star = false;
+                } else if tok.kind == TokenKind::Ident
+                    && matches!(
+                        self.text_of(tok).as_ref(),
+                        "const" | "__const" | "constexpr" | "constinit"
+                    )
+                {
+                    saw_any_const = true;
+                    if last_star.is_some() {
+                        saw_const_after_star = true;
+                    }
+                }
+            }
+            match tok.kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                }
+                TokenKind::LAngle if depth == 0 => angle += 1,
+                TokenKind::RAngle if depth == 0 => angle = angle.saturating_sub(1),
+                TokenKind::RShift if depth == 0 => angle = angle.saturating_sub(2),
+                _ => {}
+            }
+        }
+        if last_star.is_some() { saw_const_after_star } else { saw_any_const }
+    }
+
+    fn parse_field_declarator_list(
+        &mut self,
+        decl_start: usize,
+        parent: Option<usize>,
+        modifiers: &[String],
+    ) -> Result<Option<usize>, FileOutcome> {
+        let specs = DeclSpecs::default();
+        self.parse_member_or_const_declarators(decl_start, parent, &specs, modifiers, true)
+    }
+
     /// Extract the declared identifier name from a non-callable declarator token slice,
     /// handling arrays (`arr[16]`), pointers (`*ptr`), function pointers (`int (*cb)(int)`),
-    /// and member pointers (`int (Cls::*mp)(int)`).
+    /// member pointers (`int (Cls::*mp)(int)`), bare function typedefs (`typedef void f(void *p);`),
+    /// function typedefs with trailing qualifiers (`typedef int F(int) noexcept;`), and macro-wrapped
+    /// default member initializers (`int last_digit FMT_ZMIJ_DEFAULT(0);`).
     fn extract_declarator_name(&self, start: usize, end: usize) -> Option<(String, ByteSpan)> {
         if start >= end {
             return None;
         }
-        // Check for parenthesized pointer declarator `(*name)` / `(Cls::*name)` followed by `(` or `[`.
         let mut i = start;
         let mut paren_depth = 0usize;
         let mut bracket_depth = 0usize;
@@ -2967,25 +3972,39 @@ impl<'a> CParser<'a> {
                         self.find_matching_delim(i, TokenKind::LParen, TokenKind::RParen)
                         && after <= end
                     {
-                        // Check if this `(...)` contains `*` (function pointer / array pointer).
-                        let has_star =
-                            self.tokens[i + 1..after - 1].iter().any(|t| t.kind == TokenKind::Star);
-                        if has_star
-                            && let Some(inner) = self.extract_declarator_name(i + 1, after - 1)
+                        // Only treat `(...)` as a parenthesized pointer declarator (`(*cb)(args)`
+                        // or `(*arr)[4]`) when `*` precedes an identifier INSIDE `(...)` AND `)`
+                        // is followed by `(` or `[` (avoids misnaming `typedef void h(void *ctx);`
+                        // and `PyAPI_DATA(const struct _frozen *) PyImport_FrozenModules;`).
+                        let followed_by_call_or_array = after < end
+                            && matches!(
+                                self.tokens[after].kind,
+                                TokenKind::LParen | TokenKind::LBracket
+                            );
+                        let inner = &self.tokens[i + 1..after - 1];
+                        let has_star_before_ident = inner
+                            .iter()
+                            .position(|t| t.kind == TokenKind::Star)
+                            .is_some_and(|star_pos| {
+                                inner[star_pos + 1..].iter().any(|t| t.kind == TokenKind::Ident)
+                            });
+                        if followed_by_call_or_array
+                            && has_star_before_ident
+                            && let Some(found) = self.extract_declarator_name(i + 1, after - 1)
                         {
-                            return Some(inner);
+                            return Some(found);
                         }
-                        // Otherwise e.g. C++ direct-init `Foo x(10);` — only stop before `(` when
-                        // nothing follows `)` (so macro-wrapped types like
-                        // `_Py_ALIGNED_DEF(8, uintptr_t) ob_tid;` still advance to `ob_tid`!).
-                        if last_ident.is_some() && after == end {
+                        // Stop before `(` for C++ direct-init (`Foo x(10);`) or bare function
+                        // typedefs (`typedef void handler(void *p);`,
+                        // `typedef int FnNoexcept(int) noexcept;`) when only post-param qualifiers
+                        // (or nothing) follow `)`.
+                        if last_ident.is_some() && self.slice_is_only_post_param_quals(after, end) {
                             return last_ident;
                         }
                         i = after;
                         continue;
                     }
                 } else if tok.kind == TokenKind::LBracket {
-                    // Array dimension `[...]` follows the declarator name.
                     if let Some(after) =
                         self.find_matching_delim(i, TokenKind::LBracket, TokenKind::RBracket)
                     {
@@ -2998,9 +4017,23 @@ impl<'a> CParser<'a> {
                     continue;
                 } else if tok.kind == TokenKind::Ident {
                     let word = self.text_of(tok);
+                    // Macro-wrapped default member initializer (`int last_digit FMT_ZMIJ_DEFAULT(0);`):
+                    // preserve the earlier field identifier instead of overwriting with the macro.
+                    if last_ident.is_some()
+                        && is_macro_like_ident(word.as_ref())
+                        && i + 1 < end
+                        && self.tokens[i + 1].kind == TokenKind::LParen
+                        && let Some(after) =
+                            self.find_matching_delim(i + 1, TokenKind::LParen, TokenKind::RParen)
+                        && after <= end
+                        && self.slice_is_only_post_param_quals(after, end)
+                    {
+                        return last_ident;
+                    }
                     let is_type_kw = matches!(
                         word.as_ref(),
                         "const"
+                            | "__const"
                             | "volatile"
                             | "restrict"
                             | "__restrict"
@@ -3020,10 +4053,12 @@ impl<'a> CParser<'a> {
                             | "bool"
                             | "_Bool"
                             | "auto"
+                            | "_Atomic"
                             | "__attribute__"
+                            | "__attribute"
                             | "__declspec"
                     ) || (self.is_cpp()
-                        && matches!(word.as_ref(), "class" | "typename"));
+                        && matches!(word.as_ref(), "class" | "typename" | "noexcept"));
                     if !is_type_kw {
                         last_ident = Some((word.into_owned(), tok.span));
                     }
@@ -3048,6 +4083,49 @@ impl<'a> CParser<'a> {
             i += 1;
         }
         last_ident
+    }
+
+    fn slice_is_only_post_param_quals(&self, start: usize, end: usize) -> bool {
+        let mut j = start;
+        while j < end {
+            let t = self.tokens[j];
+            match t.kind {
+                TokenKind::Amp | TokenKind::AmpAmp => j += 1,
+                TokenKind::LBracket
+                    if j + 1 < end && self.tokens[j + 1].kind == TokenKind::LBracket =>
+                {
+                    let Some(after) =
+                        self.find_matching_delim(j, TokenKind::LBracket, TokenKind::RBracket)
+                    else {
+                        return false;
+                    };
+                    j = after;
+                }
+                TokenKind::Ident => {
+                    let w = self.text_of(t);
+                    if is_post_param_qualifier(w.as_ref())
+                        || matches!(
+                            w.as_ref(),
+                            "__attribute__" | "__attribute" | "__declspec" | "_Noreturn"
+                        )
+                        || is_macro_like_ident(w.as_ref())
+                    {
+                        j += 1;
+                        if j < end
+                            && self.tokens[j].kind == TokenKind::LParen
+                            && let Some(after) =
+                                self.find_matching_delim(j, TokenKind::LParen, TokenKind::RParen)
+                        {
+                            j = after;
+                        }
+                    } else {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
     }
 
     fn classify_callable_header(
@@ -3078,81 +4156,140 @@ impl<'a> CParser<'a> {
             }
         }
 
-        // Check for function-returning-function-pointer: `void (*signal(int, void (*)(int)))(int)`
-        // vs function-pointer field/variable: `int (*callback)(int)`.
-        // Pick the parameter-list paren group:
-        // - For `operator()(...)`: the first `()` is the operator name itself, the second `(...)`
-        //   is the parameter list!
-        // - For `PyAPI_FUNC(PyObject *) Py_GetConstant(unsigned int id)`: `top_parens[0]` is
-        //   `(PyObject *)` (return-type macro), `top_parens[1]` is `(unsigned int id)` (params)!
-        // - For `int (*callback)(int)`: `top_parens[0]` has `*` inside and NO inner `(...)`
-        //   after the identifier -> NOT a function, it's a function-pointer variable/field!
-        // - For `void (*signal(int))(int)`: `top_parens[0]` has `*signal(int)` (an inner `(...)`
-        //   immediately after `signal`) -> IT IS function `signal`!
+        // Check for function-returning-function-pointer (`void (*signal(int, void (*)(int)))(int)`),
+        // function-returning-pointer-to-array (`int (*get_arr(int))[4]`), vs function-pointer
+        // field/variable (`int (*callback)(int)`), and conversion operator to function pointer
+        // (`operator int(*)(int)()`).
         let mut param_paren_idx: Option<usize> = None;
-        let mut fn_ptr_return_name: Option<(String, ByteSpan)> = None;
+        let mut fn_ptr_return_name: Option<FnPtrReturnName> = None;
+        let mut post_param_start_override: Option<usize> = None;
+        let mut wrapper_floor = start;
+
+        // Check if this is a C++ conversion operator returning a function pointer, e.g.
+        // `operator int(*)(int)() { ... }` — its parameter list is the final `(...)`.
+        let is_conv_to_fn_ptr = self.is_cpp()
+            && top_parens.len() >= 3
+            && self.tokens[start..top_parens[0].0].iter().any(|t| self.is_ident(*t, "operator"));
 
         for (idx, &(p_open, p_after)) in top_parens.iter().enumerate() {
-            // Skip `()` belonging to `operator()`!
-            if p_open > start && self.is_ident(self.tokens[p_open - 1], "operator") {
+            if is_conv_to_fn_ptr && idx + 1 < top_parens.len() {
                 continue;
             }
-            // Skip attribute parens `__attribute__((...))` / `__declspec(...)` / `noexcept(...)` /
-            // `alignas(...)` / `explicit(...)` / `decltype(...)`!
-            if p_open > start
-                && self.tokens[p_open - 1].kind == TokenKind::Ident
-                && matches!(
-                    self.text_of(self.tokens[p_open - 1]).as_ref(),
-                    "__attribute__"
-                        | "__declspec"
-                        | "noexcept"
-                        | "alignas"
-                        | "_Alignas"
-                        | "explicit"
-                        | "decltype"
-                        | "sizeof"
-                        | "typeof"
-                        | "__typeof__"
-                )
+            // Skip `()` belonging to C++ `operator()`!
+            if self.is_cpp() && p_open > start && self.is_ident(self.tokens[p_open - 1], "operator")
             {
                 continue;
             }
-            // Check for `(*name)(args)` vs `(*name(args))(ret_args)` vs parenthesized function
-            // declarator name `int (test::fileno)(FILE *stream)` (macro-suppression idiom).
-            if idx + 1 < top_parens.len() && top_parens[idx + 1].0 == p_after {
+            // Skip attribute / type-specifier parens!
+            if p_open > start && self.tokens[p_open - 1].kind == TokenKind::Ident {
+                let prev_w = self.text_of(self.tokens[p_open - 1]);
+                let is_attr_or_type_paren = matches!(
+                    prev_w.as_ref(),
+                    "__attribute__"
+                        | "__attribute"
+                        | "__declspec"
+                        | "_Alignas"
+                        | "sizeof"
+                        | "typeof"
+                        | "__typeof__"
+                        | "_Atomic"
+                ) || (self.is_cpp()
+                    && matches!(prev_w.as_ref(), "noexcept" | "alignas" | "explicit" | "decltype"));
+                if is_attr_or_type_paren {
+                    continue;
+                }
+            }
+            // Check for `(*name)(args)` / `(*name)[N]` vs `(*name(args))(ret_args)` /
+            // `(*name(args))[N]` vs parenthesized function declarator `int (test::fileno)(FILE *)`.
+            let followed_by_paren = idx + 1 < top_parens.len() && top_parens[idx + 1].0 == p_after;
+            let followed_by_bracket = p_after < end
+                && self.tokens.get(p_after).is_some_and(|t| t.kind == TokenKind::LBracket);
+            if followed_by_paren || followed_by_bracket {
                 let inner_has_star =
                     self.tokens[p_open + 1..p_after - 1].iter().any(|t| t.kind == TokenKind::Star);
                 if inner_has_star {
-                    if let Some(found) = self.extract_fn_returning_fn_ptr(p_open + 1, p_after - 1) {
-                        fn_ptr_return_name = Some(found);
+                    if let Some((n, sp, inner_open, inner_after)) =
+                        self.extract_fn_returning_fn_ptr(p_open + 1, p_after - 1)
+                    {
+                        fn_ptr_return_name = Some(FnPtrReturnName {
+                            name: n,
+                            span: sp,
+                            inner_params: Some((inner_open, inner_after)),
+                        });
                         param_paren_idx = Some(idx);
+                        // Advance `post_param_start` past any trailing return-type `(...)` / `[...]`.
+                        let mut tail = p_after;
+                        while tail < end {
+                            match self.tokens[tail].kind {
+                                TokenKind::LParen => {
+                                    if let Some(next_t) = self.find_matching_delim(
+                                        tail,
+                                        TokenKind::LParen,
+                                        TokenKind::RParen,
+                                    ) {
+                                        tail = next_t;
+                                        continue;
+                                    }
+                                    break;
+                                }
+                                TokenKind::LBracket => {
+                                    if let Some(next_t) = self.find_matching_delim(
+                                        tail,
+                                        TokenKind::LBracket,
+                                        TokenKind::RBracket,
+                                    ) {
+                                        tail = next_t;
+                                        continue;
+                                    }
+                                    break;
+                                }
+                                _ => break,
+                            }
+                        }
+                        post_param_start_override = Some(tail);
                         break;
                     }
-                    // Plain function pointer variable or field `int (*cb)(int);` -> NOT callable!
+                    // Plain function pointer / array pointer variable or field -> NOT callable!
                     return None;
                 }
-                if let Some(paren_name) =
-                    self.extract_parenthesized_callable_name(p_open + 1, p_after - 1)
+                if followed_by_paren
+                    && let Some((pn, psp)) =
+                        self.extract_parenthesized_callable_name(p_open + 1, p_after - 1)
                 {
-                    fn_ptr_return_name = Some(paren_name);
+                    fn_ptr_return_name =
+                        Some(FnPtrReturnName { name: pn, span: psp, inner_params: None });
                     param_paren_idx = Some(idx + 1);
                     break;
                 }
             }
-            // Check if this paren group is a return-type macro wrapper like
-            // `PyAPI_FUNC(PyObject *) Py_GetConstant(int)` where ANOTHER identifier + `(...)` follows!
-            if idx + 1 < top_parens.len() {
+            // Leading attribute/return-type macro wrapper (`PyAPI_FUNC(PyObject *) Py_GetConstant`,
+            // or chained `Py_DEPRECATED(3.16) PyAPI_FUNC(PyObject *) PyGen_New(...)`):
+            // ONLY treat `top_parens[idx]` as a leading wrapper when `p_open == wrapper_floor + 1`
+            // (single leading macro ident before `(`, with no preceding return-type tokens),
+            // another identifier + `(...)` follows before any `->`, and the following call is not
+            // a trailing attribute like `__attribute__((...))` or `Py_GCC_ATTRIBUTE((...))`.
+            if p_open == wrapper_floor + 1 && idx + 1 < top_parens.len() {
                 let next_open = top_parens[idx + 1].0;
-                if next_open > p_after
+                let trailing_attr = next_open > p_after
+                    && self.tokens[next_open - 1].kind == TokenKind::Ident
+                    && (matches!(
+                        self.text_of(self.tokens[next_open - 1]).as_ref(),
+                        "__attribute__" | "__attribute" | "__declspec"
+                    ) || self
+                        .text_of(self.tokens[next_open - 1])
+                        .as_ref()
+                        .ends_with("_ATTRIBUTE"));
+                if !trailing_attr
+                    && next_open > p_after
                     && self.tokens[p_after..next_open].iter().any(|t| {
                         t.kind == TokenKind::Ident
                             && !is_post_param_qualifier(self.text_of(*t).as_ref())
                     })
                 {
-                    // Check we're not past a `->` trailing return type!
                     let has_arrow_between =
                         self.tokens[p_after..next_open].iter().any(|t| t.kind == TokenKind::Arrow);
                     if !has_arrow_between {
+                        wrapper_floor = p_after;
                         continue;
                     }
                 }
@@ -3164,42 +4301,52 @@ impl<'a> CParser<'a> {
         let param_idx = param_paren_idx?;
         let (p_open, p_after) = top_parens[param_idx];
 
-        let (name, name_span, name_start_idx) = if let Some((n, sp)) = fn_ptr_return_name {
-            (n, sp, p_open)
-        } else {
-            self.extract_callable_name(start, p_open)?
-        };
+        let (name, name_span, name_start_idx, param_check_range) =
+            if let Some(info) = fn_ptr_return_name {
+                (info.name, info.span, p_open, info.inner_params.unwrap_or((p_open, p_after)))
+            } else {
+                let (n, sp, ns) = self.extract_callable_name(start, p_open)?;
+                (n, sp, ns, (p_open, p_after))
+            };
 
-        // Reject control-flow or non-declaration keywords that could never be function names.
-        if is_non_callable_keyword(&name) {
+        // Reject control-flow or dialect-gated non-declaration keywords.
+        if is_non_callable_keyword(&name, self.is_cpp()) {
             return None;
         }
 
         // For `;`-terminated declarations (prototypes, NOT `{ ... }` definitions), distinguish
-        // real declarations from macro invocations (`_Py_DECLARE_STR(a, "b");`,
-        // `DISALLOW_COPY_AND_ASSIGN(App);`) and direct-initialized variables (`Foo x(10, 0);`).
+        // real declarations from macro invocations and direct-initialized variables.
         if term == Some(TokenKind::Semi) && !is_knr_def {
             let has_return_type_tokens = name_start_idx > start || specs.any();
             let is_ctor_or_dtor = in_rec
                 && (name.starts_with('~')
                     || self.enclosing_record_type_name() == Some(name.as_str()));
-            // Reject bare `MACRO_CALL(args);` with no preceding return type (unless ctor/dtor).
-            if !has_return_type_tokens && !is_ctor_or_dtor {
+            let is_conversion_op =
+                self.is_cpp() && (name.starts_with("operator ") || name.contains("::operator "));
+            // Reject bare `MACRO_CALL(args);` with no preceding return type (unless ctor/dtor
+            // or C++ conversion operator like `operator bool() const;`).
+            if !has_return_type_tokens && !is_ctor_or_dtor && !is_conversion_op {
                 return None;
             }
-            // Reject direct-initialized variables like `std::vector<int> v(10, 0);` or
-            // `Foo bar("hello");`: check whether parameter list looks like call arguments!
-            if !self.params_look_like_declaration(p_open + 1, p_after - 1) {
+            let (check_open, check_after) = param_check_range;
+            if !self.params_look_like_declaration(check_open + 1, check_after - 1) {
                 return None;
             }
         }
 
-        // Verify post-parameter tokens (between `p_after` and `end`) are valid callable suffixes
-        // (`const`, `volatile`, `noexcept`, `override`, `final`, `&`, `&&`, `-> Type`, `requires`,
-        // attributes, or macro qualifiers) rather than a binary expression!
+        // Verify post-parameter tokens (between `post_param_start` and `end`) are valid callable
+        // suffixes (`const`, `volatile`, `noexcept[(...)]`, `override`, `final`, `&`, `&&`,
+        // `throw(...)`, `-> Type`, `requires`, `[[...]]`, `__attribute__((...))`, or trailing
+        // macro attributes like `Py_GCC_ATTRIBUTE((...))`), rejecting declarators followed by
+        // another identifier such as `const TYPE_MACRO(int) my_field;`.
         let mut modifiers = Vec::new();
-        if let Some(acc) = self.enclosing_record_access() {
+        if let Some(acc) = self.enclosing_record_access()
+            && !specs.is_friend
+        {
             modifiers.push(acc.to_owned());
+        }
+        if specs.is_friend {
+            modifiers.push("friend".to_owned());
         }
         if specs.is_template {
             modifiers.push("template".to_owned());
@@ -3229,34 +4376,102 @@ impl<'a> CParser<'a> {
             modifiers.push("consteval".to_owned());
         }
 
-        // Inspect post-parameter qualifiers.
-        let mut j = p_after;
+        let mut j = post_param_start_override.unwrap_or(p_after);
         while j < end {
             let t = self.tokens[j];
-            if t.kind == TokenKind::Arrow {
-                // Trailing return type `-> RetType` — stop checking post qualifiers here.
-                break;
-            }
-            if t.kind == TokenKind::Ident {
-                match self.text_of(t).as_ref() {
-                    "const" => push_unique(&mut modifiers, "const"),
-                    "noexcept" => push_unique(&mut modifiers, "noexcept"),
-                    "override" => push_unique(&mut modifiers, "override"),
-                    "final" => push_unique(&mut modifiers, "final"),
-                    "requires" => break,
-                    _ => {}
+            match t.kind {
+                TokenKind::Arrow => break,
+                TokenKind::Amp | TokenKind::AmpAmp => {
+                    j += 1;
                 }
+                TokenKind::LBracket
+                    if j + 1 < end && self.tokens[j + 1].kind == TokenKind::LBracket =>
+                {
+                    let after =
+                        self.find_matching_delim(j, TokenKind::LBracket, TokenKind::RBracket)?;
+                    j = after;
+                }
+                TokenKind::Ident => {
+                    let w = self.text_of(t);
+                    match w.as_ref() {
+                        "const" => {
+                            push_unique(&mut modifiers, "const");
+                            j += 1;
+                        }
+                        "noexcept" => {
+                            push_unique(&mut modifiers, "noexcept");
+                            j += 1;
+                            if j < end
+                                && self.tokens[j].kind == TokenKind::LParen
+                                && let Some(after) = self.find_matching_delim(
+                                    j,
+                                    TokenKind::LParen,
+                                    TokenKind::RParen,
+                                )
+                            {
+                                j = after;
+                            }
+                        }
+                        "override" => {
+                            push_unique(&mut modifiers, "override");
+                            j += 1;
+                        }
+                        "final" => {
+                            push_unique(&mut modifiers, "final");
+                            j += 1;
+                        }
+                        "requires" if self.is_cpp() => break,
+                        "try" if self.is_cpp() => {
+                            j += 1;
+                        }
+                        "volatile" | "_Noreturn" => {
+                            j += 1;
+                        }
+                        "throw" | "__attribute__" | "__attribute" | "__declspec" => {
+                            j += 1;
+                            if j < end
+                                && self.tokens[j].kind == TokenKind::LParen
+                                && let Some(after) = self.find_matching_delim(
+                                    j,
+                                    TokenKind::LParen,
+                                    TokenKind::RParen,
+                                )
+                            {
+                                j = after;
+                            }
+                        }
+                        _ if is_macro_like_ident(w.as_ref())
+                            || w.as_ref().ends_with("_ATTRIBUTE")
+                            || w.as_ref().starts_with("__") =>
+                        {
+                            j += 1;
+                            if j < end
+                                && self.tokens[j].kind == TokenKind::LParen
+                                && let Some(after) = self.find_matching_delim(
+                                    j,
+                                    TokenKind::LParen,
+                                    TokenKind::RParen,
+                                )
+                            {
+                                j = after;
+                            }
+                        }
+                        _ => return None,
+                    }
+                }
+                _ => return None,
             }
-            j += 1;
         }
 
         // Determine EntityKind: Constructor, Method, or Function.
-        let kind = if in_rec {
+        let kind = if specs.is_friend {
+            EntityKind::Function
+        } else if in_rec {
             if name.starts_with('~') {
                 push_unique(&mut modifiers, "destructor");
                 EntityKind::Method
             } else if self.enclosing_record_type_name() == Some(name.as_str())
-                && name_start_idx == start
+                && self.slice_is_only_ctor_prefixes(start, name_start_idx)
             {
                 EntityKind::Constructor
             } else {
@@ -3264,16 +4479,27 @@ impl<'a> CParser<'a> {
             }
         } else if name.contains("::") {
             push_unique(&mut modifiers, "out_of_line");
-            let parts: Vec<&str> = name.split("::").collect();
-            let last = parts.last().copied().unwrap_or("");
-            let prev = if parts.len() >= 2 { parts[parts.len() - 2] } else { "" };
+            let qual_split = name.rfind("::").unwrap_or(0);
+            let qual = &name[..qual_split];
+            let last = &name[qual_split + 2..];
+            let prev = qual.rsplit("::").next().unwrap_or(qual);
             let prev_base = prev.split('<').next().unwrap_or(prev);
             let last_base = last.split('<').next().unwrap_or(last);
+            let qual_no_tpl = qual.split('<').next().unwrap_or(qual);
             if last_base.starts_with('~') {
                 push_unique(&mut modifiers, "destructor");
                 EntityKind::Method
-            } else if !prev_base.is_empty() && prev_base == last_base {
+            } else if !prev_base.is_empty()
+                && prev_base == last_base
+                && self.slice_is_only_ctor_prefixes(start, name_start_idx)
+            {
                 EntityKind::Constructor
+            } else if (self.known_namespaces.contains(qual_no_tpl)
+                || self.known_namespaces.contains(prev_base))
+                && !self.known_records.contains(qual_no_tpl)
+                && !self.known_records.contains(prev_base)
+            {
+                EntityKind::Function
             } else {
                 EntityKind::Method
             }
@@ -3284,13 +4510,54 @@ impl<'a> CParser<'a> {
         Some(CallableInfo { kind, name, name_span, modifiers })
     }
 
+    /// True if `start..end` contains no return-type tokens (only empty, attributes, or macro
+    /// qualifiers like `FMT_CONSTEXPR`), used to distinguish constructors from functions/methods
+    /// whose name happens to equal an enclosing namespace or type (`void foo::foo(int)`).
+    fn slice_is_only_ctor_prefixes(&self, start: usize, end: usize) -> bool {
+        let mut j = start;
+        while j < end {
+            let t = self.tokens[j];
+            match t.kind {
+                TokenKind::LBracket
+                    if j + 1 < end && self.tokens[j + 1].kind == TokenKind::LBracket =>
+                {
+                    let Some(after) =
+                        self.find_matching_delim(j, TokenKind::LBracket, TokenKind::RBracket)
+                    else {
+                        return false;
+                    };
+                    j = after;
+                }
+                TokenKind::Ident => {
+                    let w = self.text_of(t);
+                    if matches!(
+                        w.as_ref(),
+                        "__attribute__" | "__attribute" | "__declspec" | "explicit"
+                    ) || is_macro_like_ident(w.as_ref())
+                    {
+                        j += 1;
+                        if j < end
+                            && self.tokens[j].kind == TokenKind::LParen
+                            && let Some(after) =
+                                self.find_matching_delim(j, TokenKind::LParen, TokenKind::RParen)
+                        {
+                            j = after;
+                        }
+                    } else {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+
     fn extract_parenthesized_callable_name(
         &self,
         start: usize,
         end: usize,
     ) -> Option<(String, ByteSpan)> {
-        // Matches `(foo)` or `(ns::foo)` — pure identifier/qualified-identifier inside parens
-        // used in C/C++ to suppress function-like macro expansion of the function name.
         if start >= end {
             return None;
         }
@@ -3306,24 +4573,31 @@ impl<'a> CParser<'a> {
             return None;
         }
         let span = ByteSpan::new(self.tokens[start].span.start, self.tokens[end - 1].span.end);
-        let raw = self.text.get(span.start..span.end).unwrap_or("");
-        let name = normalize_callable_name(raw);
+        let raw = token_text(self.text, span);
+        let name = normalize_callable_name(raw.as_ref());
         if name.is_empty() || is_dialect_keyword(&name, self.is_cpp()) {
             return None;
         }
         Some((name, span))
     }
 
-    fn extract_fn_returning_fn_ptr(&self, start: usize, end: usize) -> Option<(String, ByteSpan)> {
-        // Look for `ident(` inside `(*ident(params))`.
+    fn extract_fn_returning_fn_ptr(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> Option<(String, ByteSpan, usize, usize)> {
+        // Look for `ident(params)` inside `(*ident(params))`.
         let mut i = start;
         while i + 1 < end {
             if self.tokens[i].kind == TokenKind::Ident
                 && self.tokens[i + 1].kind == TokenKind::LParen
+                && let Some(after) =
+                    self.find_matching_delim(i + 1, TokenKind::LParen, TokenKind::RParen)
+                && after <= end
             {
                 let name = self.text_of(self.tokens[i]).into_owned();
                 if !is_dialect_keyword(&name, self.is_cpp()) {
-                    return Some((name, self.tokens[i].span));
+                    return Some((name, self.tokens[i].span, i + 1, after));
                 }
             }
             i += 1;
@@ -3332,8 +4606,9 @@ impl<'a> CParser<'a> {
     }
 
     /// Extract the callable name immediately preceding its parameter `(` at `p_open`.
-    /// Handles plain names (`foo`), destructors (`~Foo`), operators (`operator==`, `operator()`,
-    /// `operator[]`, `operator new`, `operator bool`), and qualified names (`ns::Cls<T>::bar`).
+    /// Handles plain names (`foo`), destructors (`~Foo`), C++ operators (`operator==`,
+    /// `operator()`, `operator[]`, `operator,`, `operator new`, `operator bool`,
+    /// `operator int(*)(int)`), and qualified names (`ns::Cls<T>::bar`), honoring line splices.
     fn extract_callable_name(
         &self,
         header_start: usize,
@@ -3343,33 +4618,59 @@ impl<'a> CParser<'a> {
             return None;
         }
 
-        // First check if an `operator` keyword appears before `p_open` (possibly qualified
-        // like `ns::Cls::operator==`, `operator()`, `operator[]`, `operator bool`).
-        let mut op_pos: Option<usize> = None;
-        let mut k = p_open;
-        while k > header_start {
-            k -= 1;
-            let t = self.tokens[k];
-            if t.kind == TokenKind::Ident && self.text_of(t).as_ref() == "operator" {
-                op_pos = Some(k);
-                break;
+        // First check if a C++ `operator` keyword appears before `p_open`.
+        if self.is_cpp() {
+            let mut op_pos: Option<usize> = None;
+            let mut k = p_open;
+            while k > header_start {
+                k -= 1;
+                let t = self.tokens[k];
+                if t.kind == TokenKind::Ident && self.text_of(t).as_ref() == "operator" {
+                    op_pos = Some(k);
+                    break;
+                }
+                // Allow `operator,` (Comma immediately after `operator`).
+                if t.kind == TokenKind::Comma {
+                    if k > header_start && self.is_ident(self.tokens[k - 1], "operator") {
+                        continue;
+                    }
+                    break;
+                }
+                // Stop at `)` unless it is `operator ()` (or `operator int(*)(int)`).
+                if t.kind == TokenKind::RParen {
+                    let is_op_call = k == p_open - 1
+                        && k >= header_start + 2
+                        && self.tokens[k - 1].kind == TokenKind::LParen
+                        && self.is_ident(self.tokens[k - 2], "operator");
+                    let is_conv_fn_ptr = k == p_open - 1
+                        && self.tokens[header_start..k]
+                            .iter()
+                            .any(|tok| self.is_ident(*tok, "operator"))
+                        && self.tokens[header_start..k]
+                            .iter()
+                            .any(|tok| tok.kind == TokenKind::Star);
+                    if is_op_call || is_conv_fn_ptr {
+                        continue;
+                    }
+                    break;
+                }
+                if matches!(t.kind, TokenKind::Semi | TokenKind::LBrace) {
+                    break;
+                }
             }
-            // Don't cross unrelated parens/braces unless it's `operator()` or `operator[]`.
-            if matches!(t.kind, TokenKind::Semi | TokenKind::Comma | TokenKind::LBrace) {
-                break;
+            if let Some(op_idx) = op_pos {
+                let qual_start = self.walk_back_qualifier(header_start, op_idx);
+                let span = ByteSpan::new(
+                    self.tokens[qual_start].span.start,
+                    self.tokens[p_open - 1].span.end,
+                );
+                let raw = token_text(self.text, span);
+                let name = normalize_callable_name(raw.as_ref());
+                return Some((name, span, qual_start));
             }
-        }
-        if let Some(op_idx) = op_pos {
-            let qual_start = self.walk_back_qualifier(header_start, op_idx);
-            let span =
-                ByteSpan::new(self.tokens[qual_start].span.start, self.tokens[p_open - 1].span.end);
-            let raw = self.text.get(span.start..span.end).unwrap_or("");
-            let name = normalize_callable_name(raw);
-            return Some((name, span, qual_start));
         }
 
-        // Skip optional template argument list on a template-id function name: `foo<int>(...)`
-        // (rare in declarations, common in specializations `template<> void foo<int>(int)`).
+        // Skip optional template argument list on a template-id function name: `foo<int>(...)`.
         let mut name_end_idx = p_open - 1;
         if matches!(self.tokens[name_end_idx].kind, TokenKind::RAngle | TokenKind::RShift)
             && let Some(ang_open) = self.walk_back_angle_brackets(header_start, name_end_idx)
@@ -3384,20 +4685,18 @@ impl<'a> CParser<'a> {
         }
 
         let mut name_start_idx = name_end_idx;
-        // Destructor `~Foo`
         if name_start_idx > header_start && self.tokens[name_start_idx - 1].kind == TokenKind::Tilde
         {
             name_start_idx -= 1;
         }
-        // Optional nested-name-specifier `ns::Cls<T>::`
         name_start_idx = self.walk_back_qualifier(header_start, name_start_idx);
 
         let span = ByteSpan::new(
             self.tokens[name_start_idx].span.start,
             self.tokens[name_end_idx].span.end,
         );
-        let raw = self.text.get(span.start..span.end).unwrap_or("");
-        let name = normalize_callable_name(raw);
+        let raw = token_text(self.text, span);
+        let name = normalize_callable_name(raw.as_ref());
         if name.is_empty() {
             return None;
         }
@@ -3476,6 +4775,7 @@ impl<'a> CParser<'a> {
                             | TokenKind::StringLit
                             | TokenKind::CharLit
                             | TokenKind::Amp
+                            | TokenKind::AmpAmp
                             | TokenKind::Star
                             | TokenKind::Bang
                             | TokenKind::Op
@@ -3564,7 +4864,7 @@ impl<'a> CParser<'a> {
     }
 
     fn prev_is_operator_kw(&self) -> bool {
-        self.pos > 0 && self.is_ident(self.tokens[self.pos - 1], "operator")
+        self.is_cpp() && self.pos > 0 && self.is_ident(self.tokens[self.pos - 1], "operator")
     }
 
     fn looks_like_knr_params(&self, top_parens: &[(usize, usize)]) -> bool {
@@ -3645,67 +4945,91 @@ impl<'a> CParser<'a> {
     }
 
     fn skip_member_init_list(&mut self) -> Result<(), FileOutcome> {
-        // Consume `:` and advance over member initializers (`x_(x), Base{a, b}`) up to `{` or `;`.
+        // Parse C++ constructor member-initializer grammar:
+        // `:` mem-init (`,` mem-init)* `{`
+        // where each `mem-init` is `qualified_id[<...>] ( '(' ... ')' | '{' ... '}' ) ['...']`.
+        // Tracking when an initializer value is expected ensures a trailing `{ ... }` brace-init
+        // like `S() : x{1} { x = 2; }` is consumed before stopping at the constructor body `{`.
         if self.peek().is_some_and(|t| t.kind == TokenKind::Colon) {
             self.pos += 1;
         }
-        let mut depth = 0usize;
-        let mut angle_depth = 0usize;
-        while let Some(tok) = self.peek() {
-            if depth == 0 && angle_depth == 0 {
+        loop {
+            // Skip preprocessor directives between initializers if any.
+            while let Some(tok) = self.peek() {
+                if matches!(
+                    tok.kind,
+                    TokenKind::PreprocIf { .. }
+                        | TokenKind::PreprocElif { .. }
+                        | TokenKind::PreprocElse
+                        | TokenKind::PreprocEndif
+                ) {
+                    self.try_handle_preproc(tok)?;
+                } else {
+                    break;
+                }
+            }
+            // Consume member/base name (`::` / `ident` / `<...>` / `decltype(...)`).
+            let mut saw_name = false;
+            while let Some(tok) = self.peek() {
                 match tok.kind {
-                    TokenKind::Semi => return Ok(()),
-                    TokenKind::LBrace => {
-                        // Distinguish brace-init `member{val}, next(x) {` from the constructor body `{`!
-                        // If a matching `}` is immediately followed by `,` or `...`, it's a brace-init!
-                        if let Some(after) =
-                            self.find_matching_delim(self.pos, TokenKind::LBrace, TokenKind::RBrace)
-                            && self.tokens.get(after).is_some_and(|t| {
-                                matches!(t.kind, TokenKind::Comma | TokenKind::Ellipsis)
-                            })
-                        {
-                            self.pos = after;
-                            continue;
+                    TokenKind::Ident => {
+                        saw_name = true;
+                        let is_decltype = self.text_of(tok).as_ref() == "decltype";
+                        self.pos += 1;
+                        if is_decltype && self.peek().is_some_and(|t| t.kind == TokenKind::LParen) {
+                            self.skip_balanced(TokenKind::LParen, TokenKind::RParen)?;
                         }
-                        return Ok(());
                     }
-                    _ => {}
+                    TokenKind::ColonColon => {
+                        saw_name = true;
+                        self.pos += 1;
+                    }
+                    TokenKind::LAngle => {
+                        self.skip_angle_brackets()?;
+                    }
+                    TokenKind::LParen | TokenKind::LBrace | TokenKind::Semi | TokenKind::RBrace => {
+                        break;
+                    }
+                    _ => {
+                        self.pos += 1;
+                    }
                 }
             }
-            match tok.kind {
-                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
-                    depth += 1;
-                    if depth > MAX_NESTING_DEPTH {
-                        return Err(FileOutcome::Capped(format!(
-                            "source exceeded maximum C/C++ nesting depth ({MAX_NESTING_DEPTH})"
-                        )));
-                    }
-                }
-                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
-                    depth = depth.saturating_sub(1);
-                }
-                TokenKind::LAngle if depth == 0 => angle_depth += 1,
-                TokenKind::RAngle if depth == 0 => angle_depth = angle_depth.saturating_sub(1),
-                TokenKind::RShift if depth == 0 => angle_depth = angle_depth.saturating_sub(2),
-                _ => {}
+            if !saw_name {
+                return Ok(());
             }
-            self.pos += 1;
+            // Consume the member's initializer `(...)` or `{...}` plus optional pack `...`.
+            match self.peek().map(|t| t.kind) {
+                Some(TokenKind::LParen) => {
+                    self.skip_balanced(TokenKind::LParen, TokenKind::RParen)?;
+                }
+                Some(TokenKind::LBrace) => {
+                    self.skip_balanced(TokenKind::LBrace, TokenKind::RBrace)?;
+                }
+                _ => return Ok(()),
+            }
+            if self.peek().is_some_and(|t| t.kind == TokenKind::Ellipsis) {
+                self.pos += 1;
+            }
+            if self.peek().is_some_and(|t| t.kind == TokenKind::Comma) {
+                self.pos += 1;
+                continue;
+            }
+            return Ok(());
         }
-        Ok(())
     }
 
     /// Skip a `{ ... }` function/method body with preprocessor branch-depth reconciliation.
     ///
-    /// Handles both:
-    /// 1. Conditional braces inside a function body (`#ifdef A \n if (a) { \n #else \n if (b) { \n #endif`), and
-    /// 2. Split function headers (`#ifdef A \n int f(int a) { \n #else \n int f(int b) { \n #endif \n ... }`).
+    /// Enforces `MAX_NESTING_DEPTH` uniformly across `{`, `(`, and `[` nesting, and fails closed
+    /// with `FileOutcome::ParseError` if EOF is reached before the matching `}`.
     fn skip_function_body(&mut self) -> Result<usize, FileOutcome> {
-        let Some(open) = self.peek().filter(|t| t.kind == TokenKind::LBrace) else {
+        let Some(_open) = self.peek().filter(|t| t.kind == TokenKind::LBrace) else {
             return Ok(self.peek().map_or(0, |t| t.span.start));
         };
-        let mut last_end = open.span.end;
         self.pos += 1;
         let mut depth = 1usize;
+        let mut paren_bracket_depth = 0usize;
         let mut body_pp: Vec<(usize, Option<usize>)> = Vec::new();
 
         while let Some(tok) = self.peek() {
@@ -3714,7 +5038,7 @@ impl<'a> CParser<'a> {
                     body_pp.push((depth, None));
                     self.pos += 1;
                 }
-                TokenKind::PreprocElse | TokenKind::PreprocElif => {
+                TokenKind::PreprocElse | TokenKind::PreprocElif { .. } => {
                     self.pos += 1;
                     if let Some((depth_at_if, first_branch_depth)) = body_pp.last_mut() {
                         if first_branch_depth.is_none() {
@@ -3722,8 +5046,6 @@ impl<'a> CParser<'a> {
                         }
                         depth = *depth_at_if;
                     } else if !self.pp_branches.is_empty() {
-                        // Outer `#ifdef` opened the function header `{` before `#else`:
-                        // skip the alternate header through `#endif` and resume shared body!
                         self.skip_preproc_branch_to_endif();
                         self.pp_branches.pop();
                     }
@@ -3741,34 +5063,43 @@ impl<'a> CParser<'a> {
                 TokenKind::PreprocInclude(_)
                 | TokenKind::PreprocDefineObj(_)
                 | TokenKind::PreprocDefineFn(_) => {
-                    // Still extract `#include` and `#define` that appear inside function bodies!
                     self.try_handle_preproc(tok)?;
                 }
                 TokenKind::LBrace => {
                     depth += 1;
-                    if depth > MAX_NESTING_DEPTH {
+                    if depth.saturating_add(paren_bracket_depth) > MAX_NESTING_DEPTH {
                         return Err(FileOutcome::Capped(format!(
                             "source exceeded maximum C/C++ nesting depth ({MAX_NESTING_DEPTH})"
                         )));
                     }
-                    last_end = tok.span.end;
                     self.pos += 1;
                 }
                 TokenKind::RBrace => {
                     depth -= 1;
-                    last_end = tok.span.end;
                     self.pos += 1;
                     if depth == 0 {
-                        return Ok(last_end);
+                        return Ok(tok.span.end);
                     }
                 }
+                TokenKind::LParen | TokenKind::LBracket => {
+                    paren_bracket_depth += 1;
+                    if depth.saturating_add(paren_bracket_depth) > MAX_NESTING_DEPTH {
+                        return Err(FileOutcome::Capped(format!(
+                            "source exceeded maximum C/C++ nesting depth ({MAX_NESTING_DEPTH})"
+                        )));
+                    }
+                    self.pos += 1;
+                }
+                TokenKind::RParen | TokenKind::RBracket => {
+                    paren_bracket_depth = paren_bracket_depth.saturating_sub(1);
+                    self.pos += 1;
+                }
                 _ => {
-                    last_end = tok.span.end;
                     self.pos += 1;
                 }
             }
         }
-        Ok(last_end)
+        Err(FileOutcome::ParseError("unterminated block body at end of file".to_owned()))
     }
 
     fn skip_attributes(&mut self) -> Result<(), FileOutcome> {
@@ -3785,7 +5116,8 @@ impl<'a> CParser<'a> {
             }
             if tok.kind == TokenKind::Ident {
                 match self.text_of(tok).as_ref() {
-                    "__attribute__" | "__attribute" | "__declspec" | "alignas" | "_Alignas" => {
+                    "__attribute__" | "__attribute" | "__declspec" | "alignas" | "_Alignas"
+                    | "__pragma" | "_Pragma" => {
                         self.pos += 1;
                         if self.peek().is_some_and(|t| t.kind == TokenKind::LParen) {
                             self.skip_balanced(TokenKind::LParen, TokenKind::RParen)?;
@@ -3803,57 +5135,79 @@ impl<'a> CParser<'a> {
         }
     }
 
+    /// Consume a C++20 `requires` constraint clause following `[temp.pre]`:
+    /// `requires` primary-constraint ((`&&` | `||`) primary-constraint)*
+    /// where a primary constraint is `requires [(...)] { ... }`, `(...)`, or an optional `!`
+    /// followed by a qualified-id with optional template arguments (stopping strictly before the
+    /// constrained declaration's return type or name, e.g. `requires true T identity(T)`).
     fn skip_requires_clause(&mut self) -> Result<(), FileOutcome> {
         if !self.peek().is_some_and(|t| self.is_ident(t, "requires")) {
             return Ok(());
         }
         self.pos += 1;
-        // Skip constraint expression up to a declaration keyword or `{`/`;`.
-        while let Some(tok) = self.peek() {
+        loop {
+            let Some(tok) = self.peek() else {
+                return Ok(());
+            };
             match tok.kind {
                 TokenKind::LParen => {
                     self.skip_balanced(TokenKind::LParen, TokenKind::RParen)?;
                 }
-                TokenKind::LBrace => {
-                    // `requires(T x) { ... }` expression block vs function body:
-                    // if followed by another token that starts a declaration, consume `{...}`.
-                    self.skip_balanced(TokenKind::LBrace, TokenKind::RBrace)?;
+                TokenKind::Ident if self.text_of(tok).as_ref() == "requires" => {
+                    // Nested `requires`-expression: `requires [(params)] { requirements }`
+                    self.pos += 1;
+                    if self.peek().is_some_and(|t| t.kind == TokenKind::LParen) {
+                        self.skip_balanced(TokenKind::LParen, TokenKind::RParen)?;
+                    }
+                    if self.peek().is_some_and(|t| t.kind == TokenKind::LBrace) {
+                        self.skip_balanced(TokenKind::LBrace, TokenKind::RBrace)?;
+                    }
                 }
-                TokenKind::LAngle => {
-                    self.skip_angle_brackets()?;
+                TokenKind::Bang | TokenKind::ColonColon | TokenKind::Ident => {
+                    if tok.kind == TokenKind::Bang {
+                        self.pos += 1;
+                    }
+                    if self.peek().is_some_and(|t| t.kind == TokenKind::LParen) {
+                        self.skip_balanced(TokenKind::LParen, TokenKind::RParen)?;
+                    } else {
+                        if self.peek().is_some_and(|t| t.kind == TokenKind::ColonColon) {
+                            self.pos += 1;
+                        }
+                        if self.peek().is_some_and(|t| t.kind == TokenKind::Ident) {
+                            self.pos += 1;
+                            if self.peek().is_some_and(|t| t.kind == TokenKind::LAngle) {
+                                self.skip_angle_brackets()?;
+                            }
+                            while self.peek().is_some_and(|t| t.kind == TokenKind::ColonColon) {
+                                self.pos += 1;
+                                if self.peek().is_some_and(|t| self.is_ident(t, "template")) {
+                                    self.pos += 1;
+                                }
+                                if self.peek().is_some_and(|t| t.kind == TokenKind::Ident) {
+                                    self.pos += 1;
+                                    if self.peek().is_some_and(|t| t.kind == TokenKind::LAngle) {
+                                        self.skip_angle_brackets()?;
+                                    }
+                                } else {
+                                    break;
+                                }
+                            }
+                        }
+                    }
                 }
-                TokenKind::Ident
-                    if matches!(
-                        self.text_of(tok).as_ref(),
-                        "class"
-                            | "struct"
-                            | "union"
-                            | "enum"
-                            | "concept"
-                            | "using"
-                            | "typedef"
-                            | "void"
-                            | "auto"
-                            | "bool"
-                            | "int"
-                            | "static"
-                            | "inline"
-                            | "constexpr"
-                            | "consteval"
-                            | "virtual"
-                            | "explicit"
-                            | "extern"
-                            | "template"
-                            | "friend"
-                    ) =>
-                {
-                    return Ok(());
-                }
-                TokenKind::Semi | TokenKind::RBrace => return Ok(()),
-                _ => self.pos += 1,
+                _ => return Ok(()),
             }
+
+            // Continue ONLY if chained by `&&` or `||`.
+            if let Some(next) = self.peek()
+                && (next.kind == TokenKind::AmpAmp
+                    || (next.kind == TokenKind::Op && self.text_of(next).as_ref() == "||"))
+            {
+                self.pos += 1;
+                continue;
+            }
+            return Ok(());
         }
-        Ok(())
     }
 
     fn skip_balanced(
@@ -3883,10 +5237,11 @@ impl<'a> CParser<'a> {
             }
             self.pos += 1;
         }
-        Ok(Some(self.pos))
+        Err(FileOutcome::ParseError("unterminated delimiter at end of file".to_owned()))
     }
 
-    /// Skip balanced `< ... >` (handling C++11 `>>` splitting and nested `(...)`/`[...]`/`{...}`).
+    /// Skip balanced `< ... >` (handling C++11 `>>` splitting, nested `(...)`/`[...]`/`{...}`,
+    /// and unparenthesized comparisons like `template <bool B = 1 < 2>`).
     /// Returns the byte offset right after the closing `>`.
     fn skip_angle_brackets(&mut self) -> Result<Option<usize>, FileOutcome> {
         if !self.peek().is_some_and(|t| t.kind == TokenKind::LAngle) {
@@ -3913,11 +5268,22 @@ impl<'a> CParser<'a> {
                     self.pos += 1;
                 }
                 TokenKind::LAngle if paren_depth == 0 => {
-                    angle_depth += 1;
-                    if angle_depth > MAX_NESTING_DEPTH {
-                        return Err(FileOutcome::Capped(format!(
-                            "source exceeded maximum C/C++ nesting depth ({MAX_NESTING_DEPTH})"
-                        )));
+                    let opens_nested = angle_depth == 0
+                        || (self.pos > 0
+                            && matches!(
+                                self.tokens[self.pos - 1].kind,
+                                TokenKind::Ident
+                                    | TokenKind::ColonColon
+                                    | TokenKind::RAngle
+                                    | TokenKind::RShift
+                            ));
+                    if opens_nested {
+                        angle_depth += 1;
+                        if angle_depth > MAX_NESTING_DEPTH {
+                            return Err(FileOutcome::Capped(format!(
+                                "source exceeded maximum C/C++ nesting depth ({MAX_NESTING_DEPTH})"
+                            )));
+                        }
                     }
                     self.pos += 1;
                 }
@@ -3947,6 +5313,15 @@ impl<'a> CParser<'a> {
     fn skip_to_semi(&mut self) -> Result<Option<usize>, FileOutcome> {
         let mut depth = 0usize;
         while let Some(tok) = self.peek() {
+            if matches!(
+                tok.kind,
+                TokenKind::PreprocInclude(_)
+                    | TokenKind::PreprocDefineObj(_)
+                    | TokenKind::PreprocDefineFn(_)
+            ) {
+                self.try_handle_preproc(tok)?;
+                continue;
+            }
             match tok.kind {
                 TokenKind::Semi if depth == 0 => {
                     self.pos += 1;
@@ -4005,6 +5380,12 @@ impl<'a> CParser<'a> {
     }
 }
 
+struct FnPtrReturnName {
+    name: String,
+    span: ByteSpan,
+    inner_params: Option<(usize, usize)>,
+}
+
 struct CallableInfo {
     kind: EntityKind,
     name: String,
@@ -4012,7 +5393,10 @@ struct CallableInfo {
     modifiers: Vec<String>,
 }
 
-fn collect_data_modifiers(specs: &DeclSpecs, access: Option<&'static str>) -> Vec<String> {
+fn collect_data_modifiers_without_const(
+    specs: &DeclSpecs,
+    access: Option<&'static str>,
+) -> Vec<String> {
     let mut mods = Vec::new();
     if let Some(acc) = access {
         mods.push(acc.to_owned());
@@ -4025,9 +5409,6 @@ fn collect_data_modifiers(specs: &DeclSpecs, access: Option<&'static str>) -> Ve
     }
     if specs.is_inline {
         mods.push("inline".to_owned());
-    }
-    if specs.is_const {
-        mods.push("const".to_owned());
     }
     if specs.is_constexpr {
         mods.push("constexpr".to_owned());
@@ -4056,19 +5437,33 @@ fn push_unique(mods: &mut Vec<String>, value: &str) {
 }
 
 fn normalize_callable_name(raw: &str) -> String {
-    // Collapse internal whitespace (e.g. `operator ==` -> `operator==`, `operator ()` -> `operator()`,
-    // `Cls::\n    method` -> `Cls::method`, preserving a single space for `operator new`,
-    // `operator delete`, `operator bool`).
-    let collapsed = raw
+    // Collapse internal whitespace (`operator ==` -> `operator==`, `Cls::operator ==` ->
+    // `Cls::operator==`, `operator "" _m` -> `operator""_m`, `Cls::\n    method` -> `Cls::method`),
+    // while preserving a single space for `operator new`, `operator delete`, `operator bool`.
+    let mut collapsed = raw
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .replace(":: ", "::")
         .replace(" ::", "::");
-    if let Some(after) = collapsed.strip_prefix("operator ")
-        && after.starts_with(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-    {
-        return format!("operator{after}");
+    // Normalize `operator <punct>` both at string start and after `::`.
+    if let Some(pos) = collapsed.rfind("operator ") {
+        let valid_boundary = pos == 0 || collapsed[..pos].ends_with("::");
+        let after = &collapsed[pos + "operator ".len()..];
+        if valid_boundary && after.starts_with(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+            let mut normalized = String::with_capacity(collapsed.len());
+            normalized.push_str(&collapsed[..pos]);
+            normalized.push_str("operator");
+            normalized.push_str(after);
+            collapsed = normalized;
+        }
+    }
+    // Collapse UDL whitespace `operator"" _m` -> `operator""_m`.
+    if let Some(pos) = collapsed.find("operator\"\" ") {
+        let mut normalized = String::with_capacity(collapsed.len());
+        normalized.push_str(&collapsed[..pos + "operator\"\"".len()]);
+        normalized.push_str(&collapsed[pos + "operator\"\" ".len()..]);
+        collapsed = normalized;
     }
     collapsed
 }
@@ -4079,12 +5474,21 @@ fn is_macro_like_ident(s: &str) -> bool {
         && !s.bytes().any(|b| b.is_ascii_lowercase())
 }
 
+fn is_export_macro_prefix(s: &str) -> bool {
+    is_macro_like_ident(s)
+        || s.starts_with("_Py_")
+        || s.ends_with("_API")
+        || s.ends_with("_EXPORT")
+        || s.ends_with("_LOCAL")
+        || s.ends_with("_VISIBILITY")
+}
+
 fn is_post_param_qualifier(s: &str) -> bool {
     matches!(s, "const" | "volatile" | "noexcept" | "override" | "final" | "requires" | "throw")
 }
 
-fn is_non_callable_keyword(s: &str) -> bool {
-    matches!(
+fn is_non_callable_keyword(s: &str, is_cpp: bool) -> bool {
+    let c_non_callable = matches!(
         s,
         "if" | "else"
             | "for"
@@ -4095,19 +5499,27 @@ fn is_non_callable_keyword(s: &str) -> bool {
             | "return"
             | "sizeof"
             | "alignof"
-            | "decltype"
             | "typeof"
             | "__typeof__"
             | "static_assert"
             | "_Static_assert"
-            | "catch"
-            | "throw"
-            | "delete"
-            | "new"
-            | "co_return"
-            | "co_await"
-            | "co_yield"
-    )
+            | "_Atomic"
+    );
+    let cpp_only_non_callable = is_cpp
+        && matches!(
+            s,
+            "decltype"
+                | "catch"
+                | "throw"
+                | "delete"
+                | "new"
+                | "co_return"
+                | "co_await"
+                | "co_yield"
+                | "requires"
+                | "noexcept"
+        );
+    c_non_callable || cpp_only_non_callable
 }
 
 fn is_dialect_keyword(s: &str, is_cpp: bool) -> bool {
@@ -4692,5 +6104,546 @@ int using(int class) { return class; }
             .collect();
         assert_eq!(fields, vec!["class", "private", "namespace", "template"]);
         assert!(s.entities.iter().any(|e| e.kind == EntityKind::Function && e.name == "using"));
+    }
+
+    #[test]
+    fn nested_if_zero_inside_ifdef_preserves_outer_branch_and_parentage() {
+        // Review A A1: nested `#if 0 ... #else ... #endif` inside `#ifdef A` must keep
+        // outer conditionals balanced so `after()` stays a file-level function.
+        let src = r"
+#ifdef A
+struct S {
+#if 0
+int hidden;
+#else
+int live;
+#endif
+#else
+struct S {
+#endif
+int value;
+};
+int after();
+";
+        let s = extract(StructureLanguage::Cpp, src);
+        let structs: Vec<_> =
+            s.entities.iter().enumerate().filter(|(_, e)| e.kind == EntityKind::Struct).collect();
+        assert_eq!(structs.len(), 1, "entities: {:?}", s.entities);
+        let (s_idx, s_ent) = structs[0];
+        assert_eq!(s_ent.name, "S");
+        assert_eq!(s_ent.parent, None);
+        assert!(src[s_ent.byte_span.start..s_ent.byte_span.end].ends_with("};"));
+
+        let fields: Vec<(&str, Option<usize>)> = s
+            .entities
+            .iter()
+            .filter(|e| e.kind == EntityKind::Field)
+            .map(|e| (e.name.as_str(), e.parent))
+            .collect();
+        assert_eq!(fields, vec![("live", Some(s_idx)), ("value", Some(s_idx))]);
+
+        let after = s.entities.iter().find(|e| e.name == "after").expect("after function");
+        assert_eq!(after.kind, EntityKind::Function);
+        assert_eq!(after.parent, None);
+
+        // Same nested `#if 0 ... #else ... #endif` inside a split function body.
+        let fn_src = r"
+#ifdef A
+int f(int x) {
+#if 0
+    int dead = 1;
+#else
+    int live = 2;
+#endif
+#else
+int f(int x, int y) {
+#endif
+    return x;
+}
+void g(void) {}
+";
+        let fs = extract(StructureLanguage::C, fn_src);
+        let names: Vec<&str> = fs.entities.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["f", "g"]);
+    }
+
+    #[test]
+    fn fails_closed_on_truncated_eof_delimiters_strings_and_declarations() {
+        // Review A A2: unterminated scopes, function bodies, strings, and declarations fail closed.
+        for (lang, bad) in [
+            (StructureLanguage::C, "typedef struct { int x;"),
+            (StructureLanguage::C, "int f(void) {"),
+            (StructureLanguage::C, "const char *s = \"unterminated"),
+            (StructureLanguage::Cpp, "const char c = 'x"),
+            (StructureLanguage::C, "typedef int A, B"),
+            (StructureLanguage::C, "const int A = 1, B = 2"),
+            (StructureLanguage::Cpp, "namespace a { int x;"),
+            (StructureLanguage::Cpp, "void f(int a"),
+        ] {
+            let outcome = CCppExtractor.extract(lang, bad.as_bytes(), &ExtractionLimits::default());
+            assert!(
+                matches!(outcome, FileOutcome::ParseError(_)),
+                "expected ParseError for `{bad}`, got {outcome:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn c_mode_skips_cpp_only_cplusplus_guards_while_keeping_extern_c_and_trailing_decls() {
+        // Review A A4: C mode skips C++ wrapper arms inside `#ifdef __cplusplus` and
+        // `#ifndef __cplusplus ... #else ... #endif` without losing declarations after `#endif`.
+        let src = r"
+int f(void);
+#ifdef __cplusplus
+namespace helper { void g(); }
+#endif
+#ifndef __cplusplus
+int c_branch(void);
+#else
+namespace helper2 { class Y {}; }
+#endif
+int after(void);
+";
+        let s = extract(StructureLanguage::C, src);
+        let names: Vec<&str> = s.entities.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["f", "c_branch", "after"]);
+    }
+
+    #[test]
+    fn separates_record_tags_from_by_value_fields_vars_and_brace_initializers() {
+        // Review A A6 & Sub1-B1/B5/Sub2-#12.
+        let c_src = r"
+struct Node { int x; };
+union U { int y; };
+struct Outer {
+    struct Node node;
+    union U u;
+    int tail;
+};
+extern const struct Node n;
+";
+        let cs = extract(StructureLanguage::C, c_src);
+        let outer_idx = cs
+            .entities
+            .iter()
+            .position(|e| e.kind == EntityKind::Struct && e.name == "Outer")
+            .expect("Outer");
+        let fields: Vec<&str> = cs
+            .entities
+            .iter()
+            .filter(|e| e.kind == EntityKind::Field && e.parent == Some(outer_idx))
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(fields, vec!["node", "u", "tail"]);
+        assert!(cs.entities.iter().any(|e| e.kind == EntityKind::Constant && e.name == "n"));
+
+        let cpp_src = r#"
+struct Foo { int a; };
+struct Foo x{1};
+class FMT_SO_VISIBILITY("default") format_error : public std::runtime_error {
+public:
+    FMT_CONSTEXPR format_error() {}
+};
+template <typename T>
+struct OuterTpl<T>::Inner {
+    int k;
+};
+"#;
+        let cpps = extract(StructureLanguage::Cpp, cpp_src);
+        assert!(!cpps.entities.iter().any(|e| e.kind == EntityKind::Struct && e.name == "x"));
+        let fe_idx = cpps
+            .entities
+            .iter()
+            .position(|e| e.kind == EntityKind::Class && e.name == "format_error")
+            .expect("format_error");
+        assert!(cpps.relations.iter().any(|r| {
+            r.kind == RelationKind::Inherits
+                && r.source == Some(fe_idx)
+                && r.target == "std::runtime_error"
+        }));
+        assert!(cpps.entities.iter().any(|e| {
+            e.kind == EntityKind::Constructor
+                && e.name == "format_error"
+                && e.parent == Some(fe_idx)
+        }));
+        assert!(
+            cpps.entities
+                .iter()
+                .any(|e| e.kind == EntityKind::Struct && e.name == "OuterTpl<T>::Inner")
+        );
+    }
+
+    #[test]
+    fn handles_callables_typedefs_rvalue_refs_trailing_attrs_and_c_keywords() {
+        // Review A A7 & Sub1 B2/B3/H1/H5/H9/M3 & Sub2 #8/#9/#13.
+        let c_src = r"
+typedef void handler(void *context);
+static _Atomic(int) counter;
+int first(void), second(void);
+void (*signal(int n, void (*cb)(int)))(int);
+int (*get_arr(int n))[4];
+int new(void);
+int catch(void);
+int noexcept(void);
+int my_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+int my_api(const char *fmt, ...) Py_GCC_ATTRIBUTE((format(printf, 1, 2)));
+typedef int operator;
+operator add_vals(int a, int b) { return a + b; }
+struct S {
+    const TYPE_MACRO(int) my_field;
+    int last_digit FMT_ZMIJ_DEFAULT(0);
+};
+";
+        let cs = extract(StructureLanguage::C, c_src);
+        let aliases: Vec<&str> = cs
+            .entities
+            .iter()
+            .filter(|e| e.kind == EntityKind::TypeAlias)
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(aliases, vec!["handler", "operator"]);
+
+        let fns: Vec<&str> = cs
+            .entities
+            .iter()
+            .filter(|e| e.kind == EntityKind::Function)
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(
+            fns,
+            vec![
+                "first",
+                "second",
+                "signal",
+                "get_arr",
+                "new",
+                "catch",
+                "noexcept",
+                "my_printf",
+                "my_api",
+                "add_vals",
+            ]
+        );
+        // No phantom constant `fmt` or phantom function `_Atomic`.
+        assert!(!cs.entities.iter().any(|e| e.name == "fmt" || e.name == "_Atomic"));
+        let s_idx = cs.entities.iter().position(|e| e.name == "S").expect("S");
+        let s_fields: Vec<&str> = cs
+            .entities
+            .iter()
+            .filter(|e| e.kind == EntityKind::Field && e.parent == Some(s_idx))
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(s_fields, vec!["my_field", "last_digit"]);
+
+        let cpp_src = r#"
+typedef int FnNoexcept(int) noexcept;
+void take_rval(std::string&& s);
+void take_const_rval(const std::string&&);
+struct M {
+    M(M&&);
+    void push(int&& x);
+    void f(), g();
+    operator bool() const;
+    friend bool operator==(const M&, const M&) { return true; }
+    M& operator,(int x) { return *this; }
+    operator int(*)(int)() { return nullptr; }
+    int real_field;
+};
+namespace ns { void free_fn(); void foo(int); }
+void ns::free_fn() {}
+void ns::foo(int x) {}
+decltype(M::operator+(a)) real_func(int x) { return 0; }
+bool M::operator == (const M&) const { return true; }
+long double operator "" _m(long double v) { return v; }
+"#;
+        let cpps = extract(StructureLanguage::Cpp, cpp_src);
+        assert!(
+            cpps.entities.iter().any(|e| e.kind == EntityKind::TypeAlias && e.name == "FnNoexcept")
+        );
+        assert!(
+            cpps.entities.iter().any(|e| e.kind == EntityKind::Function && e.name == "take_rval")
+        );
+        assert!(
+            cpps.entities
+                .iter()
+                .any(|e| e.kind == EntityKind::Function && e.name == "take_const_rval")
+        );
+        let m_idx = cpps.entities.iter().position(|e| e.name == "M").expect("M");
+        assert!(cpps.entities.iter().any(|e| {
+            e.kind == EntityKind::Constructor && e.name == "M" && e.parent == Some(m_idx)
+        }));
+        assert!(cpps.entities.iter().any(|e| {
+            e.kind == EntityKind::Method && e.name == "push" && e.parent == Some(m_idx)
+        }));
+        assert!(
+            cpps.entities.iter().any(|e| {
+                e.kind == EntityKind::Method && e.name == "f" && e.parent == Some(m_idx)
+            })
+        );
+        assert!(
+            cpps.entities.iter().any(|e| {
+                e.kind == EntityKind::Method && e.name == "g" && e.parent == Some(m_idx)
+            })
+        );
+        assert!(cpps.entities.iter().any(|e| {
+            e.kind == EntityKind::Method && e.name == "operator bool" && e.parent == Some(m_idx)
+        }));
+        assert!(cpps.entities.iter().any(|e| {
+            e.kind == EntityKind::Function
+                && e.name == "operator=="
+                && e.modifiers.iter().any(|m| m == "friend")
+        }));
+        assert!(cpps.entities.iter().any(|e| {
+            e.kind == EntityKind::Method && e.name == "operator," && e.parent == Some(m_idx)
+        }));
+        assert!(cpps.entities.iter().any(|e| {
+            e.kind == EntityKind::Field && e.name == "real_field" && e.parent == Some(m_idx)
+        }));
+        // Out-of-line namespace functions stay `Function` (and `void ns::foo(int)` is not a ctor).
+        assert!(cpps.entities.iter().any(|e| {
+            e.kind == EntityKind::Function
+                && e.name == "ns::free_fn"
+                && e.modifiers.iter().any(|m| m == "out_of_line")
+        }));
+        assert!(
+            cpps.entities.iter().any(|e| { e.kind == EntityKind::Function && e.name == "ns::foo" })
+        );
+        assert!(
+            cpps.entities.iter().any(|e| e.kind == EntityKind::Function && e.name == "real_func")
+        );
+        assert!(
+            cpps.entities.iter().any(|e| e.kind == EntityKind::Method && e.name == "M::operator==")
+        );
+        assert!(
+            cpps.entities
+                .iter()
+                .any(|e| e.kind == EntityKind::Function && e.name == "operator\"\"_m")
+        );
+    }
+
+    #[test]
+    fn handles_requires_clauses_template_comparisons_ctor_brace_init_and_try_blocks() {
+        // Review A A8, A9 & Sub1 B4/B6/H3/H10/M2 & Sub2 #1/#4/#7/#11.
+        let src = r"
+template<class T> requires true T identity(T value) { return value; }
+int after();
+
+template<int N> struct B {};
+struct C : B<(1 < 2)> {};
+
+template <bool B = 1 < 2> struct TplLt { int v; };
+
+template <typename T>
+T f_trail(T x) requires requires(T a) { a + a; } {
+    return x;
+}
+
+struct S {
+    int x;
+    S() : x{1} {
+        x = 2;
+    }
+};
+
+int try_fn(int v) try {
+    return v;
+} catch (...) {
+    return 0;
+}
+int after_try(int a) { return a; }
+
+struct InlineRet { int r; } make_inline(void) {
+    struct InlineRet d = {1};
+    return d;
+}
+int after_inline(void) { return 0; }
+";
+        let s = extract(StructureLanguage::Cpp, src);
+        let id = s.entities.iter().find(|e| e.name == "identity").expect("identity");
+        assert_eq!(id.kind, EntityKind::Function);
+        let after = s.entities.iter().find(|e| e.name == "after").expect("after");
+        assert!(!after.modifiers.iter().any(|m| m == "template"));
+        assert!(after.byte_span.start > id.byte_span.end);
+
+        let c_idx = s.entities.iter().position(|e| e.name == "C").expect("C");
+        assert!(s.relations.iter().any(|r| {
+            r.kind == RelationKind::Inherits && r.source == Some(c_idx) && r.target == "B<(1 < 2)>"
+        }));
+        assert!(s.entities.iter().any(|e| e.kind == EntityKind::Struct && e.name == "TplLt"));
+
+        let f_trail = s.entities.iter().find(|e| e.name == "f_trail").expect("f_trail");
+        assert!(src[f_trail.byte_span.start..f_trail.byte_span.end].contains("return x;"));
+
+        let ctor = s
+            .entities
+            .iter()
+            .find(|e| e.kind == EntityKind::Constructor && e.name == "S")
+            .expect("S ctor");
+        assert!(src[ctor.byte_span.start..ctor.byte_span.end].contains("x = 2;"));
+
+        let try_fn = s.entities.iter().find(|e| e.name == "try_fn").expect("try_fn");
+        assert!(src[try_fn.byte_span.start..try_fn.byte_span.end].contains("return 0;"));
+        assert!(s.entities.iter().any(|e| e.name == "after_try"));
+        assert!(s.entities.iter().any(|e| e.name == "InlineRet"));
+        assert!(s.entities.iter().any(|e| e.name == "make_inline"));
+        assert!(s.entities.iter().any(|e| e.name == "after_inline"));
+    }
+
+    #[test]
+    fn handles_line_splices_in_names_includes_and_block_comments() {
+        // Review A A11 & Sub1-H8.
+        let src =
+            "#inc\\\nlude <std\\\nio.h>\n/* comment *\\\n/ int do_\\\nwork(void) { return 0; }\n";
+        let s = extract(StructureLanguage::C, src);
+        let imports: Vec<&str> = s.relations.iter().map(|r| r.target.as_str()).collect();
+        assert_eq!(imports, vec!["<stdio.h>"]);
+        let fn_ent = s.entities.iter().find(|e| e.kind == EntityKind::Function).expect("do_work");
+        assert_eq!(fn_ent.name, "do_work");
+    }
+
+    #[test]
+    fn handles_c_const_pointers_modifiers_anonymous_fields_and_initializer_includes() {
+        // Review A A14 & Sub1 H2/H7/M4.
+        let c_src = r#"
+const int *mutable_ptr;
+int *const const_ptr = 0;
+const int plain_const = 42;
+struct O {
+    int regular;
+    struct { int x; } inner;
+};
+static const unsigned char table[] = {
+#include "tab.h"
+    0
+};
+"#;
+        let cs = extract(StructureLanguage::C, c_src);
+        let consts: Vec<&str> = cs
+            .entities
+            .iter()
+            .filter(|e| e.kind == EntityKind::Constant)
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(consts, vec!["const_ptr", "plain_const", "table"]);
+        let cp = cs.entities.iter().find(|e| e.name == "const_ptr").expect("const_ptr");
+        assert!(cp.modifiers.iter().any(|m| m == "const"));
+
+        let o_idx = cs.entities.iter().position(|e| e.name == "O").expect("O");
+        let o_fields: Vec<(&str, &[String])> = cs
+            .entities
+            .iter()
+            .filter(|e| e.kind == EntityKind::Field && e.parent == Some(o_idx))
+            .map(|e| (e.name.as_str(), e.modifiers.as_slice()))
+            .collect();
+        // `x` is NOT promoted as a sibling of `inner` on `O`, and C fields carry no `"public"`.
+        assert_eq!(o_fields.len(), 2);
+        assert_eq!(o_fields[0].0, "regular");
+        assert!(!o_fields[0].1.iter().any(|m| m == "public"));
+        assert_eq!(o_fields[1].0, "inner");
+        assert!(
+            cs.relations.iter().any(|r| r.kind == RelationKind::Imports && r.target == "tab.h")
+        );
+
+        // Sub1-H2: RHS template `<A, B>` comma must not emit phantom constants.
+        let cpp_src = r"
+struct S {
+    static int const kC = 1;
+    static constexpr int value = helper<A, B>::value;
+};
+";
+        let cpps = extract(StructureLanguage::Cpp, cpp_src);
+        let cpp_consts: Vec<&str> = cpps
+            .entities
+            .iter()
+            .filter(|e| e.kind == EntityKind::Constant)
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(cpp_consts, vec!["kC", "value"]);
+    }
+
+    #[test]
+    fn enforces_uniform_body_nesting_limit_budget_caps_and_linear_malformed_record_recovery() {
+        // Review A A13: 300 nested parens inside a function body must be capped atomically.
+        let deep_parens =
+            format!("int f(void) {{ return {}0{}; }}\n", "(".repeat(300), ")".repeat(300));
+        let outcome = CCppExtractor.extract(
+            StructureLanguage::C,
+            deep_parens.as_bytes(),
+            &ExtractionLimits::default(),
+        );
+        assert!(matches!(outcome, FileOutcome::Capped(_)), "got {outcome:?}");
+
+        // Review A A13: tiny entity budget caps long typedef / field / namespace lists atomically.
+        let tiny_limits = ExtractionLimits::default().with_per_file_limits(2, 10);
+        let many_typedefs = "typedef int a, b, c, d, e;\n";
+        assert!(matches!(
+            CCppExtractor.extract(StructureLanguage::C, many_typedefs.as_bytes(), &tiny_limits),
+            FileOutcome::Capped(_)
+        ));
+        let many_ns = "namespace a::b::c::d {}\n";
+        assert!(matches!(
+            CCppExtractor.extract(StructureLanguage::Cpp, many_ns.as_bytes(), &tiny_limits),
+            FileOutcome::Capped(_)
+        ));
+
+        // Sub2-#3: anonymous `typedef struct : Base {};` must not corrupt relations of later entities.
+        let anon_base = "typedef struct : Base {}; void unrelated() {}\n";
+        let s = extract(StructureLanguage::Cpp, anon_base);
+        assert_eq!(s.entities.len(), 1);
+        assert_eq!(s.entities[0].name, "unrelated");
+        assert!(s.relations.is_empty(), "orphaned relation leaked: {:?}", s.relations);
+
+        // Sub2-#1: malformed `struct a:<;` and `struct a:}` stay linear (never quadratic).
+        let mal_semi = "struct a:<;".repeat(2000);
+        let _ = CCppExtractor.extract(
+            StructureLanguage::Cpp,
+            mal_semi.as_bytes(),
+            &ExtractionLimits::default(),
+        );
+        let mal_brace = "struct a:}".repeat(2000);
+        let _ = CCppExtractor.extract(
+            StructureLanguage::Cpp,
+            mal_brace.as_bytes(),
+            &ExtractionLimits::default(),
+        );
+
+        // Sub2-#16: C mode does not lex `R"(..."` as raw string, and `#warning don't \` stays sane.
+        let c_raw_and_warn = "#define R \"p\"\nconst char *s = R\"(abc\";\n#warning don't \\\nstill warning\nint ok(void) { return 0; }\n";
+        let cs = extract(StructureLanguage::C, c_raw_and_warn);
+        assert!(cs.entities.iter().any(|e| e.kind == EntityKind::Function && e.name == "ok"));
+
+        // Pass 4 corpus regressions: chained `Py_DEPRECATED` + `PyAPI_FUNC`, ALL_CAPS function
+        // returning `struct`, `PyAPI_DATA(const T)` vs `PyAPI_DATA(const T *)`, and `__pragma`.
+        let cpython_idioms = r"
+#ifdef _MSC_VER
+__pragma(warning(push))
+#endif
+Py_DEPRECATED(3.16) PyAPI_FUNC(PyObject *) PyGen_New(PyFrameObject *);
+PyAPI_DATA(const unsigned int) _Py_ctype_table[256];
+PyAPI_DATA(const struct _frozen *) PyImport_FrozenModules;
+static struct sipkey
+ENTROPY_DEBUG(const char *label, struct sipkey entropy_128) {
+    return entropy_128;
+}
+#ifdef _MSC_VER
+__pragma(warning(pop))
+#endif
+";
+        let ci = extract(StructureLanguage::C, cpython_idioms);
+        assert!(
+            ci.entities.iter().any(|e| e.kind == EntityKind::Function && e.name == "PyGen_New")
+        );
+        assert!(
+            ci.entities.iter().any(|e| e.kind == EntityKind::Function && e.name == "ENTROPY_DEBUG")
+        );
+        assert!(!ci.entities.iter().any(|e| e.kind == EntityKind::Struct && e.name == "sipkey"));
+        assert!(
+            ci.entities
+                .iter()
+                .any(|e| e.kind == EntityKind::Constant && e.name == "_Py_ctype_table")
+        );
+        assert!(
+            !ci.entities.iter().any(|e| e.name == "PyImport_FrozenModules" || e.name == "_frozen")
+        );
     }
 }

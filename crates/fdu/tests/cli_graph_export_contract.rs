@@ -123,6 +123,28 @@ fn extract_graph_polyglot_covers_python_js_jsx_ts_tsx_rust_and_lean() {
         BTreeSet::from(["fdu-c-cpp", "fdu-lean", "oxc-js-ts", "ruff-python", "syn-rust"])
     );
 
+    // Unfiltered export advertises every compiled-in dialect in `inventory.scope.languages`.
+    let scope_langs: BTreeSet<&str> = doc["inventory"]["scope"]["languages"]
+        .as_array()
+        .expect("scope.languages")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(
+        scope_langs,
+        BTreeSet::from([
+            "c",
+            "cpp",
+            "javascript",
+            "jsx",
+            "lean",
+            "python",
+            "rust",
+            "tsx",
+            "typescript",
+        ])
+    );
+
     let nodes = doc["nodes"].as_array().expect("nodes");
     let entity_langs: BTreeSet<&str> = nodes
         .iter()
@@ -161,7 +183,60 @@ fn extract_graph_polyglot_covers_python_js_jsx_ts_tsx_rust_and_lean() {
     assert_eq!(fdoc["summary"]["coverage"]["admitted_files"], Value::from(2));
     assert_eq!(fdoc["summary"]["coverage"]["inapplicable_files"], Value::from(10));
 
-    // `.h` disambiguation respects `--graph-lang=c` vs `--graph-lang=cpp` cleanly.
+    // `.h` disambiguation respects `--graph-lang=c` vs `--graph-lang=cpp` with exact file,
+    // entity, parent, language, span, and edge tuples in both JSON and JSONL encodings.
+    let extract_tuples = |nodes: &[Value], edges: &[Value]| {
+        let mut file_by_key = std::collections::HashMap::new();
+        for n in nodes {
+            if n["kind"] == "file" {
+                file_by_key.insert(
+                    n["key"].as_str().expect("file key").to_owned(),
+                    n["path"].as_str().expect("file path").to_owned(),
+                );
+            }
+        }
+        let mut path_by_source = file_by_key.clone();
+        for n in nodes {
+            if n["kind"] != "dir" && n["kind"] != "file" {
+                let fk = n["file"].as_str().expect("entity file");
+                if let Some(p) = file_by_key.get(fk) {
+                    path_by_source
+                        .insert(n["key"].as_str().expect("entity key").to_owned(), p.clone());
+                }
+            }
+        }
+        let mut ent: Vec<(String, String, String, String, bool)> = nodes
+            .iter()
+            .filter(|n| n["kind"] != "dir" && n["kind"] != "file")
+            .map(|n| {
+                let fk = n["file"].as_str().expect("entity file");
+                let has_parent = n["parent"].as_str().is_some_and(|p| p != fk);
+                (
+                    file_by_key.get(fk).cloned().unwrap_or_default(),
+                    n["kind"].as_str().expect("entity kind").to_owned(),
+                    n["name"].as_str().expect("entity name").to_owned(),
+                    n["language"].as_str().expect("entity language").to_owned(),
+                    has_parent,
+                )
+            })
+            .collect();
+        ent.sort();
+        let mut ed: Vec<(String, String, String, String)> = edges
+            .iter()
+            .map(|e| {
+                let src = e["source"].as_str().expect("edge source");
+                (
+                    path_by_source.get(src).cloned().unwrap_or_default(),
+                    e["kind"].as_str().expect("edge kind").to_owned(),
+                    e["target"].as_str().expect("edge target").to_owned(),
+                    e["language"].as_str().expect("edge language").to_owned(),
+                )
+            })
+            .collect();
+        ed.sort();
+        (ent, ed)
+    };
+
     let c_only = Command::new(fdu_bin())
         .args(["--cache=off", "--extract=graph", "--graph-lang=c", "--format=json"])
         .arg(dir.path())
@@ -171,6 +246,20 @@ fn extract_graph_polyglot_covers_python_js_jsx_ts_tsx_rust_and_lean() {
     let cdoc: Value = serde_json::from_slice(&c_only.stdout).expect("c-only json");
     assert_eq!(cdoc["summary"]["coverage"]["admitted_files"], Value::from(2));
     assert_eq!(cdoc["summary"]["coverage"]["inapplicable_files"], Value::from(10));
+    let (c_ents, c_edges) = extract_tuples(
+        cdoc["nodes"].as_array().expect("c nodes"),
+        cdoc["edges"].as_array().expect("c edges"),
+    );
+    assert_eq!(
+        c_ents,
+        vec![
+            ("c_api.h".into(), "function".into(), "c_api_init".into(), "c".into(), false),
+            ("core.c".into(), "field".into(), "x".into(), "c".into(), true),
+            ("core.c".into(), "function".into(), "vec_sum".into(), "c".into(), false),
+            ("core.c".into(), "struct".into(), "Vec2".into(), "c".into(), false),
+        ]
+    );
+    assert_eq!(c_edges, vec![("core.c".into(), "imports".into(), "<stdint.h>".into(), "c".into())]);
 
     let cpp_only = Command::new(fdu_bin())
         .args(["--cache=off", "--extract=graph", "--graph-lang=cpp", "--format=json"])
@@ -181,6 +270,86 @@ fn extract_graph_polyglot_covers_python_js_jsx_ts_tsx_rust_and_lean() {
     let cppdoc: Value = serde_json::from_slice(&cpp_only.stdout).expect("cpp-only json");
     assert_eq!(cppdoc["summary"]["coverage"]["admitted_files"], Value::from(2));
     assert_eq!(cppdoc["summary"]["coverage"]["inapplicable_files"], Value::from(10));
+    let (cpp_ents, cpp_edges) = extract_tuples(
+        cppdoc["nodes"].as_array().expect("cpp nodes"),
+        cppdoc["edges"].as_array().expect("cpp edges"),
+    );
+    assert_eq!(
+        cpp_ents,
+        vec![
+            ("cpp_api.h".into(), "class".into(), "Service".into(), "cpp".into(), true),
+            ("cpp_api.h".into(), "method".into(), "run".into(), "cpp".into(), true),
+            ("cpp_api.h".into(), "namespace".into(), "engine".into(), "cpp".into(), false),
+            ("service.cpp".into(), "method".into(), "Service::run".into(), "cpp".into(), true),
+            ("service.cpp".into(), "namespace".into(), "engine".into(), "cpp".into(), false),
+        ]
+    );
+    assert_eq!(
+        cpp_edges,
+        vec![
+            ("cpp_api.h".into(), "imports".into(), "<string>".into(), "cpp".into()),
+            ("cpp_api.h".into(), "inherits".into(), "Base".into(), "cpp".into()),
+            ("service.cpp".into(), "imports".into(), "cpp_api.h".into(), "cpp".into()),
+        ]
+    );
+
+    // JSONL encoding matches the exact C++-only tuples.
+    let cpp_jsonl = Command::new(fdu_bin())
+        .args(["--cache=off", "--extract=graph", "--graph-lang=cpp", "--format=jsonl"])
+        .arg(dir.path())
+        .output()
+        .expect("run cpp-only jsonl");
+    assert!(cpp_jsonl.status.success());
+    let mut j_nodes = Vec::new();
+    let mut j_edges = Vec::new();
+    for line in String::from_utf8_lossy(&cpp_jsonl.stdout).lines() {
+        let rec: Value = serde_json::from_str(line).expect("jsonl line");
+        match rec["record"].as_str() {
+            Some("node") => j_nodes.push(rec["node"].clone()),
+            Some("edge") => j_edges.push(rec["edge"].clone()),
+            _ => {}
+        }
+    }
+    assert_eq!(extract_tuples(&j_nodes, &j_edges), (cpp_ents, cpp_edges));
+}
+
+#[cfg(feature = "structure")]
+#[test]
+fn extract_graph_fails_closed_on_truncated_c_and_cpp_eof() {
+    for (filename, content) in [
+        ("broken_struct.h", "typedef struct { int x;"),
+        ("broken_fn.c", "int f(void) {"),
+        ("broken_str.cpp", "const char *s = \"unterminated"),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join(filename), content).expect("write malformed file");
+
+        let out = Command::new(fdu_bin())
+            .args(["--cache=off", "--extract=graph", "--format=json"])
+            .arg(dir.path())
+            .output()
+            .expect("run malformed graph");
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit 2 on {filename}, stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let doc: Value = serde_json::from_slice(&out.stdout).expect("valid json");
+        assert_eq!(doc["summary"]["complete"], Value::Bool(false));
+        assert_eq!(doc["summary"]["coverage"]["admitted_files"], Value::from(0));
+        assert_eq!(doc["summary"]["coverage"]["unreliable_files"], Value::from(1));
+        assert_eq!(doc["summary"]["coverage"]["units"][0]["entities"], Value::from(0));
+        assert_eq!(doc["summary"]["coverage"]["units"][0]["relations"], Value::from(0));
+        let leaked_entities = doc["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .filter(|n| n["kind"] != "dir" && n["kind"] != "file")
+            .count();
+        assert_eq!(leaked_entities, 0, "{filename} leaked entities");
+        assert_eq!(doc["edges"].as_array().expect("edges").len(), 0, "{filename} leaked edges");
+    }
 }
 
 #[cfg(not(feature = "structure"))]

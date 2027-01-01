@@ -157,6 +157,10 @@ impl StructureLanguage {
     /// Uses the final extension first so dialect distinctions (`.jsx` vs `.js`, `.tsx` vs
     /// `.ts`, `.pyi` vs `.py`) are preserved faithfully, falling back to `file_type` for
     /// extensionless files such as shebang scripts.
+    ///
+    /// By extension alone, `.h` maps to [`StructureLanguage::C`]; prepared graph export
+    /// (`PreparedCapture::write_graph`) disambiguates `.h` between [`StructureLanguage::C`]
+    /// and [`StructureLanguage::Cpp`] from verified source bytes instead.
     pub fn from_path_and_type(path: &Path, file_type: &str) -> Option<Self> {
         if let Some(lang) = Self::from_path_extension(path) {
             return Some(lang);
@@ -190,13 +194,13 @@ pub enum EntityKind {
     Class,
     /// Interface declaration (TypeScript `interface`).
     Interface,
-    /// Trait declaration (Rust `trait`).
+    /// Trait or concept declaration (Rust `trait`, C++20 `concept`).
     Trait,
     /// Struct or Lean `structure` declaration.
     Struct,
     /// Enum or Lean `inductive` declaration.
     Enum,
-    /// Union declaration (Rust `union`).
+    /// Union declaration (Rust, C, and C++ `union`).
     Union,
     /// Type alias declaration (`type`, `abbrev`, PEP 695 `type`).
     TypeAlias,
@@ -264,9 +268,9 @@ impl fmt::Display for EntityKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum RelationKind {
-    /// Module or symbol import (`import`, `from ... import`, `use`).
+    /// Module or header import (`import`, `from ... import`, `use`, `#include`).
     Imports,
-    /// Class or interface inheritance (`extends`, Python class bases).
+    /// Class, struct, or interface inheritance (`extends`, Python/C++ base classes).
     Inherits,
     /// Trait or interface implementation (`implements`, `impl Trait for Type`).
     Implements,
@@ -421,7 +425,11 @@ pub struct ExtractionLimits {
     pub max_entities_per_file: usize,
     /// Maximum relations admitted from a single file (default: 10,000).
     pub max_relations_per_file: usize,
-    /// Maximum source files extracted in one export (default: 100,000).
+    /// Maximum candidate source files attempted in one export (default: 100,000).
+    ///
+    /// Counts candidate read attempts, including ambiguous `.h` headers read for C-versus-C++
+    /// dialect classification that are subsequently marked `inapplicable` under a single-dialect
+    /// filter.
     pub max_total_files: usize,
     /// Maximum cumulative entities across one export (default: 2,000,000).
     pub max_total_entities: usize,
@@ -559,7 +567,8 @@ impl StructureRegistry {
     /// Create a registry populated with all compiled-in extractors.
     ///
     /// With the `structure` build feature enabled, registers Python, JavaScript/JSX,
-    /// TypeScript/TSX, Rust, and Lean 4 extractors. Without it, returns an empty registry.
+    /// TypeScript/TSX, Rust, Lean 4, C, and C++ extractors. Without it, returns an empty
+    /// registry.
     pub fn builtin() -> Self {
         #[cfg_attr(not(feature = "structure"), allow(unused_mut))]
         let mut registry = Self::new();

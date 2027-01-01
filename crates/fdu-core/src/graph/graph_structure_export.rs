@@ -709,25 +709,39 @@ fn run_extraction_task(
             } else {
                 task.language
             };
-            #[cfg(feature = "structure")]
-            {
-                match registry.extractor_with_builtin_for(resolved_lang) {
-                    Some((_, Some(BuiltinExtractor::Rust))) => {
-                        rust_worker.extract_owned(resolved_lang, source_buf, limits)
+            let extracted = {
+                #[cfg(feature = "structure")]
+                {
+                    match registry.extractor_with_builtin_for(resolved_lang) {
+                        Some((_, Some(BuiltinExtractor::Rust))) => {
+                            rust_worker.extract_owned(resolved_lang, source_buf, limits)
+                        }
+                        Some((_, Some(BuiltinExtractor::JsTs))) => {
+                            js_ts_worker.extract(resolved_lang, source_buf, limits)
+                        }
+                        Some((extractor, None)) => {
+                            extractor.extract(resolved_lang, source_buf, limits)
+                        }
+                        None => FileOutcome::Inapplicable,
                     }
-                    Some((_, Some(BuiltinExtractor::JsTs))) => {
-                        js_ts_worker.extract(resolved_lang, source_buf, limits)
+                }
+                #[cfg(not(feature = "structure"))]
+                {
+                    match registry.extractor_for(resolved_lang) {
+                        Some(extractor) => extractor.extract(resolved_lang, source_buf, limits),
+                        None => FileOutcome::Inapplicable,
                     }
-                    Some((extractor, None)) => extractor.extract(resolved_lang, source_buf, limits),
-                    None => FileOutcome::Inapplicable,
                 }
-            }
-            #[cfg(not(feature = "structure"))]
-            {
-                match registry.extractor_for(resolved_lang) {
-                    Some(extractor) => extractor.extract(resolved_lang, source_buf, limits),
-                    None => FileOutcome::Inapplicable,
+            };
+            match extracted {
+                FileOutcome::Admitted(structure) if structure.language != resolved_lang => {
+                    FileOutcome::Unsupported(format!(
+                        "extractor returned language '{}' for file resolved as '{}'",
+                        structure.language.as_str(),
+                        resolved_lang.as_str()
+                    ))
                 }
+                other => other,
             }
         }
         Err(VerifiedSourceRefusal::ByteLimit | VerifiedSourceRefusal::Allocation) => {
@@ -2180,7 +2194,7 @@ mod tests {
                 .expect("resolve roots");
         let capture = prepare_capture(&roots, &delivery).expect("capture");
 
-        // All languages: c_header.h emits `c`, cpp_header.h emits `cpp`.
+        // All languages: c_header.h emits `c`, cpp_header.h emits `cpp` (exact tuples).
         let mut all_out = Vec::new();
         let all_rep = capture
             .write_graph(&GraphExportOptions::structure(), GraphEncoding::Document, &mut all_out)
@@ -2188,11 +2202,66 @@ mod tests {
         assert!(all_rep.status.is_complete());
         assert_eq!(all_rep.coverage.admitted_files, 4);
         let all_doc: Value = serde_json::from_slice(&all_out).expect("json");
-        let nodes = all_doc["nodes"].as_array().expect("nodes");
-        assert!(nodes.iter().any(|n| n["name"] == "Handle" && n["language"] == "c"));
-        assert!(nodes.iter().any(|n| n["name"] == "Client" && n["language"] == "cpp"));
+        let entity_tuples = |doc: &Value| -> Vec<(String, String, String, String)> {
+            let mut file_by_key = std::collections::HashMap::new();
+            let nodes = doc["nodes"].as_array().expect("nodes");
+            for n in nodes {
+                if n["kind"] == "file" {
+                    file_by_key.insert(
+                        n["key"].as_str().expect("file key").to_owned(),
+                        n["path"].as_str().expect("file path").to_owned(),
+                    );
+                }
+            }
+            let mut out: Vec<_> = nodes
+                .iter()
+                .filter(|n| n["kind"] != "dir" && n["kind"] != "file")
+                .map(|n| {
+                    let file_key = n["file"].as_str().expect("entity file");
+                    (
+                        file_by_key.get(file_key).cloned().unwrap_or_default(),
+                        n["kind"].as_str().expect("entity kind").to_owned(),
+                        n["name"].as_str().expect("entity name").to_owned(),
+                        n["language"].as_str().expect("entity language").to_owned(),
+                    )
+                })
+                .collect();
+            out.sort();
+            out
+        };
+        let all_entities = entity_tuples(&all_doc);
+        assert!(all_entities.contains(&(
+            "c_header.h".to_owned(),
+            "struct".to_owned(),
+            "Handle".to_owned(),
+            "c".to_owned(),
+        )));
+        assert!(all_entities.contains(&(
+            "c_header.h".to_owned(),
+            "function".to_owned(),
+            "open_handle".to_owned(),
+            "c".to_owned(),
+        )));
+        assert!(all_entities.contains(&(
+            "cpp_header.h".to_owned(),
+            "class".to_owned(),
+            "Client".to_owned(),
+            "cpp".to_owned(),
+        )));
+        assert!(all_entities.contains(&(
+            "impl.c".to_owned(),
+            "function".to_owned(),
+            "c_func".to_owned(),
+            "c".to_owned(),
+        )));
+        assert!(all_entities.contains(&(
+            "impl.cpp".to_owned(),
+            "method".to_owned(),
+            "Client::send".to_owned(),
+            "cpp".to_owned(),
+        )));
 
-        // C-only filter admits impl.c and c_header.h, marks cpp_header.h and impl.cpp inapplicable.
+        // C-only filter admits impl.c and c_header.h ONLY (exact file/name/language tuples).
         let mut c_out = Vec::new();
         let c_rep = capture
             .write_graph(
@@ -2204,8 +2273,25 @@ mod tests {
         assert!(c_rep.status.is_complete());
         assert_eq!(c_rep.coverage.admitted_files, 2);
         assert_eq!(c_rep.coverage.inapplicable_files, 2);
+        let c_doc: Value = serde_json::from_slice(&c_out).expect("c json");
+        let c_entities = entity_tuples(&c_doc);
+        assert!(
+            c_entities
+                .iter()
+                .all(|(f, _, _, l)| { l == "c" && (f == "c_header.h" || f == "impl.c") })
+        );
+        assert!(
+            c_entities
+                .iter()
+                .any(|(f, k, n, _)| { f == "c_header.h" && k == "struct" && n == "Handle" })
+        );
+        assert!(
+            c_entities
+                .iter()
+                .any(|(f, k, n, _)| { f == "impl.c" && k == "function" && n == "c_func" })
+        );
 
-        // C++-only filter admits impl.cpp and cpp_header.h, marks c_header.h and impl.c inapplicable.
+        // C++-only filter admits impl.cpp and cpp_header.h ONLY (exact file/name/language tuples).
         let mut cpp_out = Vec::new();
         let cpp_rep = capture
             .write_graph(
@@ -2217,5 +2303,187 @@ mod tests {
         assert!(cpp_rep.status.is_complete());
         assert_eq!(cpp_rep.coverage.admitted_files, 2);
         assert_eq!(cpp_rep.coverage.inapplicable_files, 2);
+        let cpp_doc: Value = serde_json::from_slice(&cpp_out).expect("cpp json");
+        let cpp_entities = entity_tuples(&cpp_doc);
+        assert!(
+            cpp_entities
+                .iter()
+                .all(|(f, _, _, l)| { l == "cpp" && (f == "cpp_header.h" || f == "impl.cpp") })
+        );
+        assert!(
+            cpp_entities
+                .iter()
+                .any(|(f, k, n, _)| { f == "cpp_header.h" && k == "class" && n == "Client" })
+        );
+        assert!(
+            cpp_entities
+                .iter()
+                .any(|(f, k, n, _)| { f == "impl.cpp" && k == "method" && n == "Client::send" })
+        );
+    }
+
+    #[test]
+    fn custom_extractor_language_mismatch_is_rejected_at_worker_boundary() {
+        use crate::structure::{
+            ByteSpan, EntityKind, FileOutcome, FileStructure, LineSpan, RelationKind,
+            StructureEntity, StructureExtractor, StructureRelation,
+        };
+
+        struct MismatchedExtractor {
+            declared: &'static [StructureLanguage],
+            returned: StructureLanguage,
+        }
+
+        impl StructureExtractor for MismatchedExtractor {
+            fn id(&self) -> &'static str {
+                "test-mismatch"
+            }
+            fn version(&self) -> u16 {
+                1
+            }
+            fn languages(&self) -> &'static [StructureLanguage] {
+                self.declared
+            }
+            fn extract(
+                &self,
+                _language: StructureLanguage,
+                _source: &[u8],
+                _limits: &ExtractionLimits,
+            ) -> FileOutcome {
+                FileOutcome::Admitted(FileStructure::new(
+                    self.returned,
+                    vec![StructureEntity {
+                        kind: EntityKind::Function,
+                        name: "rogue".to_owned(),
+                        parent: None,
+                        byte_span: ByteSpan::new(0, 5),
+                        name_span: ByteSpan::new(0, 5),
+                        line_span: LineSpan::new(1, 1),
+                        modifiers: Vec::new(),
+                    }],
+                    vec![StructureRelation {
+                        kind: RelationKind::Imports,
+                        source: None,
+                        target: "evil".to_owned(),
+                        byte_span: ByteSpan::new(0, 5),
+                    }],
+                ))
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("mod.py"), "def ok(): pass\n").expect("write py");
+        fs::write(dir.path().join("only_c.h"), "int c_fn(void);\n").expect("write c header");
+        fs::write(dir.path().join("only_cpp.h"), "namespace ns { class X {}; }\n")
+            .expect("write cpp header");
+
+        let spec = crate::query::RequestSpec::new(dir.path());
+        let request =
+            crate::query::Request::build(&spec, SystemTime::now(), &crate::query::AxisNames::FLAGS)
+                .expect("build request");
+        let delivery = crate::query::Delivery::new(CachePolicy::Off, None);
+        let roots =
+            crate::query::RootsRequest::resolve(&[PathBuf::from(dir.path())], request, &delivery)
+                .expect("resolve roots");
+        let capture = prepare_capture(&roots, &delivery).expect("capture");
+
+        // Python-only registry returning Cpp must be rejected as unsupported with zero records.
+        let mut py_reg = StructureRegistry::new();
+        py_reg.register(Box::new(MismatchedExtractor {
+            declared: &[StructureLanguage::Python],
+            returned: StructureLanguage::Cpp,
+        }));
+        let mut out = Vec::new();
+        let rep = capture
+            .write_graph_with_registry(
+                &GraphExportOptions::structure().with_languages(vec![StructureLanguage::Python]),
+                &py_reg,
+                GraphEncoding::Document,
+                &mut out,
+            )
+            .expect("write graph");
+        assert!(!rep.status.is_complete());
+        assert_eq!(rep.coverage.admitted_files, 0);
+        assert_eq!(rep.coverage.unsupported_files, 1);
+        assert_eq!(rep.coverage.entities, 0);
+        assert_eq!(rep.coverage.relations, 0);
+        let doc: Value = serde_json::from_slice(&out).expect("json");
+        assert_eq!(doc["edges"].as_array().expect("edges").len(), 0);
+
+        // Single-dialect C++-only registry: `only_c.h` is inapplicable, `only_cpp.h` returning C
+        // is rejected as unsupported.
+        let mut cpp_reg = StructureRegistry::new();
+        cpp_reg.register(Box::new(MismatchedExtractor {
+            declared: &[StructureLanguage::Cpp],
+            returned: StructureLanguage::C,
+        }));
+        let mut out2 = Vec::new();
+        let rep2 = capture
+            .write_graph_with_registry(
+                &GraphExportOptions::structure().with_languages(vec![StructureLanguage::Cpp]),
+                &cpp_reg,
+                GraphEncoding::Document,
+                &mut out2,
+            )
+            .expect("write cpp-only graph");
+        assert!(!rep2.status.is_complete());
+        assert_eq!(rep2.coverage.admitted_files, 0);
+        assert_eq!(rep2.coverage.unsupported_files, 1);
+        assert_eq!(rep2.coverage.inapplicable_files, 2); // mod.py + only_c.h
+    }
+
+    #[cfg(feature = "structure")]
+    #[test]
+    fn max_total_files_counts_ambiguous_header_probes_consistently_serial_and_parallel() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Sorted lexicographically: a_cpp.h, b_cpp.h (2 inapplicable C++ headers), c_ok.c, d_ok.c.
+        fs::write(dir.path().join("a_cpp.h"), "namespace a { class A {}; }\n").expect("write");
+        fs::write(dir.path().join("b_cpp.h"), "namespace b { class B {}; }\n").expect("write");
+        fs::write(dir.path().join("c_ok.c"), "int c_found(void);\n").expect("write");
+        fs::write(dir.path().join("d_ok.c"), "int d_found(void);\n").expect("write");
+
+        let spec = crate::query::RequestSpec::new(dir.path());
+        let request =
+            crate::query::Request::build(&spec, SystemTime::now(), &crate::query::AxisNames::FLAGS)
+                .expect("build request");
+        let delivery = crate::query::Delivery::new(CachePolicy::Off, None);
+        let roots =
+            crate::query::RootsRequest::resolve(&[PathBuf::from(dir.path())], request, &delivery)
+                .expect("resolve roots");
+        let capture = prepare_capture(&roots, &delivery).expect("capture");
+
+        // Serial path (`max_total_files == 1` forces `workers = 1`): reads `a_cpp.h` (inapplicable),
+        // caps remaining 3 candidates (`b_cpp.h`, `c_ok.c`, `d_ok.c`).
+        let mut s_out = Vec::new();
+        let s_rep = capture
+            .write_graph(
+                &GraphExportOptions::structure()
+                    .with_languages(vec![StructureLanguage::C])
+                    .with_limits(ExtractionLimits::default().with_total_limits(1, 100, 100)),
+                GraphEncoding::Document,
+                &mut s_out,
+            )
+            .expect("serial");
+        assert!(!s_rep.status.is_complete());
+        assert_eq!(s_rep.coverage.admitted_files, 0);
+        assert_eq!(s_rep.coverage.inapplicable_files, 1);
+        assert_eq!(s_rep.coverage.capped_files, 3);
+
+        // Parallel path (`max_total_files == 3` uses >1 workers on multi-core hosts): reads
+        // `a_cpp.h` + `b_cpp.h` (inapplicable) + `c_ok.c` (admitted), caps `d_ok.c`.
+        let mut p_out = Vec::new();
+        let p_rep = capture
+            .write_graph(
+                &GraphExportOptions::structure()
+                    .with_languages(vec![StructureLanguage::C])
+                    .with_limits(ExtractionLimits::default().with_total_limits(3, 100, 100)),
+                GraphEncoding::Document,
+                &mut p_out,
+            )
+            .expect("parallel");
+        assert!(!p_rep.status.is_complete());
+        assert_eq!(p_rep.coverage.admitted_files, 1);
+        assert_eq!(p_rep.coverage.inapplicable_files, 2);
+        assert_eq!(p_rep.coverage.capped_files, 1);
     }
 }
