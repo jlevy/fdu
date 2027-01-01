@@ -126,9 +126,9 @@ Two conclusions follow directly from this measurement:
    handling produces error nodes on more than half of `cpython` and `fmt`. An in-tree
    pure-Rust preprocessor-aware lexer and scope/declaration parser matches
    `structure_lean.rs`’s zero-dependency architecture, preserves 100% safe Rust and
-   5-target cross-lint compliance, runs an order of magnitude faster, and can be
-   iteratively tuned against both `clang`/`clang++` and `tree-sitter` until real-world
-   extraction matches accurately.
+   5-target cross-lint compliance, is expected to run substantially faster than GLR
+   parsing (to be verified in Pass 1), and can be iteratively tuned against both
+   `clang`/`clang++` and `tree-sitter` until real-world extraction matches accurately.
 
 ### `.h` Header Disambiguation Spike Results
 
@@ -174,7 +174,16 @@ Extension handling details:
   snapshot caches, and file-type tests remain untouched.
 - Update `StructureLanguage::from_path_and_type` so fallback classification (`"c"` →
   `StructureLanguage::C`, `"cpp"` → `StructureLanguage::Cpp`) aligns with
-  `from_path_extension`.
+  `from_path_extension`. Because `from_path_and_type` checks `from_path_extension`
+  before falling back to `file_type`, calling
+  `from_path_and_type(Path::new("foo.h"), "cpp")` intentionally defaults `.h` to
+  `StructureLanguage::C` without reading bytes; `graph_structure_export.rs` supersedes
+  that extension guess via verified-source disambiguation whenever
+  `is_ambiguous_c_header` matches.
+- Keep `structure_c_lex.rs` and `structure_c_header.rs` zero-dependency and compiled
+  unconditionally (outside `#[cfg(feature = "structure")]`) so `--no-default-features`
+  library builds with custom `StructureExtractor` registrations receive identical `.h`
+  verified-source disambiguation.
 - Register `CCppExtractor` (`id = "fdu-c-cpp"`, `version = 1`,
   `languages() = &[StructureLanguage::C, StructureLanguage::Cpp]`) in
   `StructureRegistry::builtin()` behind `#[cfg(feature = "structure")]`.
@@ -238,27 +247,37 @@ In `crates/fdu-core/src/graph/graph_structure_export.rs`:
    - `struct` or `class` with a C++ base-class clause
      (`struct Derived : [public|protected|private|virtual] Base {`)
    - member functions, constructors, or destructors declared inside a `struct` or
-     `class` body (for example, `struct S { void f(); };` or `struct S { ~S(); };`)
-   - `operator` followed by an operator token or conversion type and `(`
+     `class` body (for example, `struct S { void f(); };` or `struct S { ~S(); };`),
+     explicitly excluding C function-pointer fields (`void (*cb)(int);`), compiler
+     attributes (`__attribute__((...))`, `_Alignas(...)`), and parenthesized array
+     bounds (`char a[(sizeof(int))];`)
+   - `operator` followed by an operator token or conversion type and `(` (outside
+     function bodies and C typedef return-type positions)
    - `concept` followed by an identifier and `=`
    - `using namespace` or `using <ident> =`
    - `enum class <Ident>` or `enum struct <Ident>` followed by `{`, `:`, or `;`
      (requiring a tag identifier so valid C `enum class { A };` stays C)
    - whole-token `std::`, `consteval`, `constinit`, `static_cast<`, `reinterpret_cast<`,
-     `dynamic_cast<`, `const_cast<`
-   - `noexcept` only in C++ exception-specifier position (immediately following `)` or
-     `noexcept(` — avoiding valid C17 identifiers such as `int noexcept(void);`)
-   - line-leading access specifiers `public:`, `private:`, `protected:`
+     `dynamic_cast<`, `const_cast<`, or `extern "C++"` linkage blocks
+   - `noexcept` only in C++ exception-specifier position—bare `noexcept` or
+     `noexcept(...)` immediately following `)` (optionally after `const`, `volatile`,
+     `&`, or `&&`), avoiding valid C17 identifiers such as `int noexcept(void);`
+   - line-leading access specifiers `public:`, `private:`, `protected:` inside record
+     scope (avoiding C `goto` labels inside `static inline` functions)
    - member-function qualifiers `override` or `final` following `)` (optionally after
-     `const` or `noexcept`)
+     `const` or `noexcept`), plus `struct Name final {` record heads
 
    Otherwise fall back to `StructureLanguage::C`. Inherently ambiguous headers—including
    empty headers, include-guard-only headers, plain C/C++-valid prototypes, and headers
    using only C23-shared spellings (`constexpr`, `nullptr`) without any C++-only
-   construct above—deliberately classify as `StructureLanguage::C`. Note: When an
-   already-classified index (e.g., from content analysis) runs, the verified-source
-   classifier supersedes the 16 KiB heuristic on `.h` files so cold and warm graph
-   exports produce byte-identical output regardless of whether prior content
+   construct above—deliberately classify as `StructureLanguage::C`. Objective-C `.h`
+   headers in mixed trees (containing `@interface`/`@protocol`/`@property`) remain out
+   of scope: because `.h` falls back to C, malformed non-C Objective-C syntax fails
+   closed with `FileOutcome::ParseError` (triggering CLI exit code 2 without
+   `--allow-partial`) rather than emitting silent partial graphs.
+   Note: When an already-classified index (e.g., from content analysis) runs, the
+   verified-source classifier supersedes the 16 KiB heuristic on `.h` files so cold and
+   warm graph exports produce byte-identical output regardless of whether prior content
    classification ran. Also note that `ExtractionLimits::max_total_files` counts
    candidate read attempts, including ambiguous `.h` headers read for dialect
    classification that are later marked `Inapplicable` under a single-dialect filter.
@@ -274,7 +293,7 @@ O(N) pure-Rust extractor modeled after `structure_lean.rs`:
   `ByteSpan { start, end }` in the original UTF-8 source buffer (never a mutated or
   spliced copy), and `LineIndex::new(source)` computes 1-based inclusive `LineSpan`
   values matching all other `fdu` extractors across LF, CRLF, and lone CR.
-- **Line splicing (`\` + `\n`or`\` + `\r\n`):** Handled transparently inside
+- **Line splicing (`\` followed by `\n`or`\r\n`):** Handled transparently inside
   preprocessor directives, comments, strings, and identifier/token scans while keeping
   original byte offsets intact.
 - **Comments:** `// ...` (respecting trailing `\` continuation) and `/* ... */`
@@ -299,32 +318,34 @@ O(N) pure-Rust extractor modeled after `structure_lean.rs`:
   `Directive` events inline in the token stream (preserving exact original byte spans):
   - **`#include <header>` and `#include "header"`** (and `#include_next`): emit
     `RelationKind::Imports` with target `"<header>"` for angled system includes and
-    `"header"` (quotes stripped) for local quoted includes (skipping macro-computed
-    `#include FOO_HEADER` or emitting the macro token if clearly named — wait: emitting
-    angled/quoted literal paths only avoids garbage edges; macro-computed includes are
-    skipped cleanly).
+    `"header"` (quotes stripped) for local quoted includes; macro-computed includes such
+    as `#include FOO_HEADER` are skipped cleanly.
   - **`#define NAME(params...) body`**: emit `EntityKind::Function` with name `NAME` and
     modifier `"macro"` (file-scoped, `parent: None`).
   - **`#define NAME body`**: emit `EntityKind::Constant` with name `NAME` and modifier
-    `"macro"` when the replacement body is non-empty.
-    Empty object-like macros (`#define FOO_H` include guards, `#define FMT_MODULE`,
-    `#define Py_BUILD_CORE`) are **not** emitted as constants, avoiding hundreds of
-    include-guard false positives per repository.
+    `"macro"` when the replacement body is non-empty after stripping comments and
+    whitespace. Empty or comment-only object-like macros (`#define FOO_H /* guard */`,
+    `#define FMT_MODULE`, `#define Py_BUILD_CORE`) are **not** emitted as constants,
+    avoiding hundreds of include-guard false positives per repository.
     (Note: in C++, macro definitions follow lexical file position; emitting them at file
     scope `parent: None` reflects C/C++ preprocessor semantics where macros ignore
     namespaces and classes.)
   - **`#if 0` (and `#if (0)`)**: skip tokens up to the matching `#else`, `#elif`, or
-    `#endif` (tracking nested `#if`/`#ifdef`/`#ifndef` depth) so disabled code blocks do
-    not emit dead declarations or unbalance braces.
+    `#endif` via a 5-state conditional stack (`Normal`, `IfZeroSkipping`,
+    `IfZeroActive`, `IfZeroDone`, `NestedSkipped`) so disabled code blocks do not emit
+    dead declarations or unbalance braces, symbolic `#elif` transitions cleanly back to
+    `Normal`, `#else` after `#if 0 ... #elif 1` is skipped, and unclosed
+    `#if`/`#ifdef`/`#ifndef` blocks at EOF fail closed with `FileOutcome::ParseError`.
   - **Conditional branch brace reconciliation (`#if`/`#ifdef`/`#ifndef` / `#elif` /
     `#else` / `#endif`):** Maintain a preprocessor-branch stack that snapshots the
-    parser’s scope/brace stack depth at `#if`/`#ifdef`/`#ifndef`:
+    parser’s scope/brace stack depth at `#if`/`#ifdef`/`#ifndef` across both declaration
+    parsing and balanced-brace function-body skipping:
     - Recognizes the universal C header guard idiom
       `#ifdef __cplusplus\n extern "C" {\n #endif` … `#ifdef __cplusplus\n }\n #endif`
       (where `extern "C" {` opens a transparent linkage block rather than corrupting
       scope nesting).
 
-    - Reconciles split-header idioms like:
+    - Reconciles split-header and split-closing idioms like:
 
       ```c
       #ifdef _WIN32
@@ -336,10 +357,14 @@ O(N) pure-Rust extractor modeled after `structure_lean.rs`:
       }
       ```
 
-      At `#else` or `#elif`, restore scope depth to the `#if` snapshot before scanning
-      the alternate branch; at `#endif`, reconcile to the active branch depth so the
-      closing `}` matches the open function/struct cleanly without cascading scope drift
-      for the rest of the file.
+      Without evaluating symbolic conditions, the first branch establishes the active
+      brace depth change: if a branch changes scope/brace depth (`depth != depth_at_if`
+      at `#elif` or `#else`), subsequent `#elif`/`#else` arms of that conditional are
+      skipped up to `#endif` (emitting the first branch’s header once and preventing
+      double-opened or double-closed braces from corrupting enclosing scopes or causing
+      false EOF `ParseError` inside function bodies).
+      When the first branch leaves brace depth unchanged, `#elif`/`#else` arms are
+      parsed normally so alternate declarations remain visible.
   - Other directives (`#pragma`, `#undef`, `#error`, `#warning`, `#line`) are skipped
     cleanly to the end of their continued logical line.
 
@@ -356,23 +381,23 @@ and produces `StructureEntity` and `StructureRelation` records matching the shar
 | `namespace a::b::c { ... }` (C++17 nested) | nested `Namespace` chain `a` → `b` → `c` | each segment parents the next (matching TS `namespace A.B`) | `"inline"`, `"export"` | — |
 | `namespace { ... }` (anonymous) and `extern "C" { ... }` | transparent scope wrapper (no entity) | inner declarations inherit outer parent | — | — |
 | `export module my.mod;` / `module my.mod;` (C++20, excluding bare `module;`) | `Namespace` | file | `"module"`, optional `"export"` | — |
-| `import <hdr>;` / `import "hdr";` / `import my.mod;` / `import :part;` (C++20) | — | — | — | `RelationKind::Imports` |
+| `import <hdr>;` / `import "hdr";` / `import my.mod;` / `import :part;` (and `export import ...`, C++20) | — | — | — | `RelationKind::Imports` (targets `"<hdr>"`, `"hdr"`, `"my.mod"`, `":part"`) |
 | `class Foo : public Base1, virtual ns::Base2<T> { ... };` | `Class` | enclosing namespace/type or file | `"template"`, `"final"`, `"export"` | `RelationKind::Inherits` (one per base, template args intact) |
 | `struct Foo { ... };` and C `typedef struct { ... } Foo;` | `Struct` | enclosing namespace/type or file | `"template"`, `"final"`, `"typedef"` | `RelationKind::Inherits` (C++ bases) |
-| `typedef struct _Tag { ... } Alias;` | `Struct` `"_Tag"` + `TypeAlias` `"Alias"` | enclosing scope | `"typedef"` | — |
+| `typedef struct _Tag { ... } Alias;` (including same-name `typedef struct Foo { ... } Foo;`) | `Struct` `"_Tag"` + `TypeAlias` `"Alias"` (both tag and alias emitted, matching Clang) | enclosing scope | `"typedef"` | — |
 | `union U { ... };` and `typedef union { ... } U;` | `Union` | enclosing scope | `"template"`, `"typedef"` | — |
 | `enum E { A, B };`, `enum class E : uint8_t { A, B };`, `typedef enum { ... } E;` | `Enum` | enclosing scope | `"scoped"` (for `enum class`/`struct`), `"typedef"` | — |
 | Enumerators inside `enum` / `enum class` (`A = 1, B`) | `Field` | enclosing `Enum` | — | — |
-| Data members inside `class`/`struct`/`union` (scalars, pointers, arrays, bitfields `int x : 3;`, function pointers `int (*cb)(int);`, multi-declarators `int a, b;`) | `Field` | enclosing `Class`/`Struct`/`Union` | `"static"`, `"const"`, `"constexpr"`, `"mutable"`, `"public"`/`"protected"`/`"private"` | — |
+| Data members inside `class`/`struct`/`union` (non-static fields including non-static `const` fields, non-const `static` data members, bitfields `int x : 3;`, function pointers `int (*cb)(int);`, multi-declarators `int a, b;`) | `Field` | enclosing `Class`/`Struct`/`Union` | `"static"`, `"const"`, `"mutable"`, plus C++ access (`"public"`/`"protected"`/`"private"` from C++ defaults and labels; omitted in C) | — |
 | `typedef ... Alias;` (including function-pointer typedefs `typedef int (*fn_t)(int);`) | `TypeAlias` | enclosing scope | `"typedef"` | — |
 | `using Alias = Type;` (including `template<...> using Alias = ...;`) | `TypeAlias` | enclosing scope | `"template"`, `"using"` | — |
 | `template<...> concept Name = ...;` (C++20) | `Trait` | enclosing scope | `"concept"`, `"template"` | — |
 | `Foo(...)` inside `class`/`struct` `Foo` (including member-initializer list `: a_(a), b_{b}`, `= default`, `= delete`) | `Constructor` | enclosing `Class`/`Struct` | `"explicit"`, `"constexpr"`, `"consteval"`, `"virtual"`, `"noexcept"`, `"template"`, `"default"`/`"delete"`, access | — |
 | `~Foo()` inside `class`/`struct` `Foo` | `Method` | enclosing `Class`/`Struct` | `"destructor"`, `"virtual"`, `"override"`, `"final"`, `"noexcept"`, `"default"`/`"delete"`, access | — |
 | Member functions inside `class`/`struct`/`union` (including `operator==`, `operator()`, `operator[]`, `operator<=>`, conversion `operator bool()`, pure virtual `= 0`, `override`, `final`, trailing return `auto f() -> T`) | `Method` | enclosing `Class`/`Struct`/`Union` | `"static"`, `"virtual"`, `"const"`, `"constexpr"`, `"consteval"`, `"inline"`, `"override"`, `"final"`, `"noexcept"`, `"template"`, `"pure_virtual"`, access | — |
-| Out-of-line qualified definitions `Ret ns::Cls<T>::bar(...) { ... }`, `Cls::Cls(...) { ... }`, `Cls::~Cls() { ... }` | `Constructor` (if last two segments match), else `Method` | enclosing namespace or file (name preserves qualified form, e.g. `Cls::bar`, `Cls::Cls`, `Cls::~Cls`) | `"out_of_line"`, plus qualifiers (`"constexpr"`, `"inline"`, `"const"`, `"noexcept"`, `"template"`, `"destructor"`) | — |
+| Out-of-line qualified definitions `Ret ns::Cls<T>::bar(...) { ... }`, `Cls<T>::Cls(...) { ... }`, `Cls::~Cls() { ... }` | `Constructor` (if last two segments match after stripping `<...>`), `Function` (if qualifier matches a namespace declared in the same file), else `Method` (syntax-only fallback for cross-file `ns::free_fn()`) | enclosing namespace or file (name preserves qualified form, e.g. `Cls::bar`, `Cls::Cls`, `Cls::~Cls`) | `"out_of_line"`, plus qualifiers (`"constexpr"`, `"inline"`, `"const"`, `"noexcept"`, `"template"`, `"destructor"`) | — |
 | Free functions (definitions `{ ... }` and header prototypes `;`), including `PyAPI_FUNC(Ret) name(args)`, trailing return types `auto f(int) -> int`, K&R C definitions `int f(a, b) int a; int b; { ... }`, function-pointer-returning functions `void (*signal(int, void (*)(int)))(int)` | `Function` | enclosing namespace or file | `"static"`, `"inline"`, `"extern"`, `"constexpr"`, `"consteval"`, `"noexcept"`, `"template"`, `"export"`, `"prototype"` (for declarations without body) | — |
-| File/namespace/class `const`, `constexpr`, `constinit` variables (excluding function prototypes and non-const mutable globals unless `const`/`constexpr`/`constinit`) | `Constant` | enclosing scope | `"static"`, `"extern"`, `"const"`, `"constexpr"`, `"constinit"`, `"inline"` | — |
+| File/namespace `const`, `constexpr`, `constinit` variables and `static const`/`static constexpr`/`static constinit` `class`/`struct` members (excluding function prototypes and non-const mutable globals) | `Constant` | enclosing scope | `"static"`, `"extern"`, `"const"`, `"constexpr"`, `"constinit"`, `"inline"`, plus C++ access on class members | — |
 | `#define NAME value` (non-empty) | `Constant` | file | `"macro"` | — |
 | `#define NAME(args) body` | `Function` | file | `"macro"` | — |
 
@@ -388,12 +413,11 @@ These rules address the exact hazards encountered in `cpython`, `zstd`, `fmt`, a
 2. **Macro-wrapped return types vs standalone macro invocations:**
    - `PyAPI_FUNC(PyObject *) Py_GetConstant(unsigned int id);` and
      `Py_LOCAL_INLINE(int) helper(int x) { ... }` have
-     `<MacroIdent>(<ret-tokens>) <Name>(<params>) ;|{` — recognize `<Name>` as
-     `Function`!
+     `<MacroIdent>(<ret-tokens>) <Name>(<params>) ;|{`—recognize `<Name>` as `Function`!
    - `_Py_DECLARE_STR(list_err, "msg");`, `DISALLOW_COPY_AND_ASSIGN(App);`,
      `Py_VISIT(self->x);`, `static_assert(sizeof(int) == 4, "msg");`, and
      `FMT_END_NAMESPACE` have a single call (or bare identifier) with no return type and
-     no following parameter list — reject as non-declarations so macro invocations never
+     no following parameter list—reject as non-declarations so macro invocations never
      become phantom functions!
 3. **Standalone macro prefixes before real declarations:** Macros like `ZSTDLIB_API`,
    `FMT_API`, `FMT_CONSTEXPR`, `FMT_BEGIN_NAMESPACE`, `FMT_BEGIN_EXPORT`,
@@ -433,10 +457,11 @@ These rules address the exact hazards encountered in `cpython`, `zstd`, `fmt`, a
    - Reject files exceeding `limits.max_file_bytes` or `u32::MAX` with
      `FileOutcome::Capped`.
    - Reject invalid UTF-8 with `FileOutcome::Unsupported` via `decode_utf8`.
-   - Enforce `MAX_NESTING_DEPTH = 256` uniformly across every scope and delimiter path —
-     including `(`, `[`, and `{` nesting inside skipped function bodies, parameter
-     lists, base-class lists, and template brackets — returning `FileOutcome::Capped`
-     atomically on adversarial deeply nested inputs (never overflowing the stack).
+   - Enforce `MAX_NESTING_DEPTH = 256` uniformly across every scope and delimiter
+     path—including `(`, `[`, `{`, and `<` nesting inside skipped function bodies,
+     parameter lists, base-class lists, template brackets, and preprocessor conditional
+     stacks—returning `FileOutcome::Capped` atomically on adversarial deeply nested
+     inputs (never overflowing the stack).
    - Wire `StructureLanguage::C | StructureLanguage::Cpp` in `structure_preflight.rs`
      (returning `Ok(())` like `StructureLanguage::Lean` because `structure_c_cpp` is
      strictly iterative and enforces `MAX_NESTING_DEPTH` directly across its own
@@ -453,12 +478,13 @@ These rules address the exact hazards encountered in `cpython`, `zstd`, `fmt`, a
      `{`, while admitting valid unpreprocessed C and C++ (including split-header
      conditional idioms) cleanly.
    - Validate at the `graph_structure_export.rs` worker boundary that any admitted
-     `FileStructure.language` matches the resolved active dialect before emission.
+     `FileStructure.language` matches the resolved active dialect before emission,
+     rejecting mismatches as `FileOutcome::Unsupported` with zero leaked records.
 
 ## Iterative Real-World Corpus Validation Plan
 
-Matching the repository’s
-[parser qualification runbook](../../guides/parser-qualification.md) and how prior
+Matching the repository’s planned parser qualification runbook
+(`docs/project/guides/parser-qualification.md`, introduced in Layer 2) and how prior
 languages were qualified against native compilers on real repositories
 (`docs/project/research/evidence/code-structure-corpus-2026-12-04.md`), implementation
 includes an explicit **multi-pass corpus iteration phase** before promoting the PRs out
@@ -540,14 +566,14 @@ Every surface reads from `fdu-core`’s `StructureLanguage` and `StructureRegist
 
 | Layer | Files | Changes |
 | --- | --- | --- |
-| Core extractor (`fdu-core`) | `crates/fdu-core/src/structure/structure_c_cpp.rs`, `crates/fdu-core/src/structure/structure_c_header.rs` (new) | Pure-Rust C and C++ lexer, preprocessor engine, declaration/relation parser, O(N) `.h` C-vs-C++ dialect classifier, unit, adversarial, and differential regression tests |
+| Core extractor (`fdu-core`) | `crates/fdu-core/src/structure/structure_c_lex.rs`, `crates/fdu-core/src/structure/structure_c_header.rs` (unconditional), `crates/fdu-core/src/structure/structure_c_cpp.rs` + `c_cpp_declarator.rs` (new) | Shared zero-dependency C/C++ lexer, O(N) `.h` C-vs-C++ dialect classifier, preprocessor-aware declaration/relation parser, unit, adversarial, and differential regression tests |
 | Core registry, docs, and preflight | `crates/fdu-core/Cargo.toml`, `crates/fdu-core/src/lib.rs`, `crates/fdu-core/src/structure.rs`, `crates/fdu-core/src/structure/structure_preflight.rs` | `StructureLanguage::C`, `StructureLanguage::Cpp`, aliases, extensions, `StructureRegistry::builtin()` registration, updated crate and API docs |
 | Core graph export | `crates/fdu-core/src/graph/graph_structure_export.rs` | Ambiguous `.h` verified-source dialect resolution, `structure.language == resolved_lang` validation, `structure.language` propagation to emitted entity nodes and edges, exact tuple and limit tests |
 | CLI contract test | `crates/fdu/tests/cli_graph_export_contract.rs` | Add `"fdu-c-cpp"` to expected built-in producers; assert exact file/entity/edge/span tuples, `inventory.scope.languages`, `.h` filters, and malformed EOF exit-2 behavior |
 | CLI help, docs, skill | `crates/fdu/src/cli.rs`, `crates/fdu/src/cli/cli_graph_extraction.rs`, `crates/fdu/src/skills/SKILL.md` | Document `c` and `cpp` (`c++`, `cxx`, `cc`, `hpp`) dialects and `.h` disambiguation consistently across `--help`, `--docs`, and `--skill` |
 | Python package | `crates/fdu-py/python/fdu/_api.py`, `crates/fdu-py/README.md`, `crates/fdu-py/tests/test_prepared_graph.py` | Update `languages` docstring and README; add exact tuple, malformed-file, and JSON/JSONL filter tests across `.c`, `.h`, `.hpp`, `.cpp` |
-| User, wire, crate, and architecture docs | `README.md`, `TODO.md`, `AGENTS.md`, `crates/fdu/README.md`, `crates/fdu-core/README.md`, `docs/machine-output.md`, `docs/usage.md`, `docs/README.md`, `docs/project/guides/graph-extraction.md`, `docs/project/guides/parser-qualification.md`, `docs/project/guides/correctness-runbook.md`, `docs/project/guides/release-process.md`, `docs/project/guides/scanner-extraction-reference.md`, `docs/project/guides/scanner-qa-runbook.md`, `docs/project/architecture/fdu-engine-architecture.md`, `docs/project/architecture/fdu-surface-architecture.md`, `docs/project/architecture/fdu-design-principles.md`, `docs/project/research/evidence/parser-qualification-c-cpp-2027-01-01.md` | Add `fdu-c-cpp` to language lists, document `fdu.graph/1` `.h` and `inventory.scope.languages` contracts, codify mandatory multi-codebase standard-parser qualification for all languages, and commit the C/C++ qualification record |
-| Goldens and Python parity | `tests/golden/cli-surface.tryscript.md`, `tests/parity/deviations-python.diff` | Update `--help`, `--docs`, and `--skill` golden expectations and only the `--docs` diff hunks in `deviations-python.diff` (preserving all Linux platform-dependent hunks intact) |
+| User, wire, crate, and architecture docs | `README.md`, `TODO.md`, `AGENTS.md`, `crates/fdu/README.md`, `crates/fdu-core/README.md`, `docs/machine-output.md`, `docs/usage.md`, `docs/README.md`, `docs/project/guides/graph-extraction.md`, `docs/project/guides/parser-qualification.md`, `docs/project/guides/release-process.md`, `docs/project/architecture/fdu-engine-architecture.md`, `docs/project/architecture/fdu-surface-architecture.md`, `docs/project/architecture/fdu-design-principles.md`, `docs/project/research/evidence/parser-qualification-c-cpp-2027-01-01.md` | Add `fdu-c-cpp` to language lists, document `fdu.graph/1` `.h` and `inventory.scope.languages` contracts, codify tiered multi-codebase standard-parser qualification, and commit the C/C++ qualification record |
+| Goldens and Python parity | `tests/golden/cli-surface.tryscript.md`, `tests/golden/cli-graph.tryscript.md` (new), `tests/parity/deviations-python.diff` | Update `--help`, `--docs`, and `--skill` golden expectations, add portable full-output C/C++ `--extract=graph` `tryscript` goldens, and update only the `--docs` diff hunks in `deviations-python.diff` (preserving all Linux platform-dependent hunks intact) |
 
 ## Phased Delivery (Formal GitHub Stack)
 
@@ -556,15 +582,19 @@ is self-contained and passes full CI:
 
 - **Layer 0 (`plan/c-cpp-graph-extraction`):** This end-to-end plan specification and
   spike findings (`fdu-lwqq`).
-- **Layer 1 (`feat/c-cpp-extractor-core`):** Pure-Rust `structure_c_cpp.rs` extractor,
-  `StructureLanguage::C` and `StructureLanguage::Cpp`, `.h` verified-source
+- **Layer 1 (`feat/c-cpp-extractor-core`):** Shared unconditional `structure_c_lex.rs`
+  and `structure_c_header.rs`, pure-Rust `structure_c_cpp.rs` (+ `c_cpp_declarator.rs`)
+  extractor, `StructureLanguage::C` and `StructureLanguage::Cpp`, `.h` verified-source
   disambiguation in `graph_structure_export.rs`, preflight wiring,
   `cli_graph_export_contract.rs` update, full unit and adversarial test suite, and
   iterative convergence across `cpython`, `zstd`, `fmt`, and `electron/shell` against
   `clang`/`clang++` and `tree-sitter`.
 - **Layer 2 (`feat/c-cpp-surfaces-and-docs`):** CLI help and skill text, Python API
-  docstrings and tests, user and architecture documentation, portable goldens, and
-  Python parity `--docs` diff hunks.
+  docstrings and tests, user and architecture documentation, `AGENTS.md` and
+  `docs/project/guides/parser-qualification.md`, committed qualification evidence at
+  `docs/project/research/evidence/parser-qualification-c-cpp-2027-01-01.md`, portable
+  goldens (`cli-surface.tryscript.md` and `cli-graph.tryscript.md`), and Python parity
+  `--docs` diff hunks.
 
 ## Verification Gates
 
