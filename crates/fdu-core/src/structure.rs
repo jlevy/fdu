@@ -13,6 +13,9 @@ use std::fmt;
 use std::path::Path;
 
 #[cfg(feature = "structure")]
+mod structure_c_cpp;
+mod structure_c_header;
+#[cfg(feature = "structure")]
 mod structure_js_ts;
 #[cfg(feature = "structure")]
 mod structure_lean;
@@ -23,6 +26,7 @@ mod structure_python;
 #[cfg(feature = "structure")]
 mod structure_rust;
 
+pub(crate) use structure_c_header::classify_c_or_cpp_header;
 #[cfg(feature = "structure")]
 pub(crate) use structure_preflight::check_recursion_preflight;
 
@@ -44,6 +48,10 @@ pub enum StructureLanguage {
     Rust,
     /// Lean 4 (`.lean`, `.hlean`).
     Lean,
+    /// C (`.c`, and `.h` headers classified as C).
+    C,
+    /// C++ (`.cc`, `.cpp`, `.cxx`, `.hh`, `.hpp`, `.hxx`, `.ipp`, `.tpp`, `.ixx`, `.cppm`, `.c++`, `.h++`, and `.h` headers classified as C++).
+    Cpp,
 }
 
 impl StructureLanguage {
@@ -56,6 +64,8 @@ impl StructureLanguage {
         Self::Tsx,
         Self::Rust,
         Self::Lean,
+        Self::C,
+        Self::Cpp,
     ];
 
     /// Canonical lowercase identifier used in wire output and CLI options.
@@ -68,10 +78,12 @@ impl StructureLanguage {
             Self::Tsx => "tsx",
             Self::Rust => "rust",
             Self::Lean => "lean",
+            Self::C => "c",
+            Self::Cpp => "cpp",
         }
     }
 
-    /// Parse a canonical name or common alias (`py`, `js`, `ts`, `rs`, `lean4`).
+    /// Parse a canonical name or common alias (`py`, `js`, `ts`, `rs`, `lean4`, `c++`, `cxx`, `cc`, `hpp`).
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "python" | "py" => Some(Self::Python),
@@ -81,8 +93,15 @@ impl StructureLanguage {
             "tsx" => Some(Self::Tsx),
             "rust" | "rs" => Some(Self::Rust),
             "lean" | "lean4" => Some(Self::Lean),
+            "c" => Some(Self::C),
+            "cpp" | "c++" | "cxx" | "cc" | "hpp" => Some(Self::Cpp),
             _ => None,
         }
+    }
+
+    /// True when `path` is a `.h` header whose dialect (C or C++) depends on source contents.
+    pub(crate) fn is_ambiguous_c_header(path: &Path) -> bool {
+        path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("h"))
     }
 
     /// Infer the structure dialect from the file extension alone without allocating or
@@ -112,6 +131,22 @@ impl StructureLanguage {
             Some(Self::Tsx)
         } else if ext.eq_ignore_ascii_case("lean") || ext.eq_ignore_ascii_case("hlean") {
             Some(Self::Lean)
+        } else if ext.eq_ignore_ascii_case("c") || ext.eq_ignore_ascii_case("h") {
+            Some(Self::C)
+        } else if ext.eq_ignore_ascii_case("cc")
+            || ext.eq_ignore_ascii_case("cpp")
+            || ext.eq_ignore_ascii_case("cxx")
+            || ext.eq_ignore_ascii_case("hh")
+            || ext.eq_ignore_ascii_case("hpp")
+            || ext.eq_ignore_ascii_case("hxx")
+            || ext.eq_ignore_ascii_case("ipp")
+            || ext.eq_ignore_ascii_case("tpp")
+            || ext.eq_ignore_ascii_case("ixx")
+            || ext.eq_ignore_ascii_case("cppm")
+            || ext.eq_ignore_ascii_case("c++")
+            || ext.eq_ignore_ascii_case("h++")
+        {
+            Some(Self::Cpp)
         } else {
             None
         }
@@ -132,6 +167,8 @@ impl StructureLanguage {
             "typescript" => Some(Self::TypeScript),
             "rust" => Some(Self::Rust),
             "lean" => Some(Self::Lean),
+            "c" => Some(Self::C),
+            "cpp" => Some(Self::Cpp),
             _ => None,
         }
     }
@@ -538,6 +575,7 @@ impl StructureRegistry {
                 Some(BuiltinExtractor::Rust),
             );
             registry.register_internal(Box::new(structure_lean::LeanExtractor), None);
+            registry.register_internal(Box::new(structure_c_cpp::CCppExtractor), None);
         }
         registry
     }
@@ -714,6 +752,21 @@ mod tests {
             StructureLanguage::from_path_and_type(Path::new("Main.lean"), "lean"),
             Some(StructureLanguage::Lean)
         );
+        assert_eq!(
+            StructureLanguage::from_path_and_type(Path::new("kernel.c"), "c"),
+            Some(StructureLanguage::C)
+        );
+        assert_eq!(
+            StructureLanguage::from_path_and_type(Path::new("widget.hpp"), "cpp"),
+            Some(StructureLanguage::Cpp)
+        );
+        assert_eq!(
+            StructureLanguage::from_path_and_type(Path::new("mod.cppm"), "unknown"),
+            Some(StructureLanguage::Cpp)
+        );
+        assert_eq!(StructureLanguage::from_name("c++"), Some(StructureLanguage::Cpp));
+        assert_eq!(StructureLanguage::from_name("cxx"), Some(StructureLanguage::Cpp));
+        assert_eq!(StructureLanguage::from_name("c"), Some(StructureLanguage::C));
         assert_eq!(
             StructureLanguage::from_path_and_type(Path::new("script"), "python"),
             Some(StructureLanguage::Python)

@@ -351,6 +351,8 @@ struct ExtractionTask<'a> {
     types: &'a crate::classify::TypeRegistry,
     candidate: AnalysisCandidate,
     language: StructureLanguage,
+    /// True for `.h` headers whose final dialect (`C` or `Cpp`) is resolved from verified bytes.
+    ambiguous_c_header: bool,
 }
 
 enum WorkerResult {
@@ -385,7 +387,7 @@ enum WindowAction {
     Inapplicable,
     Capped,
     IoError,
-    Extracted { slot: usize, language: StructureLanguage, source_bytes: usize },
+    Extracted { slot: usize, source_bytes: usize },
 }
 
 /// Extracted files dispatched to workers and not yet written, with their source bytes.
@@ -566,7 +568,6 @@ impl ExportEmitState {
     fn apply_outcome(
         &mut self,
         writer: &mut GraphWriter<'_>,
-        language: StructureLanguage,
         outcome: FileOutcome,
         limits: &ExtractionLimits,
     ) -> io::Result<()> {
@@ -609,13 +610,14 @@ impl ExportEmitState {
                 }
 
                 let file_key = self.keys.current_key();
+                let emitted_lang = structure.language;
                 for (idx, entity) in structure.entities.iter().enumerate() {
                     writer.record(Record::Node, |sink| {
                         emit_entity(
                             sink,
                             file_key,
                             idx,
-                            language,
+                            emitted_lang,
                             entity,
                             &mut self.key_buf,
                             &mut self.parent_buf,
@@ -633,7 +635,7 @@ impl ExportEmitState {
                             file_key: Arc::clone(&shared_key),
                             source_entity,
                             target: rel.target,
-                            language,
+                            language: emitted_lang,
                             byte_span: rel.byte_span,
                         });
                     }
@@ -653,8 +655,37 @@ impl ExportEmitState {
     }
 }
 
+fn dispatch_language(
+    path: &Path,
+    index: &crate::Index,
+    active_languages: &[StructureLanguage],
+    registry: &StructureRegistry,
+) -> Option<(StructureLanguage, bool)> {
+    if StructureLanguage::is_ambiguous_c_header(path) {
+        let can_c = active_languages.contains(&StructureLanguage::C)
+            && registry.extractor_for(StructureLanguage::C).is_some();
+        let can_cpp = active_languages.contains(&StructureLanguage::Cpp)
+            && registry.extractor_for(StructureLanguage::Cpp).is_some();
+        if can_c || can_cpp {
+            let fallback = if can_c { StructureLanguage::C } else { StructureLanguage::Cpp };
+            return Some((fallback, true));
+        }
+        return None;
+    }
+    let language = StructureLanguage::from_path_extension(path).or_else(|| {
+        let classification = index.classify(path);
+        StructureLanguage::from_path_and_type(path, classification.file_type.as_str())
+    })?;
+    if active_languages.contains(&language) && registry.extractor_for(language).is_some() {
+        Some((language, false))
+    } else {
+        None
+    }
+}
+
 fn run_extraction_task(
     task: &ExtractionTask<'_>,
+    active_languages: &[StructureLanguage],
     registry: &StructureRegistry,
     limits: &ExtractionLimits,
     source_buf: &mut Vec<u8>,
@@ -665,23 +696,36 @@ fn run_extraction_task(
         read_verified_source_into(task.types, &task.candidate, limits.max_file_bytes, source_buf);
     let outcome = match read_result {
         Ok(()) => {
+            let resolved_lang = if task.ambiguous_c_header {
+                let detected = crate::structure::classify_c_or_cpp_header(source_buf);
+                if !active_languages.contains(&detected) {
+                    source_buf.clear();
+                    if source_buf.capacity() > MAX_RETAINED_SOURCE_BUFFER_BYTES {
+                        *source_buf = Vec::new();
+                    }
+                    return FileOutcome::Inapplicable;
+                }
+                detected
+            } else {
+                task.language
+            };
             #[cfg(feature = "structure")]
             {
-                match registry.extractor_with_builtin_for(task.language) {
+                match registry.extractor_with_builtin_for(resolved_lang) {
                     Some((_, Some(BuiltinExtractor::Rust))) => {
-                        rust_worker.extract_owned(task.language, source_buf, limits)
+                        rust_worker.extract_owned(resolved_lang, source_buf, limits)
                     }
                     Some((_, Some(BuiltinExtractor::JsTs))) => {
-                        js_ts_worker.extract(task.language, source_buf, limits)
+                        js_ts_worker.extract(resolved_lang, source_buf, limits)
                     }
-                    Some((extractor, None)) => extractor.extract(task.language, source_buf, limits),
+                    Some((extractor, None)) => extractor.extract(resolved_lang, source_buf, limits),
                     None => FileOutcome::Inapplicable,
                 }
             }
             #[cfg(not(feature = "structure"))]
             {
-                match registry.extractor_for(task.language) {
-                    Some(extractor) => extractor.extract(task.language, source_buf, limits),
+                match registry.extractor_for(resolved_lang) {
+                    Some(extractor) => extractor.extract(resolved_lang, source_buf, limits),
                     None => FileOutcome::Inapplicable,
                 }
             }
@@ -756,18 +800,12 @@ fn write_structure_capture(
                 return Ok::<_, io::Error>(());
             }
             let index = entry.root.index();
-            let language = StructureLanguage::from_path_extension(entry.path).or_else(|| {
-                let classification = index.classify(entry.path);
-                StructureLanguage::from_path_and_type(entry.path, classification.file_type.as_str())
-            });
-            let Some(language) = language else {
+            let Some((language, ambiguous_c_header)) =
+                dispatch_language(entry.path, index, &languages, registry)
+            else {
                 state.coverage.inapplicable_files += 1;
                 return Ok(());
             };
-            if !languages.contains(&language) || registry.extractor_for(language).is_none() {
-                state.coverage.inapplicable_files += 1;
-                return Ok(());
-            }
             if attempted_files >= options.limits.max_total_files as u64 {
                 state.coverage.capped_files += 1;
                 return Ok(());
@@ -783,9 +821,11 @@ fn write_structure_capture(
                 types: index.types(),
                 candidate,
                 language,
+                ambiguous_c_header,
             };
             let outcome = run_extraction_task(
                 &task,
+                &languages,
                 registry,
                 &options.limits,
                 &mut source_buf,
@@ -794,7 +834,7 @@ fn write_structure_capture(
                 #[cfg(feature = "structure")]
                 &mut js_ts_worker,
             );
-            state.apply_outcome(&mut writer, language, outcome, &options.limits)
+            state.apply_outcome(&mut writer, outcome, &options.limits)
         })?;
     } else {
         let queue = ExtractionQueue::new(workers);
@@ -802,6 +842,7 @@ fn write_structure_capture(
         let abort = AtomicBool::new(false);
 
         let limits = &options.limits;
+        let active_langs = &languages;
         let visit_result: io::Result<()> = std::thread::scope(|scope| {
             let queue_closer = CloseOnDrop(&queue);
             for worker in 0..workers {
@@ -820,6 +861,7 @@ fn write_structure_capture(
                         let mut guard = WorkerPanicGuard { abort, tx: &tx, armed: true };
                         let outcome = run_extraction_task(
                             &task,
+                            active_langs,
                             registry,
                             limits,
                             &mut source_buf,
@@ -896,11 +938,11 @@ fn write_structure_capture(
                         WindowAction::Inapplicable => state.coverage.inapplicable_files += 1,
                         WindowAction::Capped => state.coverage.capped_files += 1,
                         WindowAction::IoError => state.coverage.io_error_files += 1,
-                        WindowAction::Extracted { slot, language, source_bytes } => {
+                        WindowAction::Extracted { slot, source_bytes } => {
                             let outcome = outcomes[slot].take().expect("checked present");
                             window.files -= 1;
                             window.source_bytes -= source_bytes;
-                            state.apply_outcome(writer, language, outcome, limits)?;
+                            state.apply_outcome(writer, outcome, limits)?;
                         }
                     }
                 }
@@ -977,18 +1019,8 @@ fn write_structure_capture(
                     .position(|r| std::ptr::eq(r, entry.root))
                     .expect("inventory root present");
                 let index = roots[root_idx].index();
-                let language = StructureLanguage::from_path_extension(entry.path).or_else(|| {
-                    let classification = index.classify(entry.path);
-                    StructureLanguage::from_path_and_type(
-                        entry.path,
-                        classification.file_type.as_str(),
-                    )
-                });
-                let action = match language {
-                    Some(language)
-                        if languages.contains(&language)
-                            && registry.extractor_for(language).is_some() =>
-                    {
+                let action = match dispatch_language(entry.path, index, &languages, registry) {
+                    Some((language, ambiguous_c_header)) => {
                         if attempted_files >= limits.max_total_files as u64 {
                             WindowAction::Capped
                         } else if let Some(candidate) =
@@ -1020,13 +1052,14 @@ fn write_structure_capture(
                                 types: index.types(),
                                 candidate,
                                 language,
+                                ambiguous_c_header,
                             });
-                            WindowAction::Extracted { slot, language, source_bytes }
+                            WindowAction::Extracted { slot, source_bytes }
                         } else {
                             WindowAction::IoError
                         }
                     }
-                    _ => WindowAction::Inapplicable,
+                    None => WindowAction::Inapplicable,
                 };
 
                 if pending.is_empty() && !matches!(action, WindowAction::Extracted { .. }) {
@@ -1466,6 +1499,7 @@ mod tests {
             types: index.types(),
             candidate: index.graph_source_candidate(id, Path::new("a.py")).expect("candidate"),
             language: StructureLanguage::Python,
+            ambiguous_c_header: false,
         };
         let sizes = [384 * KIB, 384 * KIB, 400 * KIB];
         for round in 0..20 {
@@ -2115,5 +2149,73 @@ mod tests {
             .expect("zero limit export");
         assert_eq!(zero_rep.coverage.admitted_files, 0);
         assert_eq!(zero_rep.coverage.capped_files, 40);
+    }
+
+    #[cfg(feature = "structure")]
+    #[test]
+    fn disambiguates_c_and_cpp_dot_h_headers_from_verified_source_and_respects_language_filters() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("c_header.h"),
+            "#ifndef C_HDR_H\n#define C_HDR_H\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n#include <stdint.h>\ntypedef struct { int id; } Handle;\nint open_handle(void);\n#ifdef __cplusplus\n}\n#endif\n#endif\n",
+        )
+        .expect("write c_header.h");
+        fs::write(
+            dir.path().join("cpp_header.h"),
+            "#pragma once\n#include <string>\nnamespace demo {\nclass Client : public Base {\npublic:\n  void send() override;\n};\n}\n",
+        )
+        .expect("write cpp_header.h");
+        fs::write(dir.path().join("impl.c"), "int c_func(void) { return 1; }\n")
+            .expect("write impl.c");
+        fs::write(dir.path().join("impl.cpp"), "namespace demo { void Client::send() {} }\n")
+            .expect("write impl.cpp");
+
+        let spec = crate::query::RequestSpec::new(dir.path());
+        let request =
+            crate::query::Request::build(&spec, SystemTime::now(), &crate::query::AxisNames::FLAGS)
+                .expect("build request");
+        let delivery = crate::query::Delivery::new(CachePolicy::Off, None);
+        let roots =
+            crate::query::RootsRequest::resolve(&[PathBuf::from(dir.path())], request, &delivery)
+                .expect("resolve roots");
+        let capture = prepare_capture(&roots, &delivery).expect("capture");
+
+        // All languages: c_header.h emits `c`, cpp_header.h emits `cpp`.
+        let mut all_out = Vec::new();
+        let all_rep = capture
+            .write_graph(&GraphExportOptions::structure(), GraphEncoding::Document, &mut all_out)
+            .expect("all graph");
+        assert!(all_rep.status.is_complete());
+        assert_eq!(all_rep.coverage.admitted_files, 4);
+        let all_doc: Value = serde_json::from_slice(&all_out).expect("json");
+        let nodes = all_doc["nodes"].as_array().expect("nodes");
+        assert!(nodes.iter().any(|n| n["name"] == "Handle" && n["language"] == "c"));
+        assert!(nodes.iter().any(|n| n["name"] == "Client" && n["language"] == "cpp"));
+
+        // C-only filter admits impl.c and c_header.h, marks cpp_header.h and impl.cpp inapplicable.
+        let mut c_out = Vec::new();
+        let c_rep = capture
+            .write_graph(
+                &GraphExportOptions::structure().with_languages(vec![StructureLanguage::C]),
+                GraphEncoding::Document,
+                &mut c_out,
+            )
+            .expect("c-only graph");
+        assert!(c_rep.status.is_complete());
+        assert_eq!(c_rep.coverage.admitted_files, 2);
+        assert_eq!(c_rep.coverage.inapplicable_files, 2);
+
+        // C++-only filter admits impl.cpp and cpp_header.h, marks c_header.h and impl.c inapplicable.
+        let mut cpp_out = Vec::new();
+        let cpp_rep = capture
+            .write_graph(
+                &GraphExportOptions::structure().with_languages(vec![StructureLanguage::Cpp]),
+                GraphEncoding::Document,
+                &mut cpp_out,
+            )
+            .expect("cpp-only graph");
+        assert!(cpp_rep.status.is_complete());
+        assert_eq!(cpp_rep.coverage.admitted_files, 2);
+        assert_eq!(cpp_rep.coverage.inapplicable_files, 2);
     }
 }

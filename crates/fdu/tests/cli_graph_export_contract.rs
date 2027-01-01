@@ -77,6 +77,26 @@ fn extract_graph_polyglot_covers_python_js_jsx_ts_tsx_rust_and_lean() {
         "import Init.Data.Nat\nnamespace Demo\nstructure Point extends Base where\n  x : Nat\ndef origin : Nat := 0\ntheorem origin_zero : origin = 0 := rfl\nend Demo\n",
     )
     .expect("write lean");
+    fs::write(
+        dir.path().join("core.c"),
+        "#include <stdint.h>\ntypedef struct { int x; } Vec2;\nint vec_sum(Vec2 v) { return v.x; }\n",
+    )
+    .expect("write c");
+    fs::write(
+        dir.path().join("c_api.h"),
+        "#ifdef __cplusplus\nextern \"C\" {\n#endif\nint c_api_init(void);\n#ifdef __cplusplus\n}\n#endif\n",
+    )
+    .expect("write c header");
+    fs::write(
+        dir.path().join("cpp_api.h"),
+        "#include <string>\nnamespace engine {\nclass Service : public Base {\npublic:\n  void run() override;\n};\n}\n",
+    )
+    .expect("write cpp header");
+    fs::write(
+        dir.path().join("service.cpp"),
+        "#include \"cpp_api.h\"\nnamespace engine {\nvoid Service::run() {}\n}\n",
+    )
+    .expect("write cpp");
     fs::write(dir.path().join("README.txt"), "plain text\n").expect("write txt");
 
     let output = Command::new(fdu_bin())
@@ -89,7 +109,7 @@ fn extract_graph_polyglot_covers_python_js_jsx_ts_tsx_rust_and_lean() {
     let doc: Value = serde_json::from_slice(&output.stdout).expect("valid json");
     assert_eq!(doc["schema"], "fdu.graph/1");
     assert_eq!(doc["summary"]["complete"], Value::Bool(true));
-    assert_eq!(doc["summary"]["coverage"]["admitted_files"], Value::from(7));
+    assert_eq!(doc["summary"]["coverage"]["admitted_files"], Value::from(11));
     assert_eq!(doc["summary"]["coverage"]["inapplicable_files"], Value::from(1));
 
     let producers: BTreeSet<&str> = doc["inventory"]["producers"]
@@ -98,7 +118,10 @@ fn extract_graph_polyglot_covers_python_js_jsx_ts_tsx_rust_and_lean() {
         .iter()
         .filter_map(|p| p["id"].as_str())
         .collect();
-    assert_eq!(producers, BTreeSet::from(["fdu-lean", "oxc-js-ts", "ruff-python", "syn-rust"]));
+    assert_eq!(
+        producers,
+        BTreeSet::from(["fdu-c-cpp", "fdu-lean", "oxc-js-ts", "ruff-python", "syn-rust"])
+    );
 
     let nodes = doc["nodes"].as_array().expect("nodes");
     let entity_langs: BTreeSet<&str> = nodes
@@ -108,7 +131,17 @@ fn extract_graph_polyglot_covers_python_js_jsx_ts_tsx_rust_and_lean() {
         .collect();
     assert_eq!(
         entity_langs,
-        BTreeSet::from(["javascript", "jsx", "lean", "python", "rust", "tsx", "typescript"])
+        BTreeSet::from([
+            "c",
+            "cpp",
+            "javascript",
+            "jsx",
+            "lean",
+            "python",
+            "rust",
+            "tsx",
+            "typescript",
+        ])
     );
 
     let edges = doc["edges"].as_array().expect("edges");
@@ -126,7 +159,28 @@ fn extract_graph_polyglot_covers_python_js_jsx_ts_tsx_rust_and_lean() {
     assert!(filtered.status.success());
     let fdoc: Value = serde_json::from_slice(&filtered.stdout).expect("filtered json");
     assert_eq!(fdoc["summary"]["coverage"]["admitted_files"], Value::from(2));
-    assert_eq!(fdoc["summary"]["coverage"]["inapplicable_files"], Value::from(6));
+    assert_eq!(fdoc["summary"]["coverage"]["inapplicable_files"], Value::from(10));
+
+    // `.h` disambiguation respects `--graph-lang=c` vs `--graph-lang=cpp` cleanly.
+    let c_only = Command::new(fdu_bin())
+        .args(["--cache=off", "--extract=graph", "--graph-lang=c", "--format=json"])
+        .arg(dir.path())
+        .output()
+        .expect("run c-only graph");
+    assert!(c_only.status.success());
+    let cdoc: Value = serde_json::from_slice(&c_only.stdout).expect("c-only json");
+    assert_eq!(cdoc["summary"]["coverage"]["admitted_files"], Value::from(2));
+    assert_eq!(cdoc["summary"]["coverage"]["inapplicable_files"], Value::from(10));
+
+    let cpp_only = Command::new(fdu_bin())
+        .args(["--cache=off", "--extract=graph", "--graph-lang=cpp", "--format=json"])
+        .arg(dir.path())
+        .output()
+        .expect("run cpp-only graph");
+    assert!(cpp_only.status.success());
+    let cppdoc: Value = serde_json::from_slice(&cpp_only.stdout).expect("cpp-only json");
+    assert_eq!(cppdoc["summary"]["coverage"]["admitted_files"], Value::from(2));
+    assert_eq!(cppdoc["summary"]["coverage"]["inapplicable_files"], Value::from(10));
 }
 
 #[cfg(not(feature = "structure"))]
