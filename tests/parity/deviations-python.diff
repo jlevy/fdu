@@ -1975,7 +1975,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -
 -    fdu .                                      directory sizes (the default)
 -    fdu . --view=code,documents                lines of code and words, one scan
--    fdu . --extract=graph                      code-structure graph (Python, JS/TS, Rust, Lean 4)
+-    fdu . --extract=graph                      code-structure graph (Python, JS/TS, Rust, Lean 4, C/C++)
 -    fdu . --view=code                          standard lines of code by language
 -    fdu . --view=documents                     words and pages by document format
 -    fdu . --ignored=exclude                    omit entries covered by .gitignore
@@ -2189,7 +2189,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -GRAPH EXTRACTION
 -  --extract=graph streams the retained path graph plus in-process code-structure
 -  entities and written relationships (imports, inherits, implements) in fdu.graph/1
--  format for Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4.
+-  format for Python, JavaScript/JSX, TypeScript/TSX, Rust, Lean 4, and C/C++.
 -  --extract=metadata-graph emits directory and file metadata only, reading no
 -  source bodies, and works even when built without the `structure` build feature.
 -
@@ -2198,7 +2198,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -    fdu . --extract=metadata-graph --format=json
 -
 -  --graph-lang accepts a comma-separated list of dialects (python, javascript,
--  jsx, typescript, tsx, rust, lean) or aliases (py, js, ts, rs, lean4).
+-  jsx, typescript, tsx, rust, lean, c, cpp) or aliases (py, js, ts, rs, lean4, c++).
 -  --graph-max-file-bytes overrides the per-file source byte cap (default 4 MiB).
 -  --format accepts jsonl (default) or json. Scope, cache, --allow-partial,
 -  --color, and --quiet apply; view, selection, --analyze, and --watch flags are

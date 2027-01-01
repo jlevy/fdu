@@ -199,7 +199,7 @@ mod tests {
 
     #[test]
     fn parses_graph_language_list_and_rejects_unknown() {
-        let langs = parse_graph_languages("python,ts,rust,lean").expect("valid list");
+        let langs = parse_graph_languages("python,ts,rust,lean,c,c++").expect("valid list");
         assert_eq!(
             langs,
             vec![
@@ -207,6 +207,8 @@ mod tests {
                 StructureLanguage::TypeScript,
                 StructureLanguage::Rust,
                 StructureLanguage::Lean,
+                StructureLanguage::C,
+                StructureLanguage::Cpp,
             ]
         );
         assert!(parse_graph_languages("cobol").is_err());

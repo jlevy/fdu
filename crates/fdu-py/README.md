@@ -419,8 +419,8 @@ one or several disjoint roots, sharing a single `snapshot` identity across ordin
 reports (`PreparedGraph.report()`) and streaming `fdu.graph/1` exports
 (`PreparedGraph.write_graph()` and `PreparedGraph.write_metadata()`, writing `json` or
 `jsonl`). `write_graph()` extracts declarations and written relationships in-process for
-Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4 with optional `languages`
-filtering and `ExtractionLimits` bounds, returning a `GraphExportReport`.
+Python, JavaScript/JSX, TypeScript/TSX, Rust, Lean 4, and C/C++ with optional
+`languages` filtering and `ExtractionLimits` bounds, returning a `GraphExportReport`.
 
 ```python
 from pathlib import Path

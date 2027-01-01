@@ -28,6 +28,7 @@ keys, and modifiers.
 | JavaScript / JSX / TypeScript / TSX (`.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`) | Pure-Rust `oxc_parser` | `oxc-js-ts` |
 | Rust (`.rs`) | Pure-Rust `syn` | `syn-rust` |
 | Lean 4 (`.lean`, `.hlean`) | In-tree pure-Rust Lean 4 scanner | `fdu-lean` |
+| C and C++ (`.c`, `.h`, `.cc`, `.cpp`, `.cxx`, `.hh`, `.hpp`, `.hxx`, `.ipp`, `.tpp`, `.ixx`, `.cppm`, `.c++`, `.h++`) | In-tree pure-Rust C and C++ preprocessor-aware parser | `fdu-c-cpp` |
 
 Built-in parsers are gated behind the `structure` Cargo build feature in `fdu-core`
 (enabled by default in the `fdu` CLI and `fdu-py` wheels, off in minimal
@@ -50,9 +51,13 @@ fdu --extract=metadata-graph ./src > inventory.jsonl
 ```
 
 Accepted `--graph-lang` dialects are `python` (`py`), `javascript` (`js`), `jsx`,
-`typescript` (`ts`), `tsx`, `rust` (`rs`), and `lean` (`lean4`). Because `jsx` and `tsx`
-are distinct dialects, filtering to `--graph-lang=typescript` leaves `.tsx` files
-inapplicable unless `tsx` is also named.
+`typescript` (`ts`), `tsx`, `rust` (`rs`), `lean` (`lean4`), `c`, and `cpp` (`c++`,
+`cxx`, `cc`, `hpp`). Because `jsx` and `tsx` are distinct dialects, filtering to
+`--graph-lang=typescript` leaves `.tsx` files inapplicable unless `tsx` is also named.
+Ambiguous `.h` headers are classified as `c` or `cpp` from their verified source bytes,
+ignoring comments, strings, preprocessor directives, and `#ifdef __cplusplus`
+compatibility guards, so `--graph-lang=c` admits C headers and `--graph-lang=cpp` admits
+C++ `.h` headers cleanly.
 
 Optional protective bounds use engine-owned defaults (`--graph-max-file-bytes`, default
 4 MiB per file). Every stream ends with a terminal `summary` record reporting exact

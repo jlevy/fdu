@@ -9,7 +9,9 @@ import fdu
 import pytest
 
 
-def test_prepare_graph_polyglot_writes_metadata_and_all_five_languages(tmp_path: Path) -> None:
+def test_prepare_graph_polyglot_writes_metadata_and_all_supported_languages(
+    tmp_path: Path,
+) -> None:
     root = tmp_path / "repo"
     root.mkdir()
     (root / "app.py").write_text(
@@ -41,12 +43,29 @@ def test_prepare_graph_polyglot_writes_metadata_and_all_five_languages(tmp_path:
         "import Init.Data.Nat\nnamespace Demo\ndef origin : Nat := 0\nend Demo\n",
         encoding="utf-8",
     )
+    (root / "core.c").write_text(
+        "#include <stdint.h>\ntypedef struct { int x; } Point;\nint sum(Point p) { return p.x; }\n",
+        encoding="utf-8",
+    )
+    (root / "c_api.h").write_text(
+        '#ifdef __cplusplus\nextern "C" {\n#endif\nint c_init(void);\n#ifdef __cplusplus\n}\n#endif\n',
+        encoding="utf-8",
+    )
+    (root / "cpp_api.h").write_text(
+        "#include <string>\nnamespace svc {\nclass Runner : public Base {\n"
+        "public:\n  void start() override;\n};\n}\n",
+        encoding="utf-8",
+    )
+    (root / "runner.cpp").write_text(
+        '#include "cpp_api.h"\nnamespace svc {\nvoid Runner::start() {}\n}\n',
+        encoding="utf-8",
+    )
     (root / "notes.txt").write_text("hello\n", encoding="utf-8")
 
     prepared = fdu.prepare_graph(root, cache=fdu.CachePolicy.OFF)
     assert prepared.snapshot
     report = prepared.report()
-    assert report.scanned.files == 8
+    assert report.scanned.files == 12
 
     meta_out = tmp_path / "meta.json"
     prepared.write_metadata(meta_out, format=fdu.Format.JSON)
@@ -60,10 +79,10 @@ def test_prepare_graph_polyglot_writes_metadata_and_all_five_languages(tmp_path:
     assert isinstance(summary, fdu.GraphExportReport)
     assert summary.snapshot == prepared.snapshot
     assert summary.complete is True
-    assert summary.admitted_files == 7
+    assert summary.admitted_files == 11
     assert summary.inapplicable_files == 1
-    assert summary.entities > 10
-    assert summary.relations >= 5
+    assert summary.entities > 18
+    assert summary.relations >= 8
 
     graph_doc = json.loads(graph_out.read_text(encoding="utf-8"))
     assert graph_doc["schema"] == "fdu.graph/1"
@@ -80,17 +99,29 @@ def test_prepare_graph_polyglot_writes_metadata_and_all_five_languages(tmp_path:
         "tsx",
         "rust",
         "lean",
+        "c",
+        "cpp",
     }
 
-    # Language filter narrows extraction cleanly.
+    # Language filter narrows extraction cleanly, including .h C-vs-C++ disambiguation.
     rust_lean_out = tmp_path / "rust-lean.jsonl"
     filtered = prepared.write_graph(rust_lean_out, languages=("rust", "lean"))
     assert filtered.admitted_files == 2
-    assert filtered.inapplicable_files == 6
+    assert filtered.inapplicable_files == 10
     lines = [json.loads(line) for line in rust_lean_out.read_text(encoding="utf-8").splitlines()]
     assert lines[0]["record"] == "header"
     assert lines[-1]["record"] == "summary"
     assert lines[-1]["summary"]["complete"] is True
+
+    c_only_out = tmp_path / "c-only.jsonl"
+    c_only = prepared.write_graph(c_only_out, languages=("c",))
+    assert c_only.admitted_files == 2
+    assert c_only.inapplicable_files == 10
+
+    cpp_only_out = tmp_path / "cpp-only.jsonl"
+    cpp_only = prepared.write_graph(cpp_only_out, languages=("c++",))
+    assert cpp_only.admitted_files == 2
+    assert cpp_only.inapplicable_files == 10
 
 
 def test_prepare_graph_rejects_unknown_language_and_invalid_limits(tmp_path: Path) -> None:

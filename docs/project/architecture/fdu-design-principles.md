@@ -1226,9 +1226,9 @@ real dependency tree to shed:
   index, snapshot, CLI, and Python surfaces working, and the index never learns what a
   filesystem event is.
 - `structure` adds the built-in pure-Rust code-structure parsers (`ruff_python_parser`,
-  `oxc_parser`, `syn`, and the Lean 4 extractor); removing it keeps `fdu-core`
-  dependency-minimal while preserving the `StructureExtractor` trait and metadata-only
-  graph streaming.
+  `oxc_parser`, `syn`, and the in-tree Lean 4 and C/C++ extractors); removing it keeps
+  `fdu-core` dependency-minimal while preserving the `StructureExtractor` trait and
+  metadata-only graph streaming.
 
 `.gitignore` handling has no external dependency tree, so it is always compiled in, and
 `ScanConfig::read_controls` is the per-request switch for its filesystem reads, on by

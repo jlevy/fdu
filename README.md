@@ -84,7 +84,7 @@ More on how it was built
   Results are cached, so a repeated run reads only the files that changed.
 - **Code-structure graphs:** `--extract=graph` streams an `fdu.graph/1` JSON or JSONL
   graph of files, directories, declarations, and written relationships across Python,
-  JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4, in-process with zero external
+  JavaScript/JSX, TypeScript/TSX, Rust, Lean 4, and C/C++, in-process with zero external
   workers. `--extract=metadata-graph` exports directory and regular-file nodes with
   parent links and metadata without reading file contents.
 - **Find and inventory:** Select entries by kind, glob, size, and age, such as every

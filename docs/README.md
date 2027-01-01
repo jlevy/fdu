@@ -13,7 +13,7 @@ live change feed, the Rust and Python libraries, speed, and comparison with othe
 - [Machine output and schemas](machine-output.md): `fdu.report/14`, `fdu.stream/3`,
   `fdu.cache/4`, and `fdu.graph/1`
 - [Code-structure graph extraction](project/guides/graph-extraction.md): Python,
-  JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4 across CLI, Python, and Rust
+  JavaScript/JSX, TypeScript/TSX, Rust, Lean 4, and C/C++ across CLI, Python, and Rust
 - [Find what was written recently](usage.md#find-what-was-written-recently): where disk
   space went over a window, from one scan with no saved state
 - [Performance measurements](performance-measurements.md): run times and throughput

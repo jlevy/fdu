@@ -223,9 +223,10 @@ without native observation.
 The `watch` build feature supplies observation hints and their driver, not a second
 index or change contract.
 The `structure` build feature supplies the built-in pure-Rust code-structure extractors
-(Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4) behind `StructureExtractor`
-and `StructureRegistry`; leaving it out keeps `fdu-core` dependency-minimal while
-preserving the trait and metadata-only `fdu.graph/1` streaming contract.
+(Python, JavaScript/JSX, TypeScript/TSX, Rust, Lean 4, and C/C++) behind
+`StructureExtractor` and `StructureRegistry`; leaving it out keeps `fdu-core`
+dependency-minimal while preserving the trait and metadata-only `fdu.graph/1` streaming
+contract.
 
 Ignore handling is a fixed semantic capability, always compiled in.
 It adds no dependency, so a compile-time gate would remove only code; what a consumer

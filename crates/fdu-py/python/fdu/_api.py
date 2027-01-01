@@ -746,9 +746,11 @@ class PreparedGraph:
 
         When ``include_structure`` is true (default), extracts declarations and written
         relationships for every supported dialect: ``python`` (``py``), ``javascript``
-        (``js``), ``jsx``, ``typescript`` (``ts``), ``tsx``, ``rust`` (``rs``), and
-        ``lean`` (``lean4``). Pass ``languages`` to filter to specific dialects; note
-        that ``jsx`` and ``tsx`` are distinct from ``javascript`` and ``typescript``.
+        (``js``), ``jsx``, ``typescript`` (``ts``), ``tsx``, ``rust`` (``rs``),
+        ``lean`` (``lean4``), ``c``, and ``cpp`` (``c++``, ``cxx``, ``cc``, ``hpp``).
+        Pass ``languages`` to filter to specific dialects; note that ``jsx`` and ``tsx``
+        are distinct from ``javascript`` and ``typescript``, and ``.h`` headers are
+        classified as ``c`` or ``cpp`` from their verified source contents.
         """
         if isinstance(languages, (str, bytes, bytearray)):
             raise TypeError("languages must be a sequence of language names, not str or bytes")
