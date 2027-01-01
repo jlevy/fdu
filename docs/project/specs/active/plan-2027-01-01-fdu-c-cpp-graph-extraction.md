@@ -86,9 +86,13 @@ languages under a single unified extractor (`fdu-c-cpp`), including:
 
 Before committing to a parser architecture, spike `fdu-lwqq` evaluated every viable Rust
 and C library candidate empirically on Rust `1.100.0` (the pinned repository toolchain)
-and benchmarked `tree-sitter-c` and `tree-sitter-cpp` across 2,218 real C and C++ files
-(43.97 MiB) from `cpython` (`92dbd07`), `zstd` (`9943ea1`), `fmt` (`d714838`), and
-`electron/shell`.
+and benchmarked `tree-sitter-c` and `tree-sitter-cpp` across 2,218 files (43.97 MiB)
+from `cpython` (`92dbd07`), `zstd` (`9943ea1`), `fmt` (`d714838`), and `electron/shell`
+(`1c1c132`, tag `v22.3.26`). Of those 2,218 initial spike files, 2,216 match the 14
+supported C and C++ extensions; the 2-file difference is two `.inl` data-table files in
+`zstd` (`build/single_file_libs/examples/testcard-dxt1.inl` and
+`build/single_file_libs/examples/testcard-zstd.inl`) intentionally excluded from the
+extension set below.
 
 ### Candidate Comparison
 
@@ -107,9 +111,9 @@ In spike `fdu-lwqq`, `ts-probe` parsed four upstream repositories with `tree-sit
 | Corpus | Files | Size (MiB) | `tree-sitter` Time (s) | Throughput (MiB/s) | Files with CST Errors | Total Error Nodes | Representative Failure Idioms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | `cpython` (`92dbd07`) | 1,154 | 32.35 | 8.540 | 3.8 | **791 / 1,154 (68.5%)** | 13,047 | `PyObject_HEAD`, `PyAPI_FUNC(PyObject*)`, `#ifdef __cplusplus extern "C" {` |
-| `zstd` (`9943ea1`) | 284 | 5.80 | 3.117 | 1.9 | **126 / 284 (44.4%)** | 2,754 | Macro-guarded `#include`, inline export macros, `.inl` data fragments |
+| `zstd` (`9943ea1`) | 284 (282 supported and 2 `.inl`) | 5.80 | 3.117 | 1.9 | **126 / 284 (44.4%)** | 2,754 | Macro-guarded `#include`, inline export macros, `.inl` data fragments |
 | `fmt` (`d714838`) | 77 | 2.50 | 0.834 | 3.0 | **41 / 77 (53.2%)** | 1,759 | `FMT_BEGIN_NAMESPACE`, `FMT_BEGIN_EXPORT`, `[[gnu::...]]`, `#if FMT_HAS_INCLUDE(<version>)` |
-| `electron/shell` | 703 | 3.32 | 1.124 | 3.0 | **112 / 703 (15.9%)** | 570 | `WINAPI`, `#if BUILDFLAG(...)` conditional blocks inside namespaces |
+| `electron/shell` (`1c1c132`) | 703 | 3.32 | 1.124 | 3.0 | **112 / 703 (15.9%)** | 570 | `WINAPI`, `#if BUILDFLAG(...)` conditional blocks inside namespaces |
 
 Two conclusions follow directly from this measurement:
 
@@ -205,37 +209,59 @@ In `crates/fdu-core/src/graph/graph_structure_export.rs`:
    files, every node and edge in a C++ `.h` header carries `"language": "cpp"`, and
    every node and edge in a C `.h` header carries `"language": "c"`.
 
-4. **Classification rules (`classify_c_or_cpp_header`):** One O(N) pass over the
-   verified UTF-8 bytes that skips:
+4. **Classification rules (`classify_c_or_cpp_header`):** One strictly O(N) pass over
+   the verified UTF-8 bytes (all attribute and declaration lookaheads bounded so
+   malformed `class [[` sequences never scan quadratically) that skips:
    - `//` line comments (including backslash-continued line comments) and `/* ... */`
      block comments,
-   - string literals (`"..."`), raw string literals (`R"delim(...)delim"`), and
-     character literals (`'...'`),
-   - preprocessor directive lines (including backslash-continued multi-line `#define`
-     bodies), and
-   - `#ifdef __cplusplus`, `#if defined(__cplusplus)`, and `#if __cplusplus` conditional
-     blocks (so C headers offering `extern "C" {` linkage guards or optional C++ helper
-     wrappers stay `StructureLanguage::C`).
+   - string literals (`"..."`, including CRLF backslash continuations `\\\r\n`), C++ raw
+     string literals (`R"delim(...)delim"` with bounded lookahead so C macro string
+     concatenation never swallows the file), and character literals (`'...'`),
+   - preprocessor directive lines (including quote-aware string skipping so
+     `#define OPEN "/*"` never starts a block comment, and backslash-continued
+     multi-line `#define` bodies),
+   - `#if 0` and `#if (0)` disabled conditional arms (tracking `#elif`, `#elifdef`,
+     `#elifndef`, `#else`, and `#endif`), and
+   - C++-only `#ifdef __cplusplus`, `#if defined(__cplusplus)`, `#if __cplusplus`
+     blocks, plus the `#else` branch of `#ifndef __cplusplus` /
+     `#if !defined(__cplusplus)` guards (so dual C/C++ headers offering `extern "C" {`
+     linkage guards or optional C++ helper wrappers stay `StructureLanguage::C`).
 
    Outside those skipped regions, return `StructureLanguage::Cpp` upon encountering any
    unambiguous C++-only construct:
    - `namespace` (at statement start, optionally preceded by `inline` or `export`)
-   - `template` followed by `<`
-   - `class` followed by an identifier and `{`, `:`, `;`, `final`, or an export-macro
-     token before `{` or `:` (avoiding C variables or parameters named `class`)
+   - `template` followed by `<` at statement start (avoiding C expressions such as
+     `return template < 10;`)
+   - `class` followed by an identifier and `{`, `:`, `;`, `final`, or a single
+     export-macro/attribute token before `{` or `:` (avoiding C variables or parameters
+     named `class`, and bounding `[[...]]` attribute skips to prevent quadratic scans)
+   - `struct` or `class` with a C++ base-class clause
+     (`struct Derived : [public|protected|private|virtual] Base {`)
+   - member functions, constructors, or destructors declared inside a `struct` or
+     `class` body (for example, `struct S { void f(); };` or `struct S { ~S(); };`)
+   - `operator` followed by an operator token or conversion type and `(`
    - `concept` followed by an identifier and `=`
    - `using namespace` or `using <ident> =`
-   - `enum class` or `enum struct`
-   - whole-token `std::`, `constexpr`, `consteval`, `constinit`, `noexcept`, `nullptr`,
-     `static_cast<`, `reinterpret_cast<`, `dynamic_cast<`, `const_cast<`
+   - `enum class <Ident>` or `enum struct <Ident>` followed by `{`, `:`, or `;`
+     (requiring a tag identifier so valid C `enum class { A };` stays C)
+   - whole-token `std::`, `consteval`, `constinit`, `static_cast<`, `reinterpret_cast<`,
+     `dynamic_cast<`, `const_cast<`
+   - `noexcept` only in C++ exception-specifier position (immediately following `)` or
+     `noexcept(` — avoiding valid C17 identifiers such as `int noexcept(void);`)
    - line-leading access specifiers `public:`, `private:`, `protected:`
    - member-function qualifiers `override` or `final` following `)` (optionally after
      `const` or `noexcept`)
 
-   Otherwise return `StructureLanguage::C`. Note: When an already-classified index
-   (e.g., from content analysis) runs, the verified-source classifier supersedes the 16
-   KiB heuristic on `.h` files so cold and warm graph exports produce byte-identical
-   output regardless of whether prior content classification ran.
+   Otherwise fall back to `StructureLanguage::C`. Inherently ambiguous headers—including
+   empty headers, include-guard-only headers, plain C/C++-valid prototypes, and headers
+   using only C23-shared spellings (`constexpr`, `nullptr`) without any C++-only
+   construct above—deliberately classify as `StructureLanguage::C`. Note: When an
+   already-classified index (e.g., from content analysis) runs, the verified-source
+   classifier supersedes the 16 KiB heuristic on `.h` files so cold and warm graph
+   exports produce byte-identical output regardless of whether prior content
+   classification ran. Also note that `ExtractionLimits::max_total_files` counts
+   candidate read attempts, including ambiguous `.h` headers read for dialect
+   classification that are later marked `Inapplicable` under a single-dialect filter.
 
 ### 3. Unified C and C++ Lexer and Preprocessor Engine (`structure_c_cpp.rs`)
 
@@ -407,54 +433,68 @@ These rules address the exact hazards encountered in `cpython`, `zstd`, `fmt`, a
    - Reject files exceeding `limits.max_file_bytes` or `u32::MAX` with
      `FileOutcome::Capped`.
    - Reject invalid UTF-8 with `FileOutcome::Unsupported` via `decode_utf8`.
-   - Enforce `MAX_NESTING_DEPTH = 256` on delimiter and scope nesting, returning
-     `FileOutcome::Capped` on adversarial deeply nested inputs (never overflowing the
-     stack).
+   - Enforce `MAX_NESTING_DEPTH = 256` uniformly across every scope and delimiter path —
+     including `(`, `[`, and `{` nesting inside skipped function bodies, parameter
+     lists, base-class lists, and template brackets — returning `FileOutcome::Capped`
+     atomically on adversarial deeply nested inputs (never overflowing the stack).
    - Wire `StructureLanguage::C | StructureLanguage::Cpp` in `structure_preflight.rs`
-     (either returning `Ok(())` like `StructureLanguage::Lean` because `structure_c_cpp`
-     is strictly non-recursive with its own `MAX_NESTING_DEPTH` check, or running a
-     matching C-comment/raw-string-aware preflight — using the extractor’s own
-     raw-string-and-preprocessor-aware `MAX_NESTING_DEPTH` guard avoids duplicate lexing
-     while guaranteeing zero stack overflow!).
+     (returning `Ok(())` like `StructureLanguage::Lean` because `structure_c_cpp` is
+     strictly iterative and enforces `MAX_NESTING_DEPTH` directly across its own
+     preprocessor-and-raw-string-aware scanner).
    - Enforce `limits.max_entities_per_file`, `limits.max_relations_per_file`, and
-     `MAX_FILE_RELATION_TARGET_BYTES` incrementally during parsing AND via
-     `enforce_per_file_limits`.
-   - Return `FileOutcome::ParseError` on genuinely truncated/unterminated lexical inputs
-     (e.g., unterminated `/*` block comment or unterminated raw string literal) or
-     severely malformed unbalanced delimiters outside preprocessor-reconciled branches,
-     while admitting valid unpreprocessed C and C++ cleanly.
+     `MAX_FILE_RELATION_TARGET_BYTES` incrementally while collecting temporary item
+     lists (namespace segments, typedef aliases, multi-declarator fields/constants, and
+     anonymous typedef placeholders) so untrusted inputs cannot allocate unbounded
+     intermediate buffers before `enforce_per_file_limits` runs.
+   - Fail closed with `FileOutcome::ParseError` (zero leaked entities or edges) on
+     unterminated lexical inputs outside `#if 0` (unterminated `/*` block comment,
+     ordinary string/char literal, or C++ raw string literal), unclosed scopes or
+     delimiters at EOF, or incomplete non-empty declarations truncated before `;` or
+     `{`, while admitting valid unpreprocessed C and C++ (including split-header
+     conditional idioms) cleanly.
+   - Validate at the `graph_structure_export.rs` worker boundary that any admitted
+     `FileStructure.language` matches the resolved active dialect before emission.
 
 ## Iterative Real-World Corpus Validation Plan
 
-Matching how prior languages in `fdu` were qualified against native compilers on real
-repositories (`docs/project/research/evidence/code-structure-corpus-2026-12-04.md`),
-implementation includes an explicit **multi-pass corpus iteration phase** before
-submitting the core extractor PR:
+Matching the repository’s
+[parser qualification runbook](../../guides/parser-qualification.md) and how prior
+languages were qualified against native compilers on real repositories
+(`docs/project/research/evidence/code-structure-corpus-2026-12-04.md`), implementation
+includes an explicit **multi-pass corpus iteration phase** before promoting the PRs out
+of draft:
 
 ### Reference Corpora
 
-| Corpus | Language Focus | Size | Why Included |
-| --- | --- | --- | --- |
-| `python/cpython` (`92dbd07`) | C99/C11 (`.c`, `.h`) | 1,154 files, 32.35 MiB | Heavy production macros (`PyAPI_FUNC`, `PyObject_HEAD`, `Py_LOCAL_INLINE`), `typedef struct`, `#ifdef __cplusplus`, header prototypes, Clinic headers |
-| `facebook/zstd` (`9943ea1`) | Systems C + C++ (`pzstd`) | 284 files, 5.80 MiB | Mixed C and C++ `.h` headers in one repository, compiler attributes, bitfields, inline functions, compilable with `clang -Ilib` |
-| `fmtlib/fmt` (`d714838`) | Modern C++11–C++23 (`.h`, `.cc`, `.cppm`) | 77 files, 2.50 MiB | Templates, concepts, `constexpr`/`consteval`, C++20 modules (`module;`, `export module fmt;`), namespaces, operators, out-of-line methods, compilable with `clang++ -std=c++20 -Iinclude` |
-| `electron/shell` | Chromium-style C++20 (`.h`, `.cc`) | 703 files, 3.32 MiB | Large application C++ with `.h` headers, deep namespaces, multiple inheritance, `override`/`final`, deleted constructors, `#if BUILDFLAG(...)` |
+| Corpus | Pinned Revision | Language Focus | Supported Files (Spike Total) | Why Included |
+| --- | --- | --- | ---: | --- |
+| `python/cpython` | `92dbd07ec05e` (`92dbd07`) | C99/C11 (`.c`, `.h`) | 1,154 (1,154) | Heavy production macros (`PyAPI_FUNC`, `PyObject_HEAD`, `Py_LOCAL_INLINE`), `typedef struct`, `#ifdef __cplusplus`, header prototypes, Clinic headers |
+| `facebook/zstd` | `9943ea1f2693` (`9943ea1`) | Systems C and C++ (`pzstd`) | 282 (284 incl. 2 `.inl` tables) | Mixed C and C++ `.h` headers in one repository, compiler attributes, bitfields, inline functions, compilable with `clang -Ilib` |
+| `fmtlib/fmt` | `d7148382a8d8` (`d714838`) | Modern C++11–C++23 (`.h`, `.cc`, `.cppm`) | 77 (77) | Templates, concepts, `constexpr`/`consteval`, C++20 modules (`module;`, `export module fmt;`), namespaces, operators, out-of-line methods, compilable with `clang++ -std=c++20 -Iinclude` |
+| `electron/shell` | `1c1c13234f60` (`v22.3.26`) | Chromium-style C++20 (`.h`, `.cc`) | 703 (703) | Large application C++ with `.h` headers, deep namespaces, multiple inheritance, `override`/`final`, deleted constructors, `#if BUILDFLAG(...)` |
+| **Total** | — | — | **2,216** (2,218 spike) | 43.97 MiB across four distinct C and C++ dialects and code styles |
 
 ### Independent Oracles
 
-1. **Compiler AST oracle (`clang` and `clang++ -Xclang -ast-dump=json`):**
-   - Run on a comprehensive self-contained C99/C11/C23 and C++11/14/17/20/23
-     differential suite covering every construct in the entity and relation tables
-     above.
-   - Run on real compilable upstream files from `zstd` (`lib/common/*.c`,
-     `lib/compress/*.c`, `lib/decompress/*.c` with `-Ilib -Ilib/common`) and `fmt`
-     (`src/os.cc`, `src/format.cc`, `include/fmt/*.h` with `-std=c++20 -Iinclude`).
+1. **Compiler AST oracle (`Apple clang 21.0.0`, `clang` and
+   `clang++ -fsyntax-only -Xclang -ast-dump=json`):**
+   - Run on a comprehensive self-contained C89/C11/C23 and C++11/14/17/20/23
+     differential and adversarial stress suite (`-std=c17`, `-std=c23`, `-std=c++20`)
+     covering every construct in the entity and relation tables above.
+   - Run on real compilable upstream files from `zstd` (`lib/common`, `lib/compress`,
+     `lib/decompress`, `lib/dictBuilder`, `lib/legacy` with
+     `-x c -std=c11 -Ilib -Ilib/common -Ilib/dictBuilder -Ilib/legacy`), `fmt`
+     (`src/*.cc`, `include/fmt/*.h` with `-x c++ -std=c++20 -Iinclude`), and `cpython`
+     (compilable `.c` units and `Include/*.h` headers via `Python.h` with generated
+     `pyconfig.h` and `-IInclude -IInclude/internal -I.`), paired with `clang -E`
+     active-line attribution.
    - **Target:** 100% exact match on every source-declared entity kind, name, parent
-     hierarchy, line location, and inheritance base (excluding macro-expanded synthetic
-     AST nodes, which are explicitly outside the source-declared projection).
+     hierarchy, byte/line span, and inheritance edge (with macro-expanded synthetic AST
+     nodes and inactive `#ifdef` branches explicitly separated and accounted for).
 2. **Whole-repository CST oracle (`tree-sitter-c` `0.24.2` and `tree-sitter-cpp`
    `0.23.4`):**
-   - Run across all 2,218 files of `cpython`, `zstd`, `fmt`, and `electron/shell`.
+   - Run across all 2,216 supported C and C++ files of `cpython`, `zstd`, `fmt`, and
+     `electron/shell`.
    - On every file where `tree-sitter` parses cleanly (`errors == 0`), compare extracted
      `namespace`, `class`, `struct`, `union`, `enum`, `typedef`, `using`, `concept`,
      `function` definitions, `#include` imports, and `#define` macros entity-by-entity.
@@ -466,25 +506,33 @@ submitting the core extractor PR:
 
 1. **Pass 1 (Baseline):** Run compiled `fdu --extract=graph` across all four corpora and
    the `clang`/`clang++` oracle suite.
-   Measure admission rate, throughput (MiB/s), `.h` classification accuracy, and produce
-   a full categorized diff of missing, extra, and misclassified entities/edges.
+   Measure admission rate, throughput (MiB/s), `.h` classification accuracy, and record
+   full categorized before-counts of missing, extra, wrong-kind, wrong-parent,
+   wrong-span, and wrong-edge discrepancies.
 2. **Pass 2+ (Targeted Fixes and Regression Tests):** Fix every real bug class exposed
-   by Pass 1 (for example, K&R parameter lists, nested function-pointer declarations,
-   struct-body macro lines, template-specialization method definitions, multi-line
-   signatures, C++20 `requires` clauses, anonymous `struct`/`union` members, `#elif`
-   brace splits). Add a focused permanent unit test in `structure_c_cpp.rs` for every
-   fixed real-world idiom.
+   by prior passes (including K&R parameter lists, nested function-pointer declarations,
+   struct-body macro lines, template-specialization constructors, trailing attributes,
+   C++11 `T&&` rvalue prototypes, C++20 `requires` clauses, function-try-blocks,
+   anonymous `struct`/`union` members, `#if 0`/`#else` stack reconciliation, and
+   malformed EOF handling).
+   Add a focused permanent unit test in `structure_c_cpp.rs` or `structure_c_header.rs`
+   for every fixed real-world idiom.
 3. **Convergence Gate:** Stop iterating only when:
-   - The `clang`/`clang++` compiler AST oracle suite and compilable real `zstd`/`fmt`
-     files achieve **100% exact match** on source-declared entities and inheritance
-     edges.
-   - All 2,218 files across `cpython`, `zstd`, `fmt`, and `electron/shell` extract with
-     **zero panics**, near-100% clean admission on valid source, and high throughput.
-   - Every remaining difference vs `tree-sitter` on error-free files is verified and
-     explicitly documented (for example, `fdu` intentionally skipping empty
-     include-guard `#define`s or extracting `PyAPI_FUNC` declarations).
-   - Record the measured Pass 1 → Final pass metrics table in the bead notes and PR
-     description.
+   - The `clang`/`clang++` compiler AST oracle suite and compilable real `cpython`,
+     `zstd`, and `fmt` files achieve **0 real parser bugs** across source-declared
+     entities, parent chains, spans, and inheritance/import edges.
+   - All 2,216 supported files across `cpython`, `zstd`, `fmt`, and `electron/shell`
+     extract with **zero panics**, near-100% clean admission on valid source, and high
+     throughput.
+   - Every remaining difference vs `clang` or `tree-sitter` is mapped to a
+     pre-registered non-goal (macro expansion, inactive `#ifdef` branches,
+     function-local declarations, or typedef-only function declarations).
+   - Commit the reproducible convergence record to
+     `docs/project/research/evidence/parser-qualification-c-cpp-2027-01-01.md` with
+     pinned SHAs, compiler flags, Pass 1 → Final pass before/after metrics, and seeded
+     human sanity checks.
+     Keep all compiler and `tree-sitter` oracle tools strictly outside production
+     dependencies.
 
 ## Surface Integration Checklist
 
@@ -492,13 +540,13 @@ Every surface reads from `fdu-core`’s `StructureLanguage` and `StructureRegist
 
 | Layer | Files | Changes |
 | --- | --- | --- |
-| Core extractor (`fdu-core`) | `crates/fdu-core/src/structure/structure_c_cpp.rs` (new) | Pure-Rust C and C++ lexer, preprocessor engine, declaration/relation parser, `.h` C-vs-C++ dialect classifier, unit and differential regression tests |
-| Core registry and preflight | `crates/fdu-core/src/structure.rs`, `crates/fdu-core/src/structure/structure_preflight.rs` | `StructureLanguage::C`, `StructureLanguage::Cpp`, aliases, extensions, `StructureRegistry::builtin()` registration |
-| Core graph export | `crates/fdu-core/src/graph/graph_structure_export.rs` | Ambiguous `.h` verified-source dialect resolution, `structure.language` propagation to emitted entity nodes and edges, integration tests |
-| CLI contract test | `crates/fdu/tests/cli_graph_export_contract.rs` | Add `"fdu-c-cpp"` to expected built-in producers and verify `.c`, `.h` (C and C++), `.cpp`, and `--graph-lang=c` / `--graph-lang=cpp` filtering |
-| CLI help, docs, skill | `crates/fdu/src/cli.rs`, `crates/fdu/src/cli/cli_graph_extraction.rs`, `crates/fdu/src/skills/SKILL.md` | Document `c` and `cpp` (`c++`, `cxx`, `cc`, `hpp`) dialects and `.h` disambiguation |
-| Python package | `crates/fdu-py/python/fdu/_api.py`, `crates/fdu-py/README.md`, `crates/fdu-py/tests/test_prepared_graph.py` | Update `languages` docstring and README, add end-to-end Python C and C++ `.c`/`.h`/`.hpp`/`.cpp` extraction and filtering tests |
-| User and architecture docs | `docs/project/guides/graph-extraction.md`, `docs/usage.md`, `docs/README.md`, `docs/project/architecture/fdu-engine-architecture.md`, `docs/project/architecture/fdu-surface-architecture.md`, `docs/project/architecture/fdu-design-principles.md` | Add `fdu-c-cpp` to language tables, CLI/Python examples, and architecture descriptions |
+| Core extractor (`fdu-core`) | `crates/fdu-core/src/structure/structure_c_cpp.rs`, `crates/fdu-core/src/structure/structure_c_header.rs` (new) | Pure-Rust C and C++ lexer, preprocessor engine, declaration/relation parser, O(N) `.h` C-vs-C++ dialect classifier, unit, adversarial, and differential regression tests |
+| Core registry, docs, and preflight | `crates/fdu-core/Cargo.toml`, `crates/fdu-core/src/lib.rs`, `crates/fdu-core/src/structure.rs`, `crates/fdu-core/src/structure/structure_preflight.rs` | `StructureLanguage::C`, `StructureLanguage::Cpp`, aliases, extensions, `StructureRegistry::builtin()` registration, updated crate and API docs |
+| Core graph export | `crates/fdu-core/src/graph/graph_structure_export.rs` | Ambiguous `.h` verified-source dialect resolution, `structure.language == resolved_lang` validation, `structure.language` propagation to emitted entity nodes and edges, exact tuple and limit tests |
+| CLI contract test | `crates/fdu/tests/cli_graph_export_contract.rs` | Add `"fdu-c-cpp"` to expected built-in producers; assert exact file/entity/edge/span tuples, `inventory.scope.languages`, `.h` filters, and malformed EOF exit-2 behavior |
+| CLI help, docs, skill | `crates/fdu/src/cli.rs`, `crates/fdu/src/cli/cli_graph_extraction.rs`, `crates/fdu/src/skills/SKILL.md` | Document `c` and `cpp` (`c++`, `cxx`, `cc`, `hpp`) dialects and `.h` disambiguation consistently across `--help`, `--docs`, and `--skill` |
+| Python package | `crates/fdu-py/python/fdu/_api.py`, `crates/fdu-py/README.md`, `crates/fdu-py/tests/test_prepared_graph.py` | Update `languages` docstring and README; add exact tuple, malformed-file, and JSON/JSONL filter tests across `.c`, `.h`, `.hpp`, `.cpp` |
+| User, wire, crate, and architecture docs | `README.md`, `TODO.md`, `AGENTS.md`, `crates/fdu/README.md`, `crates/fdu-core/README.md`, `docs/machine-output.md`, `docs/usage.md`, `docs/README.md`, `docs/project/guides/graph-extraction.md`, `docs/project/guides/parser-qualification.md`, `docs/project/guides/correctness-runbook.md`, `docs/project/guides/release-process.md`, `docs/project/guides/scanner-extraction-reference.md`, `docs/project/guides/scanner-qa-runbook.md`, `docs/project/architecture/fdu-engine-architecture.md`, `docs/project/architecture/fdu-surface-architecture.md`, `docs/project/architecture/fdu-design-principles.md`, `docs/project/research/evidence/parser-qualification-c-cpp-2027-01-01.md` | Add `fdu-c-cpp` to language lists, document `fdu.graph/1` `.h` and `inventory.scope.languages` contracts, codify mandatory multi-codebase standard-parser qualification for all languages, and commit the C/C++ qualification record |
 | Goldens and Python parity | `tests/golden/cli-surface.tryscript.md`, `tests/parity/deviations-python.diff` | Update `--help`, `--docs`, and `--skill` golden expectations and only the `--docs` diff hunks in `deviations-python.diff` (preserving all Linux platform-dependent hunks intact) |
 
 ## Phased Delivery (Formal GitHub Stack)
