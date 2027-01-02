@@ -1734,7 +1734,15 @@ impl<'a> FoldAliases<'a> {
         if self.reached.is_some() {
             return;
         }
-        let crate::Op::Upsert { path, kind, attrs } = &observed.op else { return };
+        match &observed.op {
+            crate::Op::Remove { path } => {
+                self.candidates.remove(path.as_os_str());
+                return;
+            }
+            crate::Op::Upsert { .. } => {}
+            _ => return,
+        }
+        let crate::Op::Upsert { path, kind, attrs } = &observed.op else { unreachable!() };
         if !self.candidates.is_empty() {
             let (parent, _) = crate::control::split_parent(path);
             if let Some(&root) = self.candidates.get(parent) {
@@ -1852,8 +1860,28 @@ impl SummaryFold {
                     controls.record(removed);
                 }
             }
-            // A cold walk observes what is there; it neither removes nor invalidates.
-            crate::Op::Remove { .. } | crate::Op::InvalidateSubtree { .. } => {}
+            // Cold walks emit `Op::Remove` only to retract a queued directory whose open
+            // vanished or was replaced by a non-directory entry (followed by `Op::Upsert`
+            // for an admitted replacement). Never call `SummaryControls::classify` here:
+            // that method mutates `ignored_heads`.
+            crate::Op::Remove { path } => {
+                self.all.dirs = self.all.dirs.saturating_sub(1);
+                let Some(controls) = &mut self.controls else { return };
+                let removed_head = controls.ignored_heads.remove(path.as_os_str());
+                if removed_head {
+                    controls.parent = None;
+                }
+                let ignored = if removed_head {
+                    true
+                } else {
+                    let (parent, _) = crate::control::split_parent(path);
+                    controls.parent_ignored(parent)
+                };
+                if !ignored {
+                    controls.unignored.dirs = controls.unignored.dirs.saturating_sub(1);
+                }
+            }
+            crate::Op::InvalidateSubtree { .. } => {}
         }
     }
 
@@ -7081,5 +7109,156 @@ mod tests {
         let counts1: Vec<(u64, u64)> =
             a1.bands.iter().map(|b| (b.tally.files, b.tally.bytes)).collect();
         assert_ne!(counts0, counts1, "age bands shift with the pinned reference instant");
+    }
+
+    #[test]
+    fn summary_fold_replaces_vanished_dir_with_file_and_withholds_snapshot_on_incomplete() {
+        // 1. Single-child replacement on `SummaryFold` (Summary view) and `FoldedIndex` (Tree
+        // view) plus `--cache on` snapshot write and `--stale-ok` reload (`C2`).
+        {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let cache_dir = tempfile::tempdir().expect("cache dir");
+            let root = dir.path().canonicalize().expect("canonical");
+            fs::create_dir(root.join("tmp")).expect("tmp dir");
+            let tmp_abs = root.join("tmp");
+
+            let t = tmp_abs.clone();
+            let hook = crate::scan::install_walk_hook(&root, move |point| {
+                if let crate::scan::WalkHookPoint::DirectoryOpen(path) = point
+                    && path == t
+                    && t.is_dir()
+                {
+                    fs::remove_dir(&t).expect("remove dir");
+                    fs::write(&t, b"hello-world!").expect("replace with 12-byte file");
+                }
+                None
+            });
+            let (request, delivery) =
+                split(&root, &config(CachePolicy::Off, None), &summary_query());
+            let (report, pending, _) = prepare_report(&request, &delivery).expect("summary fold");
+            assert!(pending.join_all().is_empty());
+            drop(hook);
+
+            assert!(report.status.complete, "{:?}", report.status.errors);
+            let Some(Section::Summary(row)) = report.sections.first() else {
+                panic!("expected summary section");
+            };
+            assert_eq!(row.dirs, 0, "SummaryFold must retract old dir count before file upsert");
+            assert_eq!(row.files, 1, "SummaryFold must count replacement file once");
+            assert_eq!(row.bytes, 12);
+
+            // Now test fresh snapshot write on recoverable vanish + `--stale-ok` reload.
+            fs::create_dir(root.join("vanish")).expect("vanish dir");
+            let v = root.join("vanish");
+            let hook = crate::scan::install_walk_hook(&root, move |point| {
+                if let crate::scan::WalkHookPoint::DirectoryOpen(path) = point
+                    && path == v
+                {
+                    let _ = fs::remove_dir_all(path);
+                }
+                None
+            });
+            let snap = cache_dir.path().join("vanish.snap");
+            let tree = Query { views: vec![ViewSpec::Tree], ..Query::default() };
+            let (request, delivery) =
+                split(&root, &config(CachePolicy::On, Some(snap.clone())), &tree);
+            let (report, pending, _) = prepare_report(&request, &delivery).expect("tree report");
+            let save_errors = pending.join_all();
+            assert!(save_errors.is_empty(), "snapshot save failed: {save_errors:?}");
+            drop(hook);
+            assert!(report.status.complete);
+
+            let mut stale_fixture = config(CachePolicy::Auto, Some(snap));
+            stale_fixture.stale_ok = true;
+            let (stale_req, stale_del) = split(&root, &stale_fixture, &tree);
+            let (cached, pending, _) =
+                prepare_report(&stale_req, &stale_del).expect("stale-ok reload");
+            assert!(pending.join_all().is_empty());
+            assert!(cached.status.complete);
+            assert_eq!(cached.provenance.source, crate::query::ReportSource::CacheOnly);
+        }
+
+        // 2. Ancestor ENOTDIR withholds fresh snapshot on `--cache on` (`B1`).
+        {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let cache_dir = tempfile::tempdir().expect("cache dir");
+            let snap = cache_dir.path().join("incomplete.snap");
+            let root = dir.path().canonicalize().expect("canonical");
+            fs::create_dir_all(root.join("parent/sub")).expect("parent/sub");
+            let p = root.join("parent");
+            let s = root.join("parent/sub");
+            let hook = crate::scan::install_walk_hook(&root, move |point| {
+                if let crate::scan::WalkHookPoint::DirectoryOpen(path) = point
+                    && path == s
+                    && p.is_dir()
+                {
+                    fs::remove_dir_all(&p).expect("rm parent");
+                    fs::write(&p, b"file").expect("replace parent");
+                }
+                None
+            });
+            let tree = Query { views: vec![ViewSpec::Tree], ..Query::default() };
+            let (request, delivery) =
+                split(&root, &config(CachePolicy::On, Some(snap.clone())), &tree);
+            let (report, pending, _) = prepare_report(&request, &delivery).expect("tree report");
+            assert!(pending.join_all().is_empty());
+            drop(hook);
+            assert!(!report.status.complete, "ancestor ENOTDIR must be incomplete");
+
+            let mut stale_fixture = config(CachePolicy::Auto, Some(snap));
+            stale_fixture.stale_ok = true;
+            let (stale_req, stale_del) = split(&root, &stale_fixture, &tree);
+            assert!(
+                prepare_report(&stale_req, &stale_del).is_err(),
+                "incomplete walk must withhold fresh snapshot"
+            );
+        }
+
+        // 3. `SummaryFold` with `.gitignore` (`ignored_heads` + dir-only rule):
+        //    - `tmp/` (ignored dir head) replaced by unignored file `tmp` (12 B)
+        //    - `ign/sub` (ignored dir below ignored head `ign/`) vanishes
+        //    - `ign/keep.txt` (ignored file, 4 B) remains
+        {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path().canonicalize().expect("canonical");
+            fs::write(root.join(".gitignore"), b"tmp/\nign/\n").expect("gitignore");
+            fs::create_dir(root.join("tmp")).expect("tmp dir");
+            fs::create_dir_all(root.join("ign/sub")).expect("ign/sub");
+            fs::write(root.join("ign/keep.txt"), b"1234").expect("ign/keep");
+
+            let tmp_abs = root.join("tmp");
+            let sub_abs = root.join("ign/sub");
+            let hook = crate::scan::install_walk_hook(&root, move |point| {
+                if let crate::scan::WalkHookPoint::DirectoryOpen(path) = point {
+                    if path == tmp_abs && tmp_abs.is_dir() {
+                        fs::remove_dir(&tmp_abs).expect("rm tmp dir");
+                        fs::write(&tmp_abs, b"hello-world!").expect("write tmp file");
+                    } else if path == sub_abs && sub_abs.is_dir() {
+                        fs::remove_dir(&sub_abs).expect("rm sub dir");
+                    }
+                }
+                None
+            });
+            let (request, delivery) =
+                split(&root, &config(CachePolicy::Off, None), &summary_query());
+            let (report, pending, _) =
+                prepare_report(&request, &delivery).expect("summary fold gitignore");
+            assert!(pending.join_all().is_empty());
+            drop(hook);
+
+            assert!(report.status.complete, "{:?}", report.status.errors);
+            let Some(Section::Summary(row)) = report.sections.first() else {
+                panic!("expected summary section");
+            };
+            // Remaining: dirs = [ign] (1, ignored); files = [.gitignore (10 B), tmp (12 B),
+            // ign/keep.txt (4 B, ignored)].
+            assert_eq!(row.dirs, 1, "only ign/ dir survives");
+            assert_eq!(row.files, 3, ".gitignore + replacement file tmp + ign/keep.txt");
+            assert_eq!(row.bytes, 10 + 12 + 4);
+            let ignored = row.ignored.expect("ignored partition present");
+            assert_eq!(ignored.dirs, 1, "ign/ is ignored; retracted tmp/ and ign/sub are gone");
+            assert_eq!(ignored.files, 1, "only ign/keep.txt is ignored; file tmp is unignored");
+            assert_eq!(ignored.bytes, 4);
+        }
     }
 }

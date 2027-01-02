@@ -1380,12 +1380,19 @@ pub(crate) enum WalkHookPoint<'a> {
     /// Before the metadata lookup of the listed child at this absolute path; an error
     /// stands in for the lookup's.
     ChildMetadata(&'a Path),
+    /// Before `fs::read_dir` opens this absolute directory path; an error stands in for
+    /// the open's, or the hook may mutate the tree and return `None` to exercise the real
+    /// OS error.
+    DirectoryOpen(&'a Path),
     /// After a reconciliation's listing of a directory returns its last entry; an error is
     /// read as one more listing item, which leaves the listing incomplete.
     ListingEnd,
     /// After a lookup of a directory's canonical control path, at this absolute path, has
     /// returned and before its answer is used; an error stands in for that answer.
     ControlLookup(&'a Path),
+    /// Before `open_control_file` opens this absolute control path; an error stands in for
+    /// the open's, or the hook may mutate the tree and return `None`.
+    ControlOpen(&'a Path),
 }
 
 /// Hooks run at each [`WalkHookPoint`], each for the paths under its root.
@@ -1441,7 +1448,10 @@ pub(crate) fn install_child_metadata_hook(
 ) -> WalkHookGuard {
     install_walk_hook(root, move |point| match point {
         WalkHookPoint::ChildMetadata(path) => hook(path),
-        WalkHookPoint::ListingEnd | WalkHookPoint::ControlLookup(_) => None,
+        WalkHookPoint::DirectoryOpen(_)
+        | WalkHookPoint::ListingEnd
+        | WalkHookPoint::ControlLookup(_)
+        | WalkHookPoint::ControlOpen(_) => None,
     })
 }
 
@@ -1744,6 +1754,12 @@ pub(crate) fn list_directory<'r>(
     if let Some(diagnostics) = diagnostics {
         diagnostics.portable_attempted();
     }
+    #[cfg(test)]
+    if let Some(error) =
+        walk_hook(abs_dir).and_then(|hook| hook(WalkHookPoint::DirectoryOpen(abs_dir)))
+    {
+        return Err(error);
+    }
     let entries = fs::read_dir(abs_dir)?;
     if let Some(diagnostics) = diagnostics {
         diagnostics.portable_succeeded();
@@ -1759,8 +1775,115 @@ pub(crate) fn list_directory<'r>(
 fn missing_as_none<T>(lookup: std::io::Result<T>) -> std::io::Result<Option<T>> {
     match lookup {
         Ok(metadata) => Ok(Some(metadata)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            crate::counters::bump(|c| {
+                c.vanished_entries = c.vanished_entries.saturating_add(1);
+            });
+            Ok(None)
+        }
         Err(error) => Err(error),
+    }
+}
+
+/// Classification of a directory whose listing failed to open, after one non-following
+/// metadata check (`observe_path_entering`).
+pub(crate) enum UnopenedDirectory {
+    /// Keep the original `list_directory` I/O error (incomplete; no fresh snapshot).
+    KeepError(std::io::Error),
+    /// Non-root directory vanished before `list_directory`.
+    Vanished,
+    /// Non-root directory was replaced by a non-directory entry (file, symlink including
+    /// dangling symlink, or special entry) that is not a control-file replacement under
+    /// `config.read_controls`.
+    Replaced { kind: EntryKind, attrs: Attrs },
+}
+
+/// Verify that no proper relative ancestor of `rel_dir` under `root` has become a
+/// non-directory (regular file, symlink, or special entry) or failed with a non-`NotFound`
+/// I/O error. Called strictly on cold `list_directory` error paths.
+///
+/// Using `fs::symlink_metadata` (non-following on every ancestor) handles both Windows
+/// `ERROR_PATH_NOT_FOUND` (which maps ancestor-became-file to `ErrorKind::NotFound`, A1)
+/// and Unix ancestor-replaced-by-symlink (dangling or pointing outside the tree, B2).
+fn ancestors_allow_vanish(rel_dir: &Path, abs_dir: &Path) -> bool {
+    let proper = rel_dir.components().count().saturating_sub(1);
+    let mut current = abs_dir.parent();
+    for _ in 0..proper {
+        let Some(ancestor) = current else {
+            return false;
+        };
+        crate::counters::bump(|c| c.stats += 1);
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) if meta.is_dir() => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) | Err(_) => return false,
+        }
+        current = ancestor.parent();
+    }
+    true
+}
+
+/// Verify that every proper relative ancestor of `rel_dir` under `root` is still a real
+/// directory (not a symlink or file) before accepting a non-directory replacement.
+fn all_ancestors_are_dirs(rel_dir: &Path, abs_dir: &Path) -> bool {
+    let proper = rel_dir.components().count().saturating_sub(1);
+    let mut current = abs_dir.parent();
+    for _ in 0..proper {
+        let Some(ancestor) = current else {
+            return false;
+        };
+        crate::counters::bump(|c| c.stats += 1);
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) if meta.is_dir() => {}
+            _ => return false,
+        }
+        current = ancestor.parent();
+    }
+    true
+}
+
+/// Classify a `list_directory` failure with non-following metadata checks on `abs_dir` and
+/// its proper relative ancestors.
+///
+/// Root failures, errors other than `NotFound`/`NotADirectory`, ancestor replacement by a
+/// non-directory or symlink (on Unix and Windows alike), a directory named `.gitignore`
+/// (or case variant) replaced by a non-directory while `config.read_controls` is true,
+/// and paths that raced back to a directory all keep the original `std::io::Error` so
+/// every route marks the walk incomplete and withholds a fresh snapshot.
+pub(crate) fn classify_unopened_directory(
+    rel_dir: &Path,
+    abs_dir: &Path,
+    error: std::io::Error,
+    config: &ScanConfig,
+) -> UnopenedDirectory {
+    if rel_dir.as_os_str().is_empty()
+        || !matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
+    {
+        return UnopenedDirectory::KeepError(error);
+    }
+    match observe_path_entering(abs_dir) {
+        Err(check) if check.kind() == std::io::ErrorKind::NotFound => {
+            if !ancestors_allow_vanish(rel_dir, abs_dir) {
+                return UnopenedDirectory::KeepError(error);
+            }
+            crate::counters::bump(|c| {
+                c.vanished_entries = c.vanished_entries.saturating_add(1);
+            });
+            UnopenedDirectory::Vanished
+        }
+        Err(_) | Ok((EntryKind::Dir, _, _)) => UnopenedDirectory::KeepError(error),
+        Ok((kind, attrs, _)) => {
+            if !all_ancestors_are_dirs(rel_dir, abs_dir) {
+                return UnopenedDirectory::KeepError(error);
+            }
+            if config.read_controls && crate::control::path_control_spelling(rel_dir).is_some() {
+                return UnopenedDirectory::KeepError(error);
+            }
+            crate::counters::bump(|c| {
+                c.vanished_entries = c.vanished_entries.saturating_add(1);
+            });
+            UnopenedDirectory::Replaced { kind, attrs }
+        }
     }
 }
 
@@ -2136,6 +2259,65 @@ fn scan_internal(
             break;
         }
         let abs_dir = root.join(&rel_dir);
+        let listing = match list_directory(&mut readers, &abs_dir, policy, diagnostics.as_deref()) {
+            Ok(listing) => listing,
+            Err(e) => {
+                match classify_unopened_directory(&rel_dir, &abs_dir, e, config) {
+                    UnopenedDirectory::KeepError(e) => {
+                        report.errors.push(Error::io(abs_dir, e));
+                    }
+                    UnopenedDirectory::Vanished => {
+                        if let Some(table) = controls.as_mut() {
+                            table.remove_subtree(&rel_dir);
+                        }
+                        batch.push(ObservationOp::unconditional(Op::Remove { path: rel_dir }));
+                        if batch.len() >= config.batch_size {
+                            emit(std::mem::take(&mut batch), &mut report);
+                            batch.reserve(config.batch_size);
+                        }
+                    }
+                    UnopenedDirectory::Replaced { kind, attrs } => {
+                        if let Some(table) = controls.as_mut() {
+                            table.remove_subtree(&rel_dir);
+                        }
+                        let disposition = crate::admission::decide_path(
+                            &rel_dir,
+                            kind,
+                            config.hidden(),
+                            config.exclude_special,
+                        );
+                        let pruned = population_prunes(
+                            config.population,
+                            &rel_dir,
+                            kind,
+                            disposition,
+                            controls.as_ref(),
+                            &unreadable_controls,
+                        );
+                        batch.push(ObservationOp::unconditional(Op::Remove {
+                            path: rel_dir.clone(),
+                        }));
+                        if batch.len() >= config.batch_size {
+                            emit(std::mem::take(&mut batch), &mut report);
+                            batch.reserve(config.batch_size);
+                        }
+                        if disposition == crate::admission::Disposition::Retain && !pruned {
+                            report.observe(kind, attrs);
+                            batch.push(ObservationOp::unconditional(Op::Upsert {
+                                path: rel_dir,
+                                kind,
+                                attrs,
+                            }));
+                            if batch.len() >= config.batch_size {
+                                emit(std::mem::take(&mut batch), &mut report);
+                                batch.reserve(config.batch_size);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+        };
         if let Some(controls) = controls.as_mut() {
             let control_path = rel_dir.join(crate::control::CONTROL_FILE_NAME);
             match read_directory_control(config, root, &control_path) {
@@ -2150,15 +2332,9 @@ fn scan_internal(
                 }
             }
         }
-        let listing = match list_directory(&mut readers, &abs_dir, policy, diagnostics.as_deref()) {
-            Ok(listing) => listing,
-            Err(e) => {
-                report.errors.push(Error::io(abs_dir, e));
-                continue;
-            }
-        };
         report.dirs_read += 1;
 
+        let mut dir_control_applied = false;
         for item in listing {
             let (name, observed, automount) = match item {
                 Listed::Child { name, observed, automount } => (name, observed, automount),
@@ -2193,18 +2369,32 @@ fn scan_internal(
             }
             // A narrowed walk looked the directory's control up before listing it, and that
             // lookup stands for every spelling the listing shows.
-            let control =
-                match if controls.is_some() && crate::control::control_spelling(&name).is_some() {
-                    Ok(None)
-                } else {
-                    read_control_op(config, root, &rel_path, kind)
-                } {
-                    Ok(control) => control,
-                    Err(error) => {
-                        report.errors.push(error);
-                        None
+            let resolved = if controls.is_some()
+                && crate::control::control_spelling(&name).is_some()
+            {
+                ResolvedListedControl::kept(None)
+            } else {
+                resolve_listed_control(config, root, &rel_path, &name, kind, dir_control_applied)
+            };
+            if let Some(error) = resolved.error {
+                report.errors.push(error);
+            }
+            if matches!(resolved.control, Some(Op::ControlUpsert { .. })) {
+                dir_control_applied = true;
+            }
+            let control = resolved
+                .control
+                .or_else(|| resolved.control_vanished.map(|path| Op::ControlRemove { path }));
+            if !resolved.keep_entry {
+                if let Some(control) = control {
+                    batch.push(ObservationOp::unconditional(control));
+                    if batch.len() >= config.batch_size {
+                        emit(std::mem::take(&mut batch), &mut report);
+                        batch.reserve(config.batch_size);
                     }
-                };
+                }
+                continue;
+            }
             if disposition == crate::admission::Disposition::ControlOnly {
                 if let Some(control) = control {
                     batch.push(ObservationOp::unconditional(control));
@@ -2768,6 +2958,12 @@ enum WalkMessage {
         /// child buffers are freed or reused on that worker's thread (H159).
         recycle: std::sync::mpsc::Sender<Vec<DetachedDirectory>>,
     },
+    /// A queued non-root directory vanished or was locally replaced by an admitted
+    /// non-directory before its own listing could open.
+    DirectoryVanished {
+        path: PathBuf,
+        replacement: Option<(EntryKind, Attrs)>,
+    },
     ScaleUp {
         sender: std::sync::mpsc::Sender<Self>,
         target_workers: usize,
@@ -3114,7 +3310,7 @@ fn scan_concurrent(
             }
             sink(batch);
         }
-        WalkMessage::DetachedDirectories { .. } => {
+        WalkMessage::DetachedDirectories { .. } | WalkMessage::DirectoryVanished { .. } => {
             unreachable!("the streaming walker never publishes detached directories")
         }
         WalkMessage::ScaleUp { .. } => {
@@ -3185,6 +3381,16 @@ fn scan_concurrent_detached(
                 // A worker that has already left has dropped its receiver, and then the
                 // listings are freed here, as every listing was before H159.
                 let _ = recycle.send(directories);
+            }
+            WalkMessage::DirectoryVanished { path, replacement } => {
+                if let Some(diagnostics) = diagnostics {
+                    diagnostics.handoff_received();
+                }
+                if build_error.is_none()
+                    && let Err(error) = builder.retract_or_replace_directory(&path, replacement)
+                {
+                    build_error = Some(error);
+                }
             }
             WalkMessage::ScaleUp { .. } => {
                 unreachable!("the shared runner consumes scale-up messages")
@@ -3448,6 +3654,25 @@ trait WalkEmission {
 
     fn finish_directory(&mut self, directory: Self::Directory);
 
+    /// Clean up `begin_directory` framing when `read_walk_directory` fails to open the
+    /// directory, without publishing an empty directory listing.
+    fn cancel_directory(&mut self, directory: Self::Directory);
+
+    /// Publish a local retraction (and optional admitted non-directory replacement) for a
+    /// queued non-root directory whose open hit `NotFound` or `NotADirectory`.
+    #[allow(clippy::too_many_arguments)]
+    fn record_unopened_directory(
+        &mut self,
+        rel_dir: &Path,
+        replacement: Option<(EntryKind, Attrs)>,
+        config: &ScanConfig,
+        directory: Self::Directory,
+        report: &mut ScanReport,
+        sender: &mut dyn WalkSink,
+        chunk_send_ns: &mut u64,
+        diagnostics: Option<&ScanDiagnosticsRecorder>,
+    ) -> bool;
+
     fn publish_before_discovery(
         &mut self,
         has_discovered: bool,
@@ -3495,8 +3720,10 @@ enum ListingControl {
     /// No listed spelling of `.gitignore` has read the directory's control yet.
     Unread,
     /// A listed spelling read the directory's control, or failed to; its observation, if
-    /// any, is among the held ones.
-    Listed,
+    /// any, is among the held ones. `applied` records whether a live control source has
+    /// already been read and applied for this listing, so a later contradicting
+    /// `NotFound` in the same listing stays incomplete (`C1`).
+    Listed { applied: bool },
     /// The held observations filled the batch before any listed spelling read the
     /// control, so the directory's control was looked up directly (`read_directory_control`)
     /// and stands for the whole listing, as in the narrowed-population walk.
@@ -3594,15 +3821,26 @@ impl StreamingEmission {
 
     /// Whether the entries this listing still lists must not read their control: its
     /// directory's control was already probed, and one read stands for the listing, as in
-    /// the narrowed-population walk (`read_listed_control_op`).
+    /// the narrowed-population walk (`resolve_listed_control`).
     fn control_probed(&self) -> bool {
         self.group_directories && self.listing_control == ListingControl::Probed
     }
 
-    /// Note that a listed entry read this listing's control, or failed to.
-    fn note_listed_control(&mut self, control: Option<&Op>, control_error: Option<&Error>) {
-        if control.is_some() || control_error.is_some() {
-            self.listing_control = ListingControl::Listed;
+    fn control_applied(&self) -> bool {
+        matches!(self.listing_control, ListingControl::Listed { applied: true })
+    }
+
+    /// Note that a listed entry read this listing's control, saw it vanish, or failed to
+    /// read it.
+    fn note_listed_control(
+        &mut self,
+        control: Option<&Op>,
+        control_vanished: bool,
+        control_error: Option<&Error>,
+    ) {
+        let applied = self.control_applied() || matches!(control, Some(Op::ControlUpsert { .. }));
+        if applied || control.is_some() || control_vanished || control_error.is_some() {
+            self.listing_control = ListingControl::Listed { applied };
         }
     }
 
@@ -3697,6 +3935,58 @@ impl WalkEmission for StreamingEmission {
         if self.group_directories && !self.listing_settled {
             controls_first(&mut self.batch[self.directory_start..]);
         }
+    }
+
+    fn cancel_directory(&mut self, _directory: Self::Directory) {
+        self.directory_start = self.batch.len();
+        self.listing_settled = false;
+        self.listing_control = ListingControl::Unread;
+    }
+
+    fn record_unopened_directory(
+        &mut self,
+        rel_dir: &Path,
+        replacement: Option<(EntryKind, Attrs)>,
+        config: &ScanConfig,
+        directory: Self::Directory,
+        report: &mut ScanReport,
+        sender: &mut dyn WalkSink,
+        chunk_send_ns: &mut u64,
+        diagnostics: Option<&ScanDiagnosticsRecorder>,
+    ) -> bool {
+        self.cancel_directory(directory);
+        let retained_replacement = replacement.filter(|(kind, _)| {
+            crate::admission::decide_path(rel_dir, *kind, config.hidden(), config.exclude_special)
+                == crate::admission::Disposition::Retain
+        });
+        self.batch.push(ObservationOp::unconditional(Op::Remove { path: rel_dir.to_path_buf() }));
+        self.directory_start = self.batch.len();
+        if self.batch.len() >= self.batch_size {
+            let send_started = std::time::Instant::now();
+            let sent = self.send_full(sender, diagnostics);
+            *chunk_send_ns += elapsed_ns(send_started);
+            if !sent {
+                return false;
+            }
+        }
+        if let Some((kind, attrs)) = retained_replacement {
+            report.observe(kind, attrs);
+            self.batch.push(ObservationOp::unconditional(Op::Upsert {
+                path: rel_dir.to_path_buf(),
+                kind,
+                attrs,
+            }));
+            self.directory_start = self.batch.len();
+            if self.batch.len() >= self.batch_size {
+                let send_started = std::time::Instant::now();
+                let sent = self.send_full(sender, diagnostics);
+                *chunk_send_ns += elapsed_ns(send_started);
+                if !sent {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     fn publish_before_discovery(
@@ -3882,6 +4172,46 @@ impl WalkEmission for DetachedEmission {
 
     fn finish_directory(&mut self, directory: Self::Directory) {
         self.directories.push(directory);
+    }
+
+    fn cancel_directory(&mut self, mut directory: Self::Directory) {
+        directory.children.clear();
+        directory.control = None;
+        if self.spare.len() < DETACHED_SPARE_LISTINGS
+            && directory.children.capacity() <= DETACHED_SPARE_CHILD_CAPACITY
+        {
+            self.spare.push(directory);
+        }
+    }
+
+    fn record_unopened_directory(
+        &mut self,
+        rel_dir: &Path,
+        replacement: Option<(EntryKind, Attrs)>,
+        config: &ScanConfig,
+        directory: Self::Directory,
+        report: &mut ScanReport,
+        sender: &mut dyn WalkSink,
+        chunk_send_ns: &mut u64,
+        diagnostics: Option<&ScanDiagnosticsRecorder>,
+    ) -> bool {
+        self.cancel_directory(directory);
+        let retained_replacement = replacement.filter(|(kind, _)| {
+            crate::admission::decide_path(rel_dir, *kind, config.hidden(), config.exclude_special)
+                == crate::admission::Disposition::Retain
+        });
+        if let Some((kind, attrs)) = retained_replacement {
+            report.observe(kind, attrs);
+        }
+        let send_started = std::time::Instant::now();
+        let sent = send_directory_vanished(
+            sender,
+            rel_dir.to_path_buf(),
+            retained_replacement,
+            diagnostics,
+        );
+        *chunk_send_ns += elapsed_ns(send_started);
+        sent
     }
 
     fn publish_before_discovery(
@@ -4160,17 +4490,53 @@ fn read_walk_directory<E: WalkEmission>(
         diagnostics.portable_attempted();
     }
 
-    let listing = match fs::read_dir(&abs_dir) {
+    #[cfg(test)]
+    let open_result =
+        match walk_hook(&abs_dir).and_then(|hook| hook(WalkHookPoint::DirectoryOpen(&abs_dir))) {
+            Some(error) => Err(error),
+            None => fs::read_dir(&abs_dir),
+        };
+    #[cfg(not(test))]
+    let open_result = fs::read_dir(&abs_dir);
+
+    let listing = match open_result {
         Ok(listing) => {
             if let Some(diagnostics) = diagnostics {
                 diagnostics.portable_succeeded();
             }
             listing
         }
-        Err(e) => {
-            report.errors.push(Error::io(abs_dir, e));
-            return true;
-        }
+        Err(e) => match classify_unopened_directory(rel_dir, &abs_dir, e, config) {
+            UnopenedDirectory::KeepError(e) => {
+                emission.cancel_directory(directory);
+                report.errors.push(Error::io(abs_dir, e));
+                return true;
+            }
+            UnopenedDirectory::Vanished => {
+                return emission.record_unopened_directory(
+                    rel_dir,
+                    None,
+                    config,
+                    directory,
+                    report,
+                    sender,
+                    chunk_send_ns,
+                    diagnostics,
+                );
+            }
+            UnopenedDirectory::Replaced { kind, attrs } => {
+                return emission.record_unopened_directory(
+                    rel_dir,
+                    Some((kind, attrs)),
+                    config,
+                    directory,
+                    report,
+                    sender,
+                    chunk_send_ns,
+                    diagnostics,
+                );
+            }
+        },
     };
     report.dirs_read += 1;
 
@@ -4440,13 +4806,23 @@ fn record_detached_entry(
     // observation; this private builder keeps ordinary children component-only.
     if config.read_controls && crate::control::control_spelling(name).is_some() {
         let path = rel_dir.join(name);
-        match read_control_op(config, root, &path, kind) {
+        let already_read_control = matches!(control, Some(Op::ControlUpsert { .. }));
+        let resolved =
+            resolve_listed_control(config, root, &path, name, kind, already_read_control);
+        if let Some(error) = resolved.error {
+            report.errors.push(error);
+        }
+        if let Some(observed) = resolved.control {
             // A listing can repeat the control name while the directory changes, and a
             // case-sensitive one can list `.gitignore` beside `.GITIGNORE`, whose lookup
             // reads the same file. The later read wins, as the builder keeps the later
             // observation of the entry.
-            Ok(observed) => *control = observed,
-            Err(error) => report.errors.push(error),
+            *control = Some(observed);
+        } else if resolved.control_vanished.is_some() {
+            *control = None;
+        }
+        if !resolved.keep_entry {
+            return;
         }
     }
     if disposition != crate::admission::Disposition::Retain {
@@ -4480,6 +4856,7 @@ pub(crate) struct PreparedWalkEntry {
     pub(crate) attrs: Attrs,
     pub(crate) retained: bool,
     pub(crate) control: Option<Op>,
+    pub(crate) control_vanished: bool,
     pub(crate) descend: bool,
     pub(crate) control_error: Option<Error>,
 }
@@ -4503,9 +4880,21 @@ pub(crate) fn prepare_walk_entry(
     automount: bool,
     root_dev: u64,
     config: &ScanConfig,
+    already_read_control: bool,
 ) -> Option<PreparedWalkEntry> {
     prepare_walk_entry_reading(
-        root, rel_dir, depth, dir_dev, name, kind, attrs, automount, root_dev, config, true,
+        root,
+        rel_dir,
+        depth,
+        dir_dev,
+        name,
+        kind,
+        attrs,
+        automount,
+        root_dev,
+        config,
+        true,
+        already_read_control,
     )
 }
 
@@ -4527,28 +4916,40 @@ fn prepare_walk_entry_reading(
     root_dev: u64,
     config: &ScanConfig,
     read_control: bool,
+    already_read_control: bool,
 ) -> Option<PreparedWalkEntry> {
     let disposition = crate::admission::decide(name, kind, config.hidden(), config.exclude_special);
     if disposition == crate::admission::Disposition::Reject {
         return None;
     }
     let path = join_listed_name(rel_dir, name);
-    let (control, control_error) = if read_control {
-        match read_named_control_op(config, root, &path, name, kind) {
-            Ok(control) => (control, None),
-            Err(error) => (None, Some(error)),
-        }
+    let resolved = if read_control {
+        resolve_listed_control(config, root, &path, name, kind, already_read_control)
     } else {
-        (None, None)
+        ResolvedListedControl::kept(None)
     };
-    let retained = disposition == crate::admission::Disposition::Retain;
-    let descend = should_descend(kind, attrs, automount, depth, root_dev, config);
+    let control_vanished = resolved.control_vanished.is_some();
+    let control = resolved
+        .control
+        .or_else(|| resolved.control_vanished.map(|path| Op::ControlRemove { path }));
+    let control_error = resolved.error;
+    let retained = resolved.keep_entry && disposition == crate::admission::Disposition::Retain;
+    let descend = retained && should_descend(kind, attrs, automount, depth, root_dev, config);
     let attrs = if retained && descend {
         entered_directory_attrs(attrs, dir_dev, automount, || root.join(&path))
     } else {
         attrs
     };
-    Some(PreparedWalkEntry { path, kind, attrs, retained, control, descend, control_error })
+    Some(PreparedWalkEntry {
+        path,
+        kind,
+        attrs,
+        retained,
+        control,
+        control_vanished,
+        descend,
+        control_error,
+    })
 }
 
 /// `rel_dir.join(name)`, allocated once at the joined length.
@@ -4599,13 +5000,18 @@ fn record_walk_entry(
         root_dev,
         config,
         read_control,
+        emission.control_applied(),
     ) else {
         return true;
     };
     // A descended directory's attributes may have been read again where it is on another
     // device than this one.
     let attrs = prepared.attrs;
-    emission.note_listed_control(prepared.control.as_ref(), prepared.control_error.as_ref());
+    emission.note_listed_control(
+        prepared.control.as_ref(),
+        prepared.control_vanished,
+        prepared.control_error.as_ref(),
+    );
     let (mut control, control_error) = (prepared.control, prepared.control_error);
     if let Some(error) = control_error {
         report.errors.push(error);
@@ -4682,7 +5088,7 @@ fn controls_first(listing: &mut [ObservationOp]) {
 /// control state at all.
 ///
 /// Every control observation goes through here -- each walk and reconcile site, and the
-/// watch layer's verification -- or through [`read_named_control_op`], which shares its
+/// watch layer's verification -- or through [`resolve_listed_control`], which shares its
 /// gate, so the policy cannot be forgotten at one of them. A watch must honor it like a
 /// scan does: its scope has to equal the index's, the scope carries this bit, and a
 /// verifier that read control files regardless would grow a partial rule set, from
@@ -4697,6 +5103,7 @@ fn controls_first(listing: &mut [ObservationOp]) {
 /// ([`read_directory_control`]): the entry decides only whether to look. The observation
 /// names the canonical path either way, and its bytes are the ones git reads. A name
 /// that spells no control is answered without a system call.
+#[cfg(test)]
 pub(crate) fn read_control_op(
     config: &ScanConfig,
     root: &Path,
@@ -4715,6 +5122,7 @@ pub(crate) fn read_control_op(
 /// instructions for every entry, on a tree with no `.gitignore` as much as on one with
 /// many (H180). A listed name is one normal component, so it is the path's last one and
 /// the decision is the same.
+#[cfg(test)]
 fn read_named_control_op(
     config: &ScanConfig,
     root: &Path,
@@ -4728,6 +5136,7 @@ fn read_named_control_op(
 
 /// [`read_control_op`], with the spelling of `path`'s last component found by `spelling`
 /// once the policy allows a read at all.
+#[cfg(test)]
 fn read_spelled_control_op(
     config: &ScanConfig,
     root: &Path,
@@ -4749,22 +5158,261 @@ fn read_spelled_control_op(
     }
 }
 
+/// Outcome of reading a single control file source.
+#[derive(Debug)]
+enum ControlRead {
+    /// Controls are disabled (`!config.read_controls`) or no control op is produced.
+    None,
+    /// Observed control operation (`ControlUpsert` or `ControlRemove` for a non-regular entry).
+    Op(Op),
+    /// Canonical lookup (`observe_path`) saw `NotFound` before opening the control file.
+    Missing { control_path: PathBuf, absolute: PathBuf, error: std::io::Error },
+    /// The control file existed at listing/lookup time but vanished at `open_control_file`
+    /// (`NotFound`).
+    Vanished { control_path: PathBuf, absolute: PathBuf, error: std::io::Error },
+}
+
+impl ControlRead {
+    /// Convert for test callers that only need the resulting control operation.
+    #[cfg(test)]
+    fn into_op(self) -> Option<Op> {
+        match self {
+            Self::None | Self::Missing { .. } => None,
+            Self::Op(op) => Some(op),
+            Self::Vanished { control_path, .. } => {
+                crate::counters::bump(|c| {
+                    c.vanished_entries = c.vanished_entries.saturating_add(1);
+                });
+                Some(Op::ControlRemove { path: control_path })
+            }
+        }
+    }
+
+    /// Convert for directory-wide lookups (`read_directory_control`): a normal absence
+    /// (`Missing`) returns `None` without bumping counters, while a mid-read vanish
+    /// (`Vanished`) returns `None` and counts the absorbed vanish.
+    fn into_lookup_op(self) -> Option<Op> {
+        match self {
+            Self::None | Self::Missing { .. } => None,
+            Self::Vanished { .. } => {
+                crate::counters::bump(|c| {
+                    c.vanished_entries = c.vanished_entries.saturating_add(1);
+                });
+                None
+            }
+            Self::Op(op) => Some(op),
+        }
+    }
+}
+
+/// Separate entry-retention and rule-removal decisions for a listed control spelling,
+/// decided before publishing the listed row.
+pub(crate) struct ResolvedListedControl {
+    pub(crate) keep_entry: bool,
+    pub(crate) control: Option<Op>,
+    pub(crate) control_vanished: Option<PathBuf>,
+    pub(crate) error: Option<Error>,
+}
+
+impl ResolvedListedControl {
+    pub(crate) const fn kept(control: Option<Op>) -> Self {
+        Self { keep_entry: true, control, control_vanished: None, error: None }
+    }
+}
+
+/// Read the control governed by a listed entry `name` at `path`, separating control-rule
+/// removal from listed-entry retention when the open or canonical lookup hits `NotFound`.
+///
+/// Guarded inline on `config.read_controls` and `control_spelling(name)` so non-control
+/// entries pay no cold-path overhead on per-entry hot paths.
+#[inline]
+pub(crate) fn resolve_listed_control(
+    config: &ScanConfig,
+    root: &Path,
+    path: &Path,
+    name: &OsStr,
+    kind: EntryKind,
+    already_read_control: bool,
+) -> ResolvedListedControl {
+    if !config.read_controls {
+        return ResolvedListedControl::kept(None);
+    }
+    let Some(spelling) = crate::control::control_spelling(name) else {
+        return ResolvedListedControl::kept(None);
+    };
+    resolve_listed_control_slow(config, root, path, spelling, kind, already_read_control)
+}
+
+#[cold]
+fn resolve_listed_control_slow(
+    config: &ScanConfig,
+    root: &Path,
+    path: &Path,
+    spelling: crate::control::ControlSpelling,
+    kind: EntryKind,
+    already_read_control: bool,
+) -> ResolvedListedControl {
+    match spelling {
+        crate::control::ControlSpelling::Exact => {
+            match read_control_source(&root.join(path), path, kind, config.control_limits.budget) {
+                Ok(ControlRead::None | ControlRead::Missing { .. }) => {
+                    ResolvedListedControl::kept(None)
+                }
+                Ok(ControlRead::Op(op)) => ResolvedListedControl::kept(Some(op)),
+                Ok(ControlRead::Vanished { control_path, absolute, error }) => {
+                    if already_read_control {
+                        return ResolvedListedControl {
+                            keep_entry: false,
+                            control: None,
+                            control_vanished: None,
+                            error: Some(Error::io(absolute, error)),
+                        };
+                    }
+                    crate::counters::bump(|c| {
+                        c.vanished_entries = c.vanished_entries.saturating_add(1);
+                    });
+                    ResolvedListedControl {
+                        keep_entry: false,
+                        control: None,
+                        control_vanished: Some(control_path),
+                        error: None,
+                    }
+                }
+                Err(error) => ResolvedListedControl {
+                    keep_entry: true,
+                    control: None,
+                    control_vanished: None,
+                    error: Some(error),
+                },
+            }
+        }
+        crate::control::ControlSpelling::Variant => {
+            let control_path = crate::control::sibling_control_path(path);
+            match read_directory_control_raw(config, root, &control_path) {
+                Ok(ControlRead::None) => ResolvedListedControl::kept(None),
+                Ok(ControlRead::Op(op)) => ResolvedListedControl::kept(Some(op)),
+                Ok(ControlRead::Missing { control_path, absolute, error }) => {
+                    let listed_abs = root.join(path);
+                    let variant_check = observe_path(&listed_abs);
+                    if already_read_control {
+                        let keep_entry = !matches!(
+                            &variant_check,
+                            Err(err) if err.kind() == std::io::ErrorKind::NotFound
+                        );
+                        return ResolvedListedControl {
+                            keep_entry,
+                            control: None,
+                            control_vanished: None,
+                            error: Some(Error::io(absolute, error)),
+                        };
+                    }
+                    match variant_check {
+                        Ok(_) => {
+                            // On case-sensitive hosts a lone `.GITIGNORE` with no canonical
+                            // `.gitignore` is normal (do not bump `vanished_entries`), while
+                            // reporting `control_vanished` clears any prior canonical rule.
+                            ResolvedListedControl {
+                                keep_entry: true,
+                                control: None,
+                                control_vanished: Some(control_path),
+                                error: None,
+                            }
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                            crate::counters::bump(|c| {
+                                c.vanished_entries = c.vanished_entries.saturating_add(1);
+                            });
+                            ResolvedListedControl {
+                                keep_entry: false,
+                                control: None,
+                                control_vanished: Some(control_path),
+                                error: None,
+                            }
+                        }
+                        Err(err) => ResolvedListedControl {
+                            keep_entry: true,
+                            control: None,
+                            control_vanished: None,
+                            error: Some(Error::io(listed_abs, err)),
+                        },
+                    }
+                }
+                Ok(ControlRead::Vanished { control_path, absolute, error }) => {
+                    let listed_abs = root.join(path);
+                    let variant_check = observe_path(&listed_abs);
+                    if already_read_control {
+                        let keep_entry = !matches!(
+                            &variant_check,
+                            Err(err) if err.kind() == std::io::ErrorKind::NotFound
+                        );
+                        return ResolvedListedControl {
+                            keep_entry,
+                            control: None,
+                            control_vanished: None,
+                            error: Some(Error::io(absolute, error)),
+                        };
+                    }
+                    crate::counters::bump(|c| {
+                        c.vanished_entries = c.vanished_entries.saturating_add(1);
+                    });
+                    match variant_check {
+                        Ok(_) => ResolvedListedControl {
+                            keep_entry: true,
+                            control: None,
+                            control_vanished: Some(control_path),
+                            error: None,
+                        },
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                            ResolvedListedControl {
+                                keep_entry: false,
+                                control: None,
+                                control_vanished: Some(control_path),
+                                error: None,
+                            }
+                        }
+                        Err(err) => ResolvedListedControl {
+                            keep_entry: true,
+                            control: None,
+                            control_vanished: Some(control_path),
+                            error: Some(Error::io(listed_abs, err)),
+                        },
+                    }
+                }
+                Err(error) => ResolvedListedControl {
+                    keep_entry: true,
+                    control: None,
+                    control_vanished: None,
+                    error: Some(error),
+                },
+            }
+        }
+    }
+}
+
 /// Read a directory's control by looking up its canonical path, `<dir>/.gitignore`.
 ///
 /// This is the rule itself: on a case-insensitive directory the lookup resolves to
 /// whichever spelling the directory stores, as git's open does, and on a case-sensitive
 /// one only to the exact name. `Ok(None)` means nothing resolves. It costs one metadata
 /// lookup, and a read on a hit, so it runs only where a listing cannot stand in for it: a
-/// narrowed population reads each directory's control before listing it, a classifying
+/// narrowed population reads each directory's control after opening it, a classifying
 /// transient fold whose batch fills first probes for it (`StreamingEmission::send_if_full`),
-/// and a listed case variant resolves through it ([`read_control_op`]).
+/// and a listed case variant resolves through it ([`resolve_listed_control`]).
 fn read_directory_control(
     config: &ScanConfig,
     root: &Path,
     control_path: &Path,
 ) -> Result<Option<Op>> {
+    read_directory_control_raw(config, root, control_path).map(ControlRead::into_lookup_op)
+}
+
+fn read_directory_control_raw(
+    config: &ScanConfig,
+    root: &Path,
+    control_path: &Path,
+) -> Result<ControlRead> {
     if !config.read_controls {
-        return Ok(None);
+        return Ok(ControlRead::None);
     }
     let absolute = control_lookup_path(root, control_path);
     let found = look_up_control(&absolute, control_path, config.control_limits.budget);
@@ -4781,15 +5429,25 @@ fn read_directory_control(
 
 /// The lookup [`read_directory_control`] makes, at `absolute`, of the control it names
 /// `control_path`.
+///
+/// Only `ErrorKind::NotFound` maps to [`ControlRead::Missing`]; `NotADirectory` and all
+/// other I/O errors surface as `Error::io` so mid-listing ancestor replacements never
+/// silently look like a complete control lookup (B1).
 fn look_up_control(
     absolute: &Path,
     control_path: &Path,
     budget: Option<usize>,
-) -> Result<Option<Op>> {
+) -> Result<ControlRead> {
     let kind = match observe_path(absolute) {
         Ok((EntryKind::File, _)) => EntryKind::File,
         Ok(_) => EntryKind::Other,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ControlRead::Missing {
+                control_path: control_path.to_path_buf(),
+                absolute: absolute.to_path_buf(),
+                error,
+            });
+        }
         Err(error) => return Err(Error::io(absolute, error)),
     };
     read_control_source(absolute, control_path, kind, budget)
@@ -4893,23 +5551,6 @@ pub(crate) fn install_case_folding_control_lookup(root: &Path) -> CaseFoldingGua
     CaseFoldingGuard(roots)
 }
 
-fn read_listed_control_op(
-    config: &ScanConfig,
-    root: &Path,
-    path: &Path,
-    kind: EntryKind,
-) -> Result<Option<Op>> {
-    if config.population != crate::query::IgnoredEntries::Include
-        && crate::control::path_control_spelling(path).is_some()
-    {
-        // The exclusion walk already looked the directory's control up before any
-        // sibling, whichever spelling holds it.
-        Ok(None)
-    } else {
-        read_control_op(config, root, path, kind)
-    }
-}
-
 fn population_prunes(
     population: crate::query::IgnoredEntries,
     path: &Path,
@@ -4963,6 +5604,7 @@ fn apply_discovery_control(table: &mut crate::control::ControlTable, op: &Op) ->
 ///
 /// Private to this module, so no caller elsewhere can step around the policy gate in
 /// `read_control_op`.
+#[cfg(test)]
 fn read_control_op_unconditional(
     root: &Path,
     path: &Path,
@@ -4972,7 +5614,7 @@ fn read_control_op_unconditional(
     if !crate::control::is_control_file(path) {
         return Ok(None);
     }
-    read_control_source(&root.join(path), path, kind, budget)
+    read_control_source(&root.join(path), path, kind, budget).map(ControlRead::into_op)
 }
 
 /// The most a control file's read buffer is sized from its metadata length (H189): every
@@ -4989,14 +5631,33 @@ fn read_control_source(
     path: &Path,
     kind: EntryKind,
     budget: Option<usize>,
-) -> Result<Option<Op>> {
+) -> Result<ControlRead> {
     if kind != EntryKind::File {
-        return Ok(Some(Op::ControlRemove { path: path.to_path_buf() }));
+        return Ok(ControlRead::Op(Op::ControlRemove { path: path.to_path_buf() }));
     }
-    let file = open_control_file(absolute).map_err(|error| Error::io(absolute, error))?;
+    #[cfg(test)]
+    let opened =
+        match walk_hook(absolute).and_then(|hook| hook(WalkHookPoint::ControlOpen(absolute))) {
+            Some(error) => Err(error),
+            None => open_control_file(absolute),
+        };
+    #[cfg(not(test))]
+    let opened = open_control_file(absolute);
+
+    let file = match opened {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ControlRead::Vanished {
+                control_path: path.to_path_buf(),
+                absolute: absolute.to_path_buf(),
+                error,
+            });
+        }
+        Err(error) => return Err(Error::io(absolute, error)),
+    };
     let metadata = file.metadata().map_err(|error| Error::io(absolute, error))?;
     if !metadata.file_type().is_file() {
-        return Ok(Some(Op::ControlRemove { path: path.to_path_buf() }));
+        return Ok(ControlRead::Op(Op::ControlRemove { path: path.to_path_buf() }));
     }
     let read_limit = budget
         .map_or(u64::MAX, |budget| u64::try_from(budget).unwrap_or(u64::MAX).saturating_add(1));
@@ -5014,7 +5675,7 @@ fn read_control_source(
     let mut source = Vec::with_capacity(reserve);
     file.take(read_limit).read_to_end(&mut source).map_err(|error| Error::io(absolute, error))?;
     crate::counters::bump(|counts| counts.control_reads = counts.control_reads.saturating_add(1));
-    Ok(Some(Op::ControlUpsert { path: path.to_path_buf(), source }))
+    Ok(ControlRead::Op(Op::ControlUpsert { path: path.to_path_buf(), source }))
 }
 
 #[cfg(unix)]
@@ -5057,6 +5718,22 @@ fn send_detached_directories(
         diagnostics.handoff_sent();
     }
     let sent = sender.send_walk(WalkMessage::DetachedDirectories { directories, recycle });
+    if !sent && let Some(diagnostics) = diagnostics {
+        diagnostics.handoff_received();
+    }
+    sent
+}
+
+fn send_directory_vanished(
+    sender: &mut dyn WalkSink,
+    path: PathBuf,
+    replacement: Option<(EntryKind, Attrs)>,
+    diagnostics: Option<&ScanDiagnosticsRecorder>,
+) -> bool {
+    if let Some(diagnostics) = diagnostics {
+        diagnostics.handoff_sent();
+    }
+    let sent = sender.send_walk(WalkMessage::DirectoryVanished { path, replacement });
     if !sent && let Some(diagnostics) = diagnostics {
         diagnostics.handoff_received();
     }
@@ -5874,6 +6551,16 @@ pub fn revalidate(
     config: &ScanConfig,
     sink: &mut dyn FnMut(Observation),
 ) -> Result<ScanReport> {
+    struct RevalidateDir {
+        rel_dir: PathBuf,
+        depth: usize,
+        dir_dev: u64,
+        /// Deferred upsert for a descending non-root directory, emitted once its
+        /// `list_directory` resolves (still strictly before any child or control op) so
+        /// replay is identical at `batch_size = 1` and large batch sizes.
+        pending_upsert: Option<(EntryKind, Attrs, PathExpectation)>,
+    }
+
     config.validate_for_scope(index.scope())?;
     let root = index.root_path().to_path_buf();
     let root_meta = {
@@ -5922,28 +6609,151 @@ pub fn revalidate(
         }
         return Ok(report);
     }
+
     // Each directory with the device it is on, which its children are compared with.
-    let mut queue: VecDeque<(PathBuf, usize, u64)> =
-        VecDeque::from(vec![(PathBuf::new(), 0, root_dev)]);
+    let mut queue: VecDeque<RevalidateDir> = VecDeque::from(vec![RevalidateDir {
+        rel_dir: PathBuf::new(),
+        depth: 0,
+        dir_dev: root_dev,
+        pending_upsert: None,
+    }]);
     let mut controls = (config.population != crate::query::IgnoredEntries::Include)
         .then(|| index.control_table().clone());
     let mut unreadable_controls = std::collections::BTreeSet::new();
     let mut readers = Readers::new();
     let policy = ListingPolicy::every_child_stated(config.one_filesystem);
 
-    while let Some((rel_dir, depth, dir_dev)) = take_next(&mut queue, config.order) {
+    while let Some(RevalidateDir { rel_dir, depth, dir_dev, pending_upsert }) =
+        take_next(&mut queue, config.order)
+    {
         let abs_dir = root.join(&rel_dir);
         let control_path = rel_dir.join(crate::control::CONTROL_FILE_NAME);
         let mut had_control = index.control_table().contains(&control_path);
         let mut listed_control = ListedControl::default();
+        let listing = match list_directory(&mut readers, &abs_dir, policy, None) {
+            Ok(listing) => listing,
+            Err(e) => {
+                match classify_unopened_directory(&rel_dir, &abs_dir, e, config) {
+                    UnopenedDirectory::KeepError(e) => {
+                        if let Some((kind, attrs, baseline)) = pending_upsert {
+                            batch.push(ObservationOp::if_state(
+                                Op::Upsert { path: rel_dir.clone(), kind, attrs },
+                                baseline,
+                            ));
+                            if batch.len() >= batch_limit {
+                                sink(Observation::from_ops(std::mem::take(&mut batch)));
+                                batch.reserve(batch_limit);
+                            }
+                        }
+                        report.errors.push(Error::io(abs_dir, e));
+                    }
+                    UnopenedDirectory::Vanished => {
+                        if let Some(table) = controls.as_mut() {
+                            table.remove_subtree(&rel_dir);
+                        }
+                        let baseline = pending_upsert
+                            .map_or_else(|| index.relaxed_expectation(&rel_dir), |(_, _, b)| b);
+                        if baseline.state != PathState::Absent {
+                            batch.push(ObservationOp::if_state(
+                                Op::Remove { path: rel_dir.clone() },
+                                baseline,
+                            ));
+                            if batch.len() >= batch_limit {
+                                sink(Observation::from_ops(std::mem::take(&mut batch)));
+                                batch.reserve(batch_limit);
+                            }
+                        }
+                        if had_control {
+                            batch.push(ObservationOp::if_state(
+                                Op::ControlRemove { path: control_path.clone() },
+                                index.relaxed_expectation(&control_path),
+                            ));
+                            if batch.len() >= batch_limit {
+                                sink(Observation::from_ops(std::mem::take(&mut batch)));
+                                batch.reserve(batch_limit);
+                            }
+                        }
+                    }
+                    UnopenedDirectory::Replaced { kind, attrs } => {
+                        if let Some(table) = controls.as_mut() {
+                            table.remove_subtree(&rel_dir);
+                        }
+                        let baseline = pending_upsert
+                            .map_or_else(|| index.relaxed_expectation(&rel_dir), |(_, _, b)| b);
+                        let disposition = crate::admission::decide_path(
+                            &rel_dir,
+                            kind,
+                            config.hidden(),
+                            config.exclude_special,
+                        );
+                        let pruned = population_prunes(
+                            config.population,
+                            &rel_dir,
+                            kind,
+                            disposition,
+                            controls.as_ref(),
+                            &unreadable_controls,
+                        );
+                        if disposition == crate::admission::Disposition::Retain && !pruned {
+                            report.observe(kind, attrs);
+                            batch.push(ObservationOp::if_state(
+                                Op::Upsert { path: rel_dir.clone(), kind, attrs },
+                                baseline,
+                            ));
+                            if batch.len() >= batch_limit {
+                                sink(Observation::from_ops(std::mem::take(&mut batch)));
+                                batch.reserve(batch_limit);
+                            }
+                        } else {
+                            if baseline.state != PathState::Absent {
+                                batch.push(ObservationOp::if_state(
+                                    Op::Remove { path: rel_dir.clone() },
+                                    baseline,
+                                ));
+                                if batch.len() >= batch_limit {
+                                    sink(Observation::from_ops(std::mem::take(&mut batch)));
+                                    batch.reserve(batch_limit);
+                                }
+                            }
+                            if had_control {
+                                batch.push(ObservationOp::if_state(
+                                    Op::ControlRemove { path: control_path.clone() },
+                                    index.relaxed_expectation(&control_path),
+                                ));
+                                if batch.len() >= batch_limit {
+                                    sink(Observation::from_ops(std::mem::take(&mut batch)));
+                                    batch.reserve(batch_limit);
+                                }
+                            }
+                        }
+                    }
+                }
+                tally.flush(&report);
+                continue;
+            }
+        };
+        if let Some((kind, attrs, baseline)) = pending_upsert {
+            batch.push(ObservationOp::if_state(
+                Op::Upsert { path: rel_dir.clone(), kind, attrs },
+                baseline,
+            ));
+            if batch.len() >= batch_limit {
+                sink(Observation::from_ops(std::mem::take(&mut batch)));
+                batch.reserve(batch_limit);
+            }
+        }
         if let Some(table) = controls.as_mut() {
-            let baseline = index.relaxed_expectation(&control_path);
             let lookup = read_directory_control(config, &root, &control_path);
+            let baseline = index.relaxed_expectation(&control_path);
             listed_control.lookup(&lookup);
             match lookup {
                 Ok(Some(op)) => {
                     apply_discovery_control(table, &op)?;
                     batch.push(ObservationOp::if_state(op, baseline));
+                    if batch.len() >= batch_limit {
+                        sink(Observation::from_ops(std::mem::take(&mut batch)));
+                        batch.reserve(batch_limit);
+                    }
                 }
                 Ok(None) => {
                     table.remove(&control_path)?;
@@ -5953,6 +6763,10 @@ pub fn revalidate(
                             baseline,
                         ));
                         had_control = false;
+                        if batch.len() >= batch_limit {
+                            sink(Observation::from_ops(std::mem::take(&mut batch)));
+                            batch.reserve(batch_limit);
+                        }
                     }
                 }
                 Err(error) => {
@@ -5961,17 +6775,11 @@ pub fn revalidate(
                 }
             }
         }
-        let listing = match list_directory(&mut readers, &abs_dir, policy, None) {
-            Ok(listing) => listing,
-            Err(e) => {
-                report.errors.push(Error::io(abs_dir, e));
-                continue;
-            }
-        };
         report.dirs_read += 1;
 
         let mut seen: BTreeSet<OsString> = BTreeSet::new();
         let mut listing_complete = true;
+        let mut dir_control_applied = false;
         let listing = reconcile_listing(listing, &abs_dir);
         for item in listing {
             let (name, observed, automount) = match item {
@@ -6011,7 +6819,6 @@ pub fn revalidate(
                     continue;
                 }
             };
-            listed_control.listed(&name);
             let disposition =
                 crate::admission::decide(&name, kind, config.hidden(), config.exclude_special);
             if population_prunes(
@@ -6022,12 +6829,55 @@ pub fn revalidate(
                 controls.as_ref(),
                 &unreadable_controls,
             ) {
+                listed_control.listed(&name);
                 if baseline.state != PathState::Absent {
                     batch.push(ObservationOp::if_state(Op::Remove { path: rel_path }, baseline));
                 }
                 continue;
             }
-            let read = read_listed_control_op(config, &root, &rel_path, kind);
+            let resolved = if config.population != crate::query::IgnoredEntries::Include
+                && crate::control::control_spelling(&name).is_some()
+            {
+                ResolvedListedControl::kept(None)
+            } else {
+                resolve_listed_control(config, &root, &rel_path, &name, kind, dir_control_applied)
+            };
+            if matches!(resolved.control, Some(Op::ControlUpsert { .. })) {
+                dir_control_applied = true;
+            }
+            if let Some(cpath) = &resolved.control_vanished
+                && had_control
+            {
+                let guard =
+                    control_guard(&rel_path, baseline, |path| index.relaxed_expectation(path));
+                batch.push(ObservationOp::if_state(
+                    Op::ControlRemove { path: cpath.clone() },
+                    guard,
+                ));
+                had_control = false;
+                if batch.len() >= batch_limit {
+                    sink(Observation::from_ops(std::mem::take(&mut batch)));
+                    batch.reserve(batch_limit);
+                }
+            }
+            if !resolved.keep_entry {
+                if let Some(error) = resolved.error {
+                    report.errors.push(error);
+                }
+                if baseline.state != PathState::Absent {
+                    batch.push(ObservationOp::if_state(Op::Remove { path: rel_path }, baseline));
+                    if batch.len() >= batch_limit {
+                        sink(Observation::from_ops(std::mem::take(&mut batch)));
+                        batch.reserve(batch_limit);
+                    }
+                }
+                continue;
+            }
+            listed_control.listed(&name);
+            let read = match (resolved.control, resolved.error) {
+                (_, Some(error)) => Err(error),
+                (control, None) => Ok(control),
+            };
             listed_control.read(&name, &read);
             let control = match read {
                 Ok(control) => control,
@@ -6063,38 +6913,53 @@ pub fn revalidate(
                 attrs
             };
             report.observe(kind, attrs);
-            batch.push(ObservationOp::if_state(
-                Op::Upsert { path: rel_path.clone(), kind, attrs },
-                baseline,
-            ));
-            if batch.len() >= batch_limit {
-                sink(Observation::from_ops(std::mem::take(&mut batch)));
-                batch.reserve(batch_limit);
-            }
-            if let Some(control) = control {
-                let guard =
-                    control_guard(&rel_path, baseline, |path| index.relaxed_expectation(path));
-                batch.push(ObservationOp::if_state(control, guard));
+            if descend {
+                if let Some(control) = control {
+                    let guard =
+                        control_guard(&rel_path, baseline, |path| index.relaxed_expectation(path));
+                    batch.push(ObservationOp::if_state(control, guard));
+                    if batch.len() >= batch_limit {
+                        sink(Observation::from_ops(std::mem::take(&mut batch)));
+                        batch.reserve(batch_limit);
+                    }
+                }
+                queue.push_back(RevalidateDir {
+                    rel_dir: rel_path,
+                    depth: depth + 1,
+                    dir_dev: listed_device(attrs, dir_dev),
+                    pending_upsert: Some((kind, attrs, baseline)),
+                });
+            } else {
+                batch.push(ObservationOp::if_state(
+                    Op::Upsert { path: rel_path.clone(), kind, attrs },
+                    baseline,
+                ));
                 if batch.len() >= batch_limit {
                     sink(Observation::from_ops(std::mem::take(&mut batch)));
                     batch.reserve(batch_limit);
                 }
-            }
-
-            if descend {
-                queue.push_back((rel_path, depth + 1, listed_device(attrs, dir_dev)));
-            } else if kind.is_dir()
-                && let Some(children) = index.children(&rel_path)
-            {
-                for (child_name, _) in children {
-                    let child_path = rel_path.join(child_name);
-                    batch.push(ObservationOp::if_state(
-                        Op::Remove { path: child_path.clone() },
-                        index.relaxed_expectation(&child_path),
-                    ));
+                if let Some(control) = control {
+                    let guard =
+                        control_guard(&rel_path, baseline, |path| index.relaxed_expectation(path));
+                    batch.push(ObservationOp::if_state(control, guard));
                     if batch.len() >= batch_limit {
                         sink(Observation::from_ops(std::mem::take(&mut batch)));
                         batch.reserve(batch_limit);
+                    }
+                }
+                if kind.is_dir()
+                    && let Some(children) = index.children(&rel_path)
+                {
+                    for (child_name, _) in children {
+                        let child_path = rel_path.join(child_name);
+                        batch.push(ObservationOp::if_state(
+                            Op::Remove { path: child_path.clone() },
+                            index.relaxed_expectation(&child_path),
+                        ));
+                        if batch.len() >= batch_limit {
+                            sink(Observation::from_ops(std::mem::take(&mut batch)));
+                            batch.reserve(batch_limit);
+                        }
                     }
                 }
             }
@@ -6516,6 +7381,19 @@ fn reconcile_target_inner(
     max_deferred_ops: usize,
     sink: &mut dyn FnMut(&Commit),
 ) -> Result<ReconcileReport> {
+    struct ReconcileDir {
+        rel_dir: PathBuf,
+        depth: usize,
+        dir_dev: u64,
+        /// Deferred upsert for a descending non-root directory, emitted once opening the
+        /// directory resolves so no transient phantom `Dir` commit is published (A3).
+        /// Its `PathExpectation` is captured right before `list_directory` (after any
+        /// sibling ops in `batch` have flushed) so sibling mutations never invalidate the
+        /// parent's `absence_guard_identity` while concurrent recreations during
+        /// `list_directory` still trip `stale`.
+        pending_upsert: Option<(EntryKind, Attrs)>,
+    }
+
     let root = target.root_path()?;
     let root_meta = {
         crate::counters::bump(|c| c.stats += 1);
@@ -6607,6 +7485,7 @@ fn reconcile_target_inner(
         };
         let disposition =
             crate::admission::decide_path(subtree, kind, config.hidden(), config.exclude_special);
+        let subtree_name = subtree.file_name().unwrap_or_default();
         if disposition != crate::admission::Disposition::Retain {
             if baseline.state != PathState::Absent {
                 batch.push(ObservationOp::if_state(
@@ -6615,10 +7494,53 @@ fn reconcile_target_inner(
                 ));
             }
             if disposition == crate::admission::Disposition::ControlOnly {
-                let read = read_control_op(config, &root, subtree, kind);
+                let resolved =
+                    resolve_listed_control(config, &root, subtree, subtree_name, kind, false);
+                if let Some(cpath) = &resolved.control_vanished
+                    && target.has_control(cpath)?
+                {
+                    let guard =
+                        control_guard(subtree, Ok(baseline), |named| target.expectation(named))?;
+                    batch.push(ObservationOp::if_state(
+                        Op::ControlRemove { path: cpath.clone() },
+                        guard,
+                    ));
+                }
+                let read = match (resolved.control, resolved.error) {
+                    (_, Some(error)) => Err(error),
+                    (control, None) => Ok(control),
+                };
                 push_read_control(target, subtree, baseline, read, &mut batch, &mut report)?;
             }
             flush_reconcile_batch(target, &mut batch, sink, &mut report)?;
+            return Ok(report);
+        }
+        // Resolve a retained control file BEFORE emitting `Op::Upsert`, so a `.gitignore`
+        // (or case-insensitive variant) that vanishes at `ControlOpen` removes any stale
+        // entry and rules instead of retaining a phantom row (A2).
+        let resolved = resolve_listed_control(config, &root, subtree, subtree_name, kind, false);
+        if !resolved.keep_entry {
+            if let Some(error) = resolved.error {
+                report.scan.errors.push(error);
+            }
+            if baseline.state != PathState::Absent {
+                batch.push(ObservationOp::if_state(
+                    Op::Remove { path: subtree.to_path_buf() },
+                    baseline,
+                ));
+            }
+            if let Some(cpath) = &resolved.control_vanished
+                && target.has_control(cpath)?
+            {
+                let guard =
+                    control_guard(subtree, Ok(baseline), |named| target.expectation(named))?;
+                batch.push(ObservationOp::if_state(
+                    Op::ControlRemove { path: cpath.clone() },
+                    guard,
+                ));
+            }
+            flush_reconcile_batch(target, &mut batch, sink, &mut report)?;
+            tally.flush(&report.scan);
             return Ok(report);
         }
         let descend =
@@ -6647,12 +7569,16 @@ fn reconcile_target_inner(
         }
         report.scan.observe(kind, attrs);
         push_reconcile_upsert(target, subtree, kind, attrs, baseline, &mut batch, &mut report);
-        // A retained control file at the root of the walk reads its rules here, as the
-        // listing walk does for every retained entry it lists: a file does not descend,
-        // so nothing below would read them, and the table kept the old source while the
-        // pass reported complete and marked the path fresh. In the same batch as the
-        // upsert, so both are arbitrated against one baseline.
-        let read = read_control_op(config, &root, subtree, kind);
+        if let Some(cpath) = &resolved.control_vanished
+            && target.has_control(cpath)?
+        {
+            let guard = control_guard(subtree, Ok(baseline), |named| target.expectation(named))?;
+            batch.push(ObservationOp::if_state(Op::ControlRemove { path: cpath.clone() }, guard));
+        }
+        let read = match (resolved.control, resolved.error) {
+            (_, Some(error)) => Err(error),
+            (control, None) => Ok(control),
+        };
         push_read_control(target, subtree, baseline, read, &mut batch, &mut report)?;
         flush_reconcile_batch(target, &mut batch, sink, &mut report)?;
         if !descend {
@@ -6694,8 +7620,27 @@ fn reconcile_target_inner(
     }
 
     // Each directory with the device it is on, which its children are compared with.
-    let mut queue: VecDeque<(PathBuf, usize, u64)> = retry_frontier
-        .unwrap_or_else(|| VecDeque::from(vec![(subtree.to_path_buf(), start_depth, subtree_dev)]));
+    let mut queue: VecDeque<ReconcileDir> = retry_frontier.map_or_else(
+        || {
+            VecDeque::from(vec![ReconcileDir {
+                rel_dir: subtree.to_path_buf(),
+                depth: start_depth,
+                dir_dev: subtree_dev,
+                pending_upsert: None,
+            }])
+        },
+        |remaining| {
+            remaining
+                .into_iter()
+                .map(|(rel_dir, depth, dir_dev)| ReconcileDir {
+                    rel_dir,
+                    depth,
+                    dir_dev,
+                    pending_upsert: None,
+                })
+                .collect()
+        },
+    );
     let mut controls = if config.population == crate::query::IgnoredEntries::Include {
         None
     } else {
@@ -6706,7 +7651,9 @@ fn reconcile_target_inner(
     let mut bulk_reader = macos_bulk::Reader::new();
     let mut readers = Readers::new();
     let policy = ListingPolicy::every_child_stated(config.one_filesystem);
-    while let Some((rel_dir, depth, dir_dev)) = take_next(&mut queue, config.order) {
+    while let Some(ReconcileDir { rel_dir, depth, dir_dev, pending_upsert }) =
+        take_next(&mut queue, config.order)
+    {
         // Once this thread's entry cap stops a listing, the walk reads no further.
         if entry_cap_passed() {
             break;
@@ -6714,8 +7661,167 @@ fn reconcile_target_inner(
         let errors_before = report.scan.errors.len();
         let abs_dir = root.join(&rel_dir);
         let control_path = rel_dir.join(crate::control::CONTROL_FILE_NAME);
+        // Capture pre-open expectations BEFORE `list_directory` / `bulk_reader.read` (A3).
+        // Only flush earlier buffered ops first when `rel_dir` is newly introduced or
+        // kind-switched (`!Present(Dir)`), where `absence_guard_identity` binds to the
+        // parent's live `children_revision`; existing directories keep their batch intact.
+        let mut dir_baseline = target.expectation(&rel_dir)?;
+        if pending_upsert.is_some()
+            && !batch.is_empty()
+            && !matches!(dir_baseline.state, PathState::Present { kind: EntryKind::Dir, .. })
+        {
+            flush_reconcile_batch(target, &mut batch, sink, &mut report)?;
+            dir_baseline = target.expectation(&rel_dir)?;
+        }
         let mut had_control = target.has_control(&control_path)?;
+        let control_baseline =
+            if had_control { Some(target.expectation(&control_path)?) } else { None };
         let mut listed_control = ListedControl::default();
+
+        #[cfg(target_os = "macos")]
+        let bulk_entries =
+            if walk_hook_covers(&abs_dir) { None } else { bulk_reader.read(&abs_dir) };
+        #[cfg(not(target_os = "macos"))]
+        let bulk_entries: Option<()> = None;
+        let used_bulk = bulk_entries.is_some();
+
+        let portable_listing = if used_bulk {
+            None
+        } else {
+            match list_directory(&mut readers, &abs_dir, policy, None) {
+                Ok(listing) => Some(listing),
+                Err(error) => {
+                    match classify_unopened_directory(&rel_dir, &abs_dir, error, config) {
+                        UnopenedDirectory::KeepError(error) => {
+                            if let Some((kind, attrs)) = pending_upsert {
+                                report.scan.observe(kind, attrs);
+                                push_reconcile_upsert(
+                                    target,
+                                    &rel_dir,
+                                    kind,
+                                    attrs,
+                                    dir_baseline,
+                                    &mut batch,
+                                    &mut report,
+                                );
+                                if batch.len() >= config.batch_size.max(1) {
+                                    flush_reconcile_batch(target, &mut batch, sink, &mut report)?;
+                                }
+                            }
+                            report.scan.errors.push(Error::io(&abs_dir, error));
+                            // Emit `Op::ControlRemove` with the pre-open `control_baseline`
+                            // BEFORE `remove_known_children` flushes child removals (which
+                            // bump `rel_dir.children_revision` and would invalidate a
+                            // `ControlOnly` `.gitignore`'s `absence_guard_identity`, C1).
+                            // `Op::ControlRemove` never mutates `children_revision`.
+                            if let Some(baseline) = control_baseline {
+                                batch.push(ObservationOp::if_state(
+                                    Op::ControlRemove { path: control_path },
+                                    baseline,
+                                ));
+                                if batch.len() >= config.batch_size.max(1) {
+                                    flush_reconcile_batch(target, &mut batch, sink, &mut report)?;
+                                }
+                            }
+                            remove_known_children(
+                                target,
+                                &rel_dir,
+                                config,
+                                &mut batch,
+                                sink,
+                                &mut report,
+                            )?;
+                        }
+                        UnopenedDirectory::Vanished => {
+                            if let Some(table) = controls.as_mut() {
+                                table.remove_subtree(&rel_dir);
+                            }
+                            if dir_baseline.state != PathState::Absent {
+                                batch.push(ObservationOp::if_state(
+                                    Op::Remove { path: rel_dir.clone() },
+                                    dir_baseline,
+                                ));
+                            }
+                            if let Some(baseline) = control_baseline {
+                                batch.push(ObservationOp::if_state(
+                                    Op::ControlRemove { path: control_path },
+                                    baseline,
+                                ));
+                            }
+                            flush_reconcile_batch(target, &mut batch, sink, &mut report)?;
+                        }
+                        UnopenedDirectory::Replaced { kind, attrs } => {
+                            if let Some(table) = controls.as_mut() {
+                                table.remove_subtree(&rel_dir);
+                            }
+                            let disposition = crate::admission::decide_path(
+                                &rel_dir,
+                                kind,
+                                config.hidden(),
+                                config.exclude_special,
+                            );
+                            let pruned = population_prunes(
+                                config.population,
+                                &rel_dir,
+                                kind,
+                                disposition,
+                                controls.as_ref(),
+                                &unreadable_controls,
+                            );
+                            if disposition == crate::admission::Disposition::Retain && !pruned {
+                                report.scan.observe(kind, attrs);
+                                push_reconcile_upsert(
+                                    target,
+                                    &rel_dir,
+                                    kind,
+                                    attrs,
+                                    dir_baseline,
+                                    &mut batch,
+                                    &mut report,
+                                );
+                            } else {
+                                if dir_baseline.state != PathState::Absent {
+                                    batch.push(ObservationOp::if_state(
+                                        Op::Remove { path: rel_dir.clone() },
+                                        dir_baseline,
+                                    ));
+                                }
+                                if let Some(baseline) = control_baseline {
+                                    batch.push(ObservationOp::if_state(
+                                        Op::ControlRemove { path: control_path },
+                                        baseline,
+                                    ));
+                                }
+                            }
+                            flush_reconcile_batch(target, &mut batch, sink, &mut report)?;
+                        }
+                    }
+                    tally.flush(&report.scan);
+                    continue;
+                }
+            }
+        };
+
+        if let Some((kind, attrs)) = pending_upsert {
+            report.scan.observe(kind, attrs);
+            push_reconcile_upsert(
+                target,
+                &rel_dir,
+                kind,
+                attrs,
+                dir_baseline,
+                &mut batch,
+                &mut report,
+            );
+            // A newly introduced or kind-switched directory must commit before its
+            // children capture `target.expectation(...)` (whose `absence_guard_identity`
+            // binds to the parent directory's live entry identity).
+            if !matches!(dir_baseline.state, PathState::Present { kind: EntryKind::Dir, .. })
+                || batch.len() >= config.batch_size.max(1)
+            {
+                flush_reconcile_batch(target, &mut batch, sink, &mut report)?;
+            }
+        }
         if let Some(table) = controls.as_mut() {
             let lookup = read_directory_control(config, &root, &control_path);
             listed_control.lookup(&lookup);
@@ -6752,20 +7858,22 @@ fn reconcile_target_inner(
         }
         let (mut known, records_completeness) = target.listing_baseline(&rel_dir)?;
         let mut listing_complete = true;
+        let mut dir_control_applied = false;
         let process_entry = |name: &OsStr,
                              kind: EntryKind,
                              attrs: Attrs,
                              automount: bool,
                              baseline: PathExpectation,
+                             had_control: &mut bool,
+                             dir_control_applied: &mut bool,
                              listed_control: &mut ListedControl,
                              target: &mut ReconcileTarget<'_>,
-                             queue: &mut VecDeque<(PathBuf, usize, u64)>,
+                             queue: &mut VecDeque<ReconcileDir>,
                              batch: &mut Vec<ObservationOp>,
                              sink: &mut dyn FnMut(&Commit),
                              report: &mut ReconcileReport|
          -> Result<()> {
             let rel_path = rel_dir.join(name);
-            listed_control.listed(name);
             let disposition =
                 crate::admission::decide(name, kind, config.hidden(), config.exclude_special);
             if population_prunes(
@@ -6776,11 +7884,54 @@ fn reconcile_target_inner(
                 controls.as_ref(),
                 &unreadable_controls,
             ) {
+                listed_control.listed(name);
                 if baseline.state != PathState::Absent {
                     batch.push(ObservationOp::if_state(Op::Remove { path: rel_path }, baseline));
                 }
                 return Ok(());
             }
+            let resolved = if (config.population != crate::query::IgnoredEntries::Include
+                && crate::control::control_spelling(name).is_some())
+                || disposition == crate::admission::Disposition::Reject
+            {
+                ResolvedListedControl::kept(None)
+            } else {
+                resolve_listed_control(config, &root, &rel_path, name, kind, *dir_control_applied)
+            };
+            if matches!(resolved.control, Some(Op::ControlUpsert { .. })) {
+                *dir_control_applied = true;
+            }
+            if let Some(cpath) = &resolved.control_vanished
+                && *had_control
+            {
+                let guard =
+                    control_guard(&rel_path, Ok(baseline), |named| target.expectation(named))?;
+                batch.push(ObservationOp::if_state(
+                    Op::ControlRemove { path: cpath.clone() },
+                    guard,
+                ));
+                *had_control = false;
+                if batch.len() >= config.batch_size.max(1) {
+                    flush_reconcile_batch(target, batch, sink, report)?;
+                }
+            }
+            if !resolved.keep_entry {
+                if let Some(error) = resolved.error {
+                    report.scan.errors.push(error);
+                }
+                if baseline.state != PathState::Absent {
+                    batch.push(ObservationOp::if_state(Op::Remove { path: rel_path }, baseline));
+                    if batch.len() >= config.batch_size.max(1) {
+                        flush_reconcile_batch(target, batch, sink, report)?;
+                    }
+                }
+                return Ok(());
+            }
+            listed_control.listed(name);
+            let read = match (resolved.control, resolved.error) {
+                (_, Some(error)) => Err(error),
+                (control, None) => Ok(control),
+            };
             if disposition != crate::admission::Disposition::Retain {
                 if baseline.state != PathState::Absent {
                     batch.push(ObservationOp::if_state(
@@ -6789,7 +7940,6 @@ fn reconcile_target_inner(
                     ));
                 }
                 if disposition == crate::admission::Disposition::ControlOnly {
-                    let read = read_listed_control_op(config, &root, &rel_path, kind);
                     listed_control.read(name, &read);
                     push_read_control(target, &rel_path, baseline, read, batch, report)?;
                 }
@@ -6804,78 +7954,68 @@ fn reconcile_target_inner(
             } else {
                 attrs
             };
-            report.scan.observe(kind, attrs);
-            push_reconcile_upsert(target, &rel_path, kind, attrs, baseline, batch, report);
-            if batch.len() >= config.batch_size.max(1) {
-                flush_reconcile_batch(target, batch, sink, report)?;
-            }
-            let read = read_listed_control_op(config, &root, &rel_path, kind);
-            listed_control.read(name, &read);
-            push_read_control(target, &rel_path, baseline, read, batch, report)?;
-            if batch.len() >= config.batch_size.max(1) {
-                flush_reconcile_batch(target, batch, sink, report)?;
-            }
-
             if descend {
-                queue.push_back((rel_path, depth + 1, listed_device(attrs, dir_dev)));
-            } else if kind.is_dir() {
-                remove_known_children(target, &rel_path, config, batch, sink, report)?;
+                listed_control.read(name, &read);
+                push_read_control(target, &rel_path, baseline, read, batch, report)?;
+                if batch.len() >= config.batch_size.max(1) {
+                    flush_reconcile_batch(target, batch, sink, report)?;
+                }
+                queue.push_back(ReconcileDir {
+                    rel_dir: rel_path,
+                    depth: depth + 1,
+                    dir_dev: listed_device(attrs, dir_dev),
+                    pending_upsert: Some((kind, attrs)),
+                });
+            } else {
+                report.scan.observe(kind, attrs);
+                push_reconcile_upsert(target, &rel_path, kind, attrs, baseline, batch, report);
+                if batch.len() >= config.batch_size.max(1) {
+                    flush_reconcile_batch(target, batch, sink, report)?;
+                }
+                listed_control.read(name, &read);
+                push_read_control(target, &rel_path, baseline, read, batch, report)?;
+                if batch.len() >= config.batch_size.max(1) {
+                    flush_reconcile_batch(target, batch, sink, report)?;
+                }
+                if kind.is_dir() {
+                    remove_known_children(target, &rel_path, config, batch, sink, report)?;
+                }
             }
             Ok(())
         };
 
         #[cfg(target_os = "macos")]
-        let used_bulk = if walk_hook_covers(&abs_dir) {
-            false
-        } else if let Some(entries) = bulk_reader.read(&abs_dir) {
-            report.scan.dirs_read += 1;
-            for entry in entries {
-                let baseline = match known.remove(entry.name) {
-                    Some(baseline) => baseline,
-                    None => target.expectation(&rel_dir.join(entry.name))?,
-                };
-                process_entry(
-                    entry.name,
-                    entry.kind,
-                    entry.attrs,
-                    false,
-                    baseline,
-                    &mut listed_control,
-                    target,
-                    &mut queue,
-                    &mut batch,
-                    sink,
-                    &mut report,
-                )?;
-            }
-            true
-        } else {
-            false
-        };
-        #[cfg(target_os = "macos")]
-        if used_bulk {
-            bulk_reader.trim_scratch();
-        }
-        #[cfg(not(target_os = "macos"))]
-        let used_bulk = false;
-
-        if !used_bulk {
-            let listing = match list_directory(&mut readers, &abs_dir, policy, None) {
-                Ok(listing) => listing,
-                Err(error) => {
-                    report.scan.errors.push(Error::io(&abs_dir, error));
-                    remove_known_children(target, &rel_dir, config, &mut batch, sink, &mut report)?;
-                    if had_control {
-                        let baseline = target.expectation(&control_path)?;
-                        batch.push(ObservationOp::if_state(
-                            Op::ControlRemove { path: control_path },
-                            baseline,
-                        ));
-                        flush_reconcile_batch(target, &mut batch, sink, &mut report)?;
-                    }
-                    continue;
+        {
+            if let Some(entries) = { bulk_entries } {
+                report.scan.dirs_read += 1;
+                for entry in entries {
+                    let baseline = match known.remove(entry.name) {
+                        Some(baseline) => baseline,
+                        None => target.expectation(&rel_dir.join(entry.name))?,
+                    };
+                    process_entry(
+                        entry.name,
+                        entry.kind,
+                        entry.attrs,
+                        false,
+                        baseline,
+                        &mut had_control,
+                        &mut dir_control_applied,
+                        &mut listed_control,
+                        target,
+                        &mut queue,
+                        &mut batch,
+                        sink,
+                        &mut report,
+                    )?;
                 }
-            };
+            }
+            if used_bulk {
+                bulk_reader.trim_scratch();
+            }
+        }
+
+        if let Some(listing) = portable_listing {
             report.scan.dirs_read += 1;
             let listing = reconcile_listing(listing, &abs_dir);
             for item in listing {
@@ -6941,6 +8081,8 @@ fn reconcile_target_inner(
                     attrs,
                     automount,
                     baseline,
+                    &mut had_control,
+                    &mut dir_control_applied,
                     &mut listed_control,
                     target,
                     &mut queue,
@@ -7216,6 +8358,8 @@ fn reconcile_wave_worker(
             let mut unverified = Vec::new();
             let mut control_read_failed = false;
             let mut listing_open_failed = false;
+            let mut dir_control_applied = false;
+            let mut unopened = None;
 
             {
                 let mut process_entry =
@@ -7224,9 +8368,10 @@ fn reconcile_wave_worker(
                      attrs: Attrs,
                      automount: bool,
                      baseline: PathExpectation,
+                     had_control: &mut bool,
+                     dir_control_applied: &mut bool,
                      listed_control: &mut ListedControl| {
                         let rel_path = rel_dir.join(name);
-                        listed_control.listed(name);
                         let disposition = crate::admission::decide(
                             name,
                             kind,
@@ -7234,6 +8379,7 @@ fn reconcile_wave_worker(
                             config.exclude_special,
                         );
                         if disposition == crate::admission::Disposition::Reject {
+                            listed_control.listed(name);
                             if baseline.state != PathState::Absent {
                                 defer_reconcile_op(
                                     Op::Remove { path: rel_path },
@@ -7245,8 +8391,51 @@ fn reconcile_wave_worker(
                             }
                             return;
                         }
+                        let resolved = resolve_listed_control(
+                            config,
+                            root,
+                            &rel_path,
+                            name,
+                            kind,
+                            *dir_control_applied,
+                        );
+                        if matches!(resolved.control, Some(Op::ControlUpsert { .. })) {
+                            *dir_control_applied = true;
+                        }
+                        if let Some(cpath) = &resolved.control_vanished
+                            && *had_control
+                        {
+                            defer_reconcile_op(
+                                Op::ControlRemove { path: cpath.clone() },
+                                &mut result.operations,
+                                deferred_count,
+                                overflowed,
+                                max_deferred_ops,
+                            );
+                            *had_control = false;
+                        }
+                        if !resolved.keep_entry {
+                            if let Some(error) = resolved.error {
+                                control_errors.push(error);
+                                control_read_failed = true;
+                            }
+                            if baseline.state != PathState::Absent {
+                                defer_reconcile_op(
+                                    Op::Remove { path: rel_path },
+                                    &mut result.operations,
+                                    deferred_count,
+                                    overflowed,
+                                    max_deferred_ops,
+                                );
+                            }
+                            return;
+                        }
+                        listed_control.listed(name);
+                        let read = match (resolved.control, resolved.error) {
+                            (_, Some(error)) => Err(error),
+                            (control, None) => Ok(control),
+                        };
                         if disposition == crate::admission::Disposition::ControlOnly {
-                            let read = read_control_op(config, root, &rel_path, kind);
                             listed_control.read(name, &read);
                             match read {
                                 Ok(Some(Op::ControlUpsert { path, source })) => {
@@ -7269,6 +8458,7 @@ fn reconcile_wave_worker(
                                             overflowed,
                                             max_deferred_ops,
                                         );
+                                        *had_control = false;
                                     }
                                 }
                                 Ok(Some(_) | None) => {}
@@ -7307,7 +8497,6 @@ fn reconcile_wave_worker(
                                 max_deferred_ops,
                             );
                         }
-                        let read = read_control_op(config, root, &rel_path, kind);
                         listed_control.read(name, &read);
                         match read {
                             Ok(Some(Op::ControlUpsert { path, source })) => {
@@ -7321,13 +8510,8 @@ fn reconcile_wave_worker(
                                     );
                                 }
                             }
-                            // The exact name's upsert as a non-file drops its rules by
-                            // itself; a case variant's does not, so its lookup's removal
-                            // is sent.
                             Ok(Some(Op::ControlRemove { path }))
-                                if crate::control::control_spelling(name)
-                                    == Some(crate::control::ControlSpelling::Variant)
-                                    && index.control_table().contains(&path) =>
+                                if index.control_table().contains(&path) =>
                             {
                                 defer_reconcile_op(
                                     Op::ControlRemove { path },
@@ -7336,6 +8520,7 @@ fn reconcile_wave_worker(
                                     overflowed,
                                     max_deferred_ops,
                                 );
+                                *had_control = false;
                             }
                             Ok(Some(_) | None) => {}
                             Err(error) => {
@@ -7383,6 +8568,8 @@ fn reconcile_wave_worker(
                             entry.attrs,
                             false,
                             baseline,
+                            &mut had_control,
+                            &mut dir_control_applied,
                             &mut listed_control,
                         );
                     }
@@ -7401,8 +8588,15 @@ fn reconcile_wave_worker(
                     let listing = match list_directory(&mut readers, &abs_dir, policy, None) {
                         Ok(listing) => Some(listing),
                         Err(error) => {
-                            result.scan.errors.push(Error::io(&abs_dir, error));
-                            listing_open_failed = true;
+                            match classify_unopened_directory(rel_dir, &abs_dir, error, config) {
+                                UnopenedDirectory::KeepError(error) => {
+                                    result.scan.errors.push(Error::io(&abs_dir, error));
+                                    listing_open_failed = true;
+                                }
+                                other => {
+                                    unopened = Some(other);
+                                }
+                            }
                             None
                         }
                     };
@@ -7444,11 +8638,64 @@ fn reconcile_wave_worker(
                                 attrs,
                                 automount,
                                 baseline,
+                                &mut had_control,
+                                &mut dir_control_applied,
                                 &mut listed_control,
                             );
                         }
                     }
                 }
+            }
+            if let Some(unopened) = unopened {
+                match unopened {
+                    UnopenedDirectory::Vanished => {
+                        // `Op::Remove` drops the vanished directory's subtree controls
+                        // atomically via `Index::projected_controls_from`; omitting a
+                        // separate `Op::ControlRemove` avoids sorting it ahead of
+                        // `Op::Remove` in `apply_deferred_reconcile` (B4).
+                        defer_reconcile_op(
+                            Op::Remove { path: rel_dir.clone() },
+                            &mut result.operations,
+                            deferred_count,
+                            overflowed,
+                            max_deferred_ops,
+                        );
+                    }
+                    UnopenedDirectory::Replaced { kind, attrs } => {
+                        let disposition = crate::admission::decide_path(
+                            rel_dir,
+                            kind,
+                            config.hidden(),
+                            config.exclude_special,
+                        );
+                        if disposition == crate::admission::Disposition::Retain {
+                            result.scan.observe(kind, attrs);
+                            // Emit ONLY `Op::Upsert`: `apply_deferred_reconcile` sorts
+                            // `Op::Upsert` before `Op::Remove`, and a non-Dir upsert
+                            // drops the replaced directory's subtree and controls
+                            // atomically.
+                            defer_reconcile_op(
+                                Op::Upsert { path: rel_dir.clone(), kind, attrs },
+                                &mut result.operations,
+                                deferred_count,
+                                overflowed,
+                                max_deferred_ops,
+                            );
+                        } else {
+                            defer_reconcile_op(
+                                Op::Remove { path: rel_dir.clone() },
+                                &mut result.operations,
+                                deferred_count,
+                                overflowed,
+                                max_deferred_ops,
+                            );
+                        }
+                    }
+                    UnopenedDirectory::KeepError(_) => {
+                        unreachable!("KeepError handled above")
+                    }
+                }
+                continue;
             }
             control_read_failed |= listing_open_failed && had_control;
             result.scan.errors.append(&mut control_errors);
@@ -9459,6 +10706,7 @@ mod tests {
                 0,
                 &config,
                 read_control,
+                false,
             )
             .expect("admitted")
         };
@@ -13221,7 +14469,9 @@ mod tests {
                 None
             }
             WalkHookPoint::ListingEnd => Some(std::io::Error::other("injected listing error")),
-            WalkHookPoint::ControlLookup(_) => None,
+            WalkHookPoint::DirectoryOpen(_)
+            | WalkHookPoint::ControlLookup(_)
+            | WalkHookPoint::ControlOpen(_) => None,
         })
     }
 
@@ -13870,5 +15120,1110 @@ mod tests {
         assert!(index.lookup(&first).is_none());
         assert!(index.lookup(&second).is_some());
         assert_eq!(index.total().bytes, 2);
+    }
+
+    #[test]
+    fn non_root_directory_vanish_is_retracted_across_all_cold_walk_routes() {
+        for threads in [1, 4] {
+            for population in [
+                crate::query::IgnoredEntries::Include,
+                crate::query::IgnoredEntries::Exclude,
+                crate::query::IgnoredEntries::Only,
+            ] {
+                let case = format!("threads={threads}, population={population:?}");
+                let dir = tempfile::tempdir().expect("tempdir");
+                let root = dir.path().canonicalize().expect("canonical root");
+                write_file(&root.join(".gitignore"), b"*.ign\n");
+                write_file(&root.join("keep.txt"), b"keep");
+                write_file(&root.join("drop.ign"), b"ignored");
+                fs::create_dir_all(root.join("gone/nested")).expect("vanishing dir");
+                write_file(&root.join("gone/nested/file.txt"), b"vanished");
+                let gone_abs = root.join("gone");
+                let config =
+                    ScanConfig { threads: Some(threads), population, ..ScanConfig::default() };
+
+                let gone_for_hook = gone_abs.clone();
+                let hook = install_walk_hook(&root, move |point| {
+                    if let WalkHookPoint::DirectoryOpen(path) = point
+                        && path == gone_for_hook
+                    {
+                        let _ = fs::remove_dir_all(path);
+                    }
+                    None
+                });
+                let (index, report) = scan_into_index(&root, &config).expect("cold scan");
+                drop(hook);
+
+                assert!(report.is_complete(), "{case}: {:?}", report.errors);
+                assert!(index.lookup(Path::new("gone")).is_none(), "{case}: zero phantom dir");
+                assert_eq!(index.total().dirs, 0, "{case}: surviving dirs == 0");
+                let (cold, _) = scan_into_index(&root, &config).expect("clean oracle");
+                assert_eq!(index.total(), cold.total(), "{case}: matches clean tree");
+
+                // Save and reload snapshot cleanly without phantom directory.
+                if population == crate::query::IgnoredEntries::Include {
+                    let snap_dir = tempfile::tempdir().expect("snap dir");
+                    let snap = snap_dir.path().join("snap.bin");
+                    crate::snapshot::save(&index, &snap).expect("save snapshot");
+                    let loaded = crate::snapshot::load(&snap)
+                        .expect("load snapshot")
+                        .expect("snapshot present");
+                    assert!(loaded.lookup(Path::new("gone")).is_none(), "{case}: reloaded");
+                    assert_eq!(loaded.total(), cold.total(), "{case}: reloaded totals");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn non_root_directory_enotdir_and_dangling_symlink_replacement_across_cold_routes() {
+        // Single-child fixture: directory `tmp` replaced by a 12-byte regular file `tmp`.
+        // Also verifies a directory-only `.gitignore` rule (`tmp/`) stops ignoring the
+        // replacement file after reclassification (and under `Exclude`, an unignored dir
+        // `sub` replaced by an ignored file `sub` is retracted while an unignored dir
+        // `keepdir` replaced by an unignored file `keepdir` is retained).
+        for threads in [1, 4] {
+            for population in [
+                crate::query::IgnoredEntries::Include,
+                crate::query::IgnoredEntries::Exclude,
+                crate::query::IgnoredEntries::Only,
+            ] {
+                let case = format!("file replacement threads={threads}, pop={population:?}");
+                let dir = tempfile::tempdir().expect("tempdir");
+                let root = dir.path().canonicalize().expect("canonical root");
+                if population == crate::query::IgnoredEntries::Exclude {
+                    write_file(&root.join(".gitignore"), b"*.ign\n");
+                    fs::create_dir(root.join("tmp")).expect("tmp dir");
+                } else {
+                    write_file(&root.join(".gitignore"), b"tmp/\n");
+                    fs::create_dir(root.join("tmp")).expect("tmp dir");
+                }
+                let tmp_abs = root.join("tmp");
+                let config =
+                    ScanConfig { threads: Some(threads), population, ..ScanConfig::default() };
+
+                let tmp_for_hook = tmp_abs.clone();
+                let hook = install_walk_hook(&root, move |point| {
+                    if let WalkHookPoint::DirectoryOpen(path) = point
+                        && path == tmp_for_hook
+                    {
+                        fs::remove_dir(path).expect("remove dir");
+                        fs::write(path, b"twelve_bytes").expect("write replacement file");
+                    }
+                    None
+                });
+                let (index, report) = scan_into_index(&root, &config).expect("cold scan");
+                drop(hook);
+
+                assert!(report.is_complete(), "{case}: {:?}", report.errors);
+                assert_eq!(index.total().dirs, 0, "{case}: old dir count retracted");
+                if population == crate::query::IgnoredEntries::Only {
+                    // `tmp/` only ignores directories, so the replacement regular file is
+                    // unignored and pruned from `--ignored=only`.
+                    assert!(index.lookup(Path::new("tmp")).is_none(), "{case}");
+                } else {
+                    assert_eq!(index.kind(Path::new("tmp")), Some(EntryKind::File), "{case}");
+                    assert_eq!(
+                        index.is_ignored(Path::new("tmp")).expect("controls"),
+                        Some(false),
+                        "{case}: dir-only rule does not ignore replacement file"
+                    );
+                    let (cold, _) = scan_into_index(&root, &config).expect("clean oracle");
+                    assert_eq!(index.total(), cold.total(), "{case}: totals match clean scan");
+                }
+            }
+        }
+
+        // Dangling symlink replacement: `read_dir` returns `NotFound` while non-following
+        // `observe_path_entering` observes `EntryKind::Symlink`.
+        #[cfg(unix)]
+        for threads in [1, 4] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path().canonicalize().expect("canonical root");
+            fs::create_dir(root.join("tmp")).expect("tmp dir");
+            let tmp_abs = root.join("tmp");
+            let config = ScanConfig { threads: Some(threads), ..ScanConfig::default() };
+
+            let tmp_for_hook = tmp_abs.clone();
+            let hook = install_walk_hook(&root, move |point| {
+                if let WalkHookPoint::DirectoryOpen(path) = point
+                    && path == tmp_for_hook
+                {
+                    fs::remove_dir(path).expect("remove dir");
+                    std::os::unix::fs::symlink("does-not-exist", path)
+                        .expect("create dangling symlink");
+                }
+                None
+            });
+            let (index, report) = scan_into_index(&root, &config).expect("cold scan");
+            drop(hook);
+
+            assert!(
+                report.is_complete(),
+                "dangling symlink threads={threads}: {:?}",
+                report.errors
+            );
+            assert_eq!(index.total().dirs, 0);
+            assert_eq!(index.kind(Path::new("tmp")), Some(EntryKind::Symlink));
+        }
+    }
+
+    #[test]
+    fn ancestor_enotdir_and_dir_named_gitignore_replacement_mark_incomplete_across_routes() {
+        // Case 1: ancestor `parent` becomes a file before `parent/sub` opens (`Err(NotADirectory)`).
+        {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path().canonicalize().expect("canonical root");
+            fs::create_dir_all(root.join("parent/sub")).expect("parent/sub");
+            let parent_abs = root.join("parent");
+            let sub_abs = root.join("parent/sub");
+
+            let p = parent_abs.clone();
+            let s = sub_abs.clone();
+            let hook = install_walk_hook(&root, move |point| {
+                if let WalkHookPoint::DirectoryOpen(path) = point
+                    && path == s
+                    && p.is_dir()
+                {
+                    fs::remove_dir_all(&p).expect("remove ancestor dir");
+                    fs::write(&p, b"ancestor-file").expect("replace ancestor with file");
+                }
+                None
+            });
+            let (_index, report) =
+                scan_into_index(&root, &ScanConfig { threads: Some(1), ..ScanConfig::default() })
+                    .expect("scan");
+            drop(hook);
+            assert!(!report.is_complete(), "ancestor ENOTDIR must mark cold scan incomplete");
+        }
+
+        // Case 2: directory named `.gitignore` replaced by a `.gitignore` file under
+        // `read_controls: true`.
+        for threads in [1, 4] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path().canonicalize().expect("canonical root");
+            fs::create_dir(root.join(".gitignore")).expect("dir named .gitignore");
+            write_file(&root.join("a.tmp"), b"temp");
+            let gitignore_abs = root.join(".gitignore");
+            let config =
+                ScanConfig { threads: Some(threads), read_controls: true, ..ScanConfig::default() };
+
+            let g = gitignore_abs.clone();
+            let hook = install_walk_hook(&root, move |point| {
+                if let WalkHookPoint::DirectoryOpen(path) = point
+                    && path == g
+                    && g.is_dir()
+                {
+                    fs::remove_dir_all(&g).expect("remove .gitignore dir");
+                    fs::write(&g, b"*.tmp\n").expect("replace with .gitignore file");
+                }
+                None
+            });
+            let (_index, report) = scan_into_index(&root, &config).expect("scan");
+            drop(hook);
+            assert!(
+                !report.is_complete(),
+                "threads={threads}: dir named .gitignore replaced by file must stay incomplete"
+            );
+        }
+    }
+
+    #[test]
+    fn root_vanish_and_not_a_directory_remain_hard_failures() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical root");
+        let target = root.clone();
+        let hook = install_walk_hook(&root, move |point| {
+            if let WalkHookPoint::DirectoryOpen(path) = point
+                && path == target
+            {
+                return Some(std::io::Error::from(std::io::ErrorKind::NotFound));
+            }
+            None
+        });
+        let (_index, report) =
+            scan_into_index(&root, &ScanConfig { threads: Some(1), ..ScanConfig::default() })
+                .expect("scan");
+        drop(hook);
+        assert!(!report.is_complete(), "root list_directory NotFound must remain an error");
+    }
+
+    #[test]
+    fn folded_index_repaired_newest_activity_preserves_folded_files_on_both_clocks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical root");
+        let config = ScanConfig::default();
+        let mut builder =
+            crate::index::DetachedIndexBuilder::new(&root, config.scope(), config.types_shared())
+                .folding(crate::execution::TreeRetention {
+                    largest_files: 1,
+                    size: crate::query::SizeMetric::Apparent,
+                });
+
+        let stamped = |size: u64, mtime: i64, ctime: i64| Attrs {
+            size,
+            allocated: size,
+            mtime_ns: mtime,
+            ctime_ns: ctime,
+            inode: 0,
+            dev: 1,
+        };
+        // Large retained file: (10, 11). Small folded file: (20, 25). Vanishing dir: (30, 35).
+        let mut root_dir = DetachedDirectory {
+            path: PathBuf::new(),
+            children: vec![
+                DetachedChild {
+                    name: OsString::from("big.bin"),
+                    kind: EntryKind::File,
+                    attrs: stamped(1000, 10, 11),
+                    position: 0,
+                },
+                DetachedChild {
+                    name: OsString::from("small.txt"),
+                    kind: EntryKind::File,
+                    attrs: stamped(10, 20, 25),
+                    position: 1,
+                },
+                DetachedChild {
+                    name: OsString::from("vanish"),
+                    kind: EntryKind::Dir,
+                    attrs: stamped(0, 30, 35),
+                    position: 2,
+                },
+            ],
+            control: None,
+        };
+        builder.push_directory(&mut root_dir).expect("push root");
+        builder.retract_or_replace_directory(Path::new("vanish"), None).expect("retract vanish");
+        let index = builder.finish();
+
+        assert!(index.lookup(Path::new("vanish")).is_none());
+        assert!(index.lookup(Path::new("big.bin")).is_some());
+        assert!(index.lookup(Path::new("small.txt")).is_none(), "small.txt was folded");
+        assert_eq!(index.total().dirs, 0);
+        assert_eq!(index.total().files, 2);
+        let root_id = index.lookup(Path::new("")).expect("root");
+        assert_eq!(
+            index.newest_activity_below(root_id),
+            Some(crate::Times { modified: 20, changed: 25 }),
+            "repaired newest_activity must retain folded file maxima on both clocks"
+        );
+    }
+
+    #[test]
+    fn streaming_emission_publishes_parent_before_enqueuing_discovered_children() {
+        let config = ScanConfig { batch_size: 128, ..ScanConfig::default() };
+        let mut emission = StreamingEmission::for_sink(&config, SinkMode::Retained);
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::create_dir(dir.path().join("child")).expect("child dir");
+        let mut discovered = Vec::new();
+        let mut report = ScanReport::default();
+        let published = std::cell::RefCell::new(Vec::new());
+        let mut sink = InlineSink(&mut |msg: WalkMessage| {
+            if let WalkMessage::Batch(batch) = msg {
+                for op in batch.into_ops() {
+                    published.borrow_mut().push(op.op);
+                }
+            }
+        });
+        let mut send_ns = 0;
+        emission.begin_directory(Path::new(""));
+        assert!(emission.record_entry(
+            dir.path(),
+            Path::new(""),
+            0,
+            RegionId::ROOT,
+            1,
+            OsStr::new("child"),
+            EntryKind::Dir,
+            Attrs::default(),
+            false,
+            1,
+            &config,
+            &mut (),
+            &mut discovered,
+            &mut report,
+            &mut sink,
+            &mut send_ns,
+            None,
+        ));
+        emission.finish_directory(());
+        assert_eq!(discovered.len(), 1);
+        assert!(published.borrow().is_empty(), "batch has not reached batch_size yet");
+        assert!(emission.publish_before_discovery(
+            !discovered.is_empty(),
+            &mut sink,
+            &mut send_ns,
+            None,
+        ));
+        assert!(
+            matches!(published.borrow().as_slice(), [Op::Upsert { path, kind: EntryKind::Dir, .. }] if path == Path::new("child")),
+            "parent directory upsert must be published before discovered children become claimable"
+        );
+    }
+
+    #[test]
+    fn reconcile_serial_and_parallel_handle_directory_vanish_and_single_upsert_replacement() {
+        for threads in [1, 4] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path().canonicalize().expect("canonical root");
+            write_file(&root.join("keep.txt"), b"keep");
+            write_file(&root.join("vanish/.gitignore"), b"*.log\n");
+            write_file(&root.join("vanish/old.log"), b"old");
+            write_file(&root.join("replace/old.txt"), b"old-child");
+            let config = ScanConfig { threads: Some(threads), ..ScanConfig::default() };
+            let (mut index, _) = scan_into_index(&root, &config).expect("initial scan");
+            assert!(index.lookup(Path::new("vanish")).is_some());
+            assert!(index.control_table().contains(Path::new("vanish/.gitignore")));
+            assert!(index.lookup(Path::new("replace/old.txt")).is_some());
+
+            let vanish_abs = root.join("vanish");
+            let replace_abs = root.join("replace");
+            let hook = install_walk_hook(&root, move |point| {
+                if let WalkHookPoint::DirectoryOpen(path) = point {
+                    if path == vanish_abs && vanish_abs.is_dir() {
+                        fs::remove_dir_all(&vanish_abs).expect("remove vanish");
+                    } else if path == replace_abs && replace_abs.is_dir() {
+                        fs::remove_dir_all(&replace_abs).expect("remove replace dir");
+                        fs::write(&replace_abs, b"new-file-body").expect("replace with file");
+                    }
+                }
+                None
+            });
+            let report = reconcile(&mut index, &config, &mut |_| {}).expect("reconcile");
+            drop(hook);
+
+            assert!(report.is_complete(), "threads={threads}: {:?}", report.scan.errors);
+            assert!(index.lookup(Path::new("vanish")).is_none(), "threads={threads}");
+            assert!(
+                !index.control_table().contains(Path::new("vanish/.gitignore")),
+                "threads={threads}"
+            );
+            assert_eq!(
+                index.kind(Path::new("replace")),
+                Some(EntryKind::File),
+                "threads={threads}: single Op::Upsert replacement survives deferred sort"
+            );
+            assert!(index.lookup(Path::new("replace/old.txt")).is_none(), "threads={threads}");
+            assert_eq!(index.total().files, 2, "threads={threads}");
+            assert_eq!(
+                index.total().bytes,
+                (b"keep".len() + b"new-file-body".len()) as u64,
+                "threads={threads}"
+            );
+        }
+    }
+
+    #[test]
+    fn revalidate_vanish_and_replacement_replay_identically_at_batch_size_one_and_large() {
+        for (scenario, replace_with_file) in [("new-vanish", false), ("new-replace", true)] {
+            let mut results = Vec::new();
+            for batch_size in [1, 1024] {
+                let dir = tempfile::tempdir().expect("tempdir");
+                let root = dir.path().canonicalize().expect("canonical root");
+                write_file(&root.join("keep.txt"), b"keep");
+                let config = ScanConfig { batch_size, ..ScanConfig::default() };
+                let (index, _) = scan_into_index(&root, &config).expect("initial scan");
+
+                // Create a new directory after baseline so `index` holds it as `Absent`.
+                let fresh_dir = root.join("fresh");
+                fs::create_dir(&fresh_dir).expect("new dir");
+                let target = fresh_dir.clone();
+                let hook = install_walk_hook(&root, move |point| {
+                    if let WalkHookPoint::DirectoryOpen(path) = point
+                        && path == target
+                        && target.is_dir()
+                    {
+                        fs::remove_dir_all(&target).expect("remove fresh dir");
+                        if replace_with_file {
+                            fs::write(&target, b"replaced!").expect("replace fresh with file");
+                        }
+                    }
+                    None
+                });
+                let mut target_index = index.clone();
+                let mut stale = 0_u64;
+                let report = revalidate(&index, &config, &mut |observation| {
+                    let outcome = target_index.apply(&observation).expect("apply observation");
+                    stale += outcome.stats.stale;
+                })
+                .expect("revalidate");
+                let index = target_index;
+                drop(hook);
+
+                assert!(report.is_complete(), "{scenario} batch={batch_size}: {:?}", report.errors);
+                assert_eq!(stale, 0, "{scenario} batch={batch_size}: zero stale rejections");
+                assert_eq!(index.total().dirs, 0, "{scenario} batch={batch_size}");
+                if replace_with_file {
+                    assert_eq!(
+                        index.kind(Path::new("fresh")),
+                        Some(EntryKind::File),
+                        "{scenario} batch={batch_size}"
+                    );
+                } else {
+                    assert!(
+                        index.lookup(Path::new("fresh")).is_none(),
+                        "{scenario} batch={batch_size}"
+                    );
+                }
+                results.push((
+                    index.total().files,
+                    index.total().dirs,
+                    index.total().bytes,
+                    index.kind(Path::new("fresh")),
+                ));
+            }
+            assert_eq!(results[0], results[1], "{scenario}: batch_size=1 matches batch_size=1024");
+        }
+    }
+
+    #[test]
+    fn control_file_vanish_and_two_spelling_coexistence_both_orders() {
+        // 1. Exact `.gitignore` vanishes at `ControlOpen`: complete, zero phantom row, no stale rule.
+        for threads in [1, 4] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path().canonicalize().expect("canonical root");
+            write_file(&root.join(".gitignore"), b"*.log\n");
+            write_file(&root.join("a.log"), b"log");
+            let config = ScanConfig { threads: Some(threads), ..ScanConfig::default() };
+            let (mut index, _) = scan_into_index(&root, &config).expect("baseline");
+            assert_eq!(index.is_ignored(Path::new("a.log")).expect("ctrl"), Some(true));
+
+            let control_abs = root.join(".gitignore");
+            let c = control_abs.clone();
+            let hook = install_walk_hook(&root, move |point| {
+                if let WalkHookPoint::ControlOpen(path) = point
+                    && path == c
+                {
+                    let _ = fs::remove_file(path);
+                }
+                None
+            });
+            let (cold, cold_report) = scan_into_index(&root, &config).expect("cold scan");
+            drop(hook);
+            assert!(cold_report.is_complete(), "threads={threads}: {:?}", cold_report.errors);
+            assert!(cold.lookup(Path::new(".gitignore")).is_none());
+            assert!(!cold.control_table().contains(Path::new(".gitignore")));
+            assert_eq!(cold.is_ignored(Path::new("a.log")).expect("ctrl"), Some(false));
+
+            // Re-create `.gitignore` and test reconcile + revalidate too.
+            write_file(&control_abs, b"*.log\n");
+            let c = control_abs.clone();
+            let hook = install_walk_hook(&root, move |point| {
+                if let WalkHookPoint::ControlOpen(path) = point
+                    && path == c
+                {
+                    let _ = fs::remove_file(path);
+                }
+                None
+            });
+            let rec = reconcile(&mut index, &config, &mut |_| {}).expect("reconcile");
+            drop(hook);
+            assert!(rec.is_complete(), "reconcile threads={threads}: {:?}", rec.scan.errors);
+            assert!(index.lookup(Path::new(".gitignore")).is_none());
+            assert!(!index.control_table().contains(Path::new(".gitignore")));
+            assert_eq!(index.is_ignored(Path::new("a.log")).expect("ctrl"), Some(false));
+        }
+
+        // 2. Unit-level check of `resolve_listed_control` for `.gitignore` + `.GITIGNORE`
+        // coexistence in BOTH orders (`already_read_control = false` vs `true`), running
+        // on every host (including case-insensitive macOS APFS via distinct fixture check).
+        {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path().canonicalize().expect("canonical root");
+            write_file(&root.join(".gitignore"), b"*.tmp\n");
+            write_file(&root.join(".GITIGNORE"), b"variant");
+            let distinct =
+                fs::read_dir(&root).expect("read_dir").filter_map(std::result::Result::ok).count()
+                    == 2;
+            let config = ScanConfig::default();
+
+            // Inject `NotFound` at `ControlOpen` of canonical `.gitignore` while `.GITIGNORE`
+            // remains present on disk (on case-insensitive hosts, inject only the error
+            // without unlinking so `.GITIGNORE` stays present).
+            let control_abs = root.join(".gitignore");
+            let c = control_abs.clone();
+            let hook = install_walk_hook(&root, move |point| {
+                if let WalkHookPoint::ControlOpen(path) = point
+                    && path == c
+                {
+                    if distinct {
+                        let _ = fs::remove_file(path);
+                    }
+                    return Some(std::io::Error::from(std::io::ErrorKind::NotFound));
+                }
+                None
+            });
+
+            // Order A: first-read miss (`already_read_control = false`) -> complete, variant kept!
+            let first = resolve_listed_control(
+                &config,
+                &root,
+                Path::new(".GITIGNORE"),
+                OsStr::new(".GITIGNORE"),
+                EntryKind::File,
+                false,
+            );
+            assert!(first.keep_entry, "live .GITIGNORE row must be retained");
+            assert!(first.error.is_none(), "first-read miss is recoverable");
+            assert_eq!(first.control_vanished, Some(PathBuf::from(".gitignore")));
+
+            // Restore `.gitignore` if removed on a case-sensitive host, then test Order B:
+            // contradicting an earlier read in the same listing (`already_read_control = true`)
+            // -> live variant kept AND error recorded (incomplete!).
+            if distinct {
+                write_file(&control_abs, b"*.tmp\n");
+            }
+            let second = resolve_listed_control(
+                &config,
+                &root,
+                Path::new(".GITIGNORE"),
+                OsStr::new(".GITIGNORE"),
+                EntryKind::File,
+                true,
+            );
+            assert!(second.keep_entry, "live .GITIGNORE row is preserved on contradictory miss");
+            assert!(second.error.is_some(), "contradicting an earlier read must mark incomplete");
+            assert!(second.control_vanished.is_none());
+            drop(hook);
+
+            // On case-sensitive filesystems (e.g. Linux CI), also exercise the full walk
+            // with both `.gitignore` and `.GITIGNORE` in one directory.
+            if distinct {
+                write_file(&root.join(".gitignore"), b"*.tmp\n");
+                write_file(&root.join(".GITIGNORE"), b"variant");
+                write_file(&root.join("a.tmp"), b"temp");
+                let c = control_abs.clone();
+                let opens = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let opens_hook = std::sync::Arc::clone(&opens);
+                // Let the first ControlOpen succeed, delete on the second -> triggers C1
+                // regardless of whether `.gitignore` or `.GITIGNORE` enumerates first!
+                let hook = install_walk_hook(&root, move |point| {
+                    if let WalkHookPoint::ControlOpen(path) = point
+                        && path == c
+                        && opens_hook.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1
+                    {
+                        let _ = fs::remove_file(path);
+                    }
+                    None
+                });
+                let (idx, rep) = scan_into_index(
+                    &root,
+                    &ScanConfig { threads: Some(1), ..ScanConfig::default() },
+                )
+                .expect("walk");
+                drop(hook);
+                assert_eq!(opens.load(std::sync::atomic::Ordering::SeqCst), 2);
+                assert!(!rep.is_complete(), "second read contradicting first must be incomplete");
+                assert!(
+                    idx.lookup(Path::new(".GITIGNORE")).is_some(),
+                    "live .GITIGNORE must be preserved"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn monotonic_progress_tally_and_vanished_entries_counter_across_churn() {
+        let _serial = crate::counters::test_serial();
+        crate::counters::enable(true);
+        crate::counters::reset();
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical root");
+        write_file(&root.join("keep.txt"), b"keep");
+        fs::create_dir(root.join("gone")).expect("gone");
+        fs::create_dir(root.join("swap")).expect("swap");
+
+        let progress = crate::Progress::new();
+        let config = ScanConfig {
+            threads: Some(1),
+            progress: Some(progress.clone()),
+            ..ScanConfig::default()
+        };
+        let gone_abs = root.join("gone");
+        let swap_abs = root.join("swap");
+        let hook = install_walk_hook(&root, move |point| {
+            if let WalkHookPoint::DirectoryOpen(path) = point {
+                if path == gone_abs {
+                    let _ = fs::remove_dir_all(path);
+                } else if path == swap_abs {
+                    let _ = fs::remove_dir_all(path);
+                    let _ = fs::write(path, b"swapped");
+                }
+            }
+            None
+        });
+        let (index, report) = scan_into_index(&root, &config).expect("scan");
+        drop(hook);
+        crate::counters::flush_thread();
+        let counts = crate::counters::snapshot();
+        crate::counters::reset();
+        crate::counters::enable(false);
+
+        assert!(report.is_complete(), "{:?}", report.errors);
+        let snap = progress.snapshot();
+        assert_eq!(snap.directories, report.dirs_read);
+        assert_eq!(snap.files, report.files_walked);
+        assert_eq!(snap.bytes, report.bytes_walked);
+        assert_eq!(snap.allocated, report.allocated_walked);
+        assert!(report.entries >= index.total().files + index.total().dirs);
+        assert_eq!(index.total().dirs, 0);
+        assert_eq!(index.total().files, 2);
+        assert_eq!(index.total().bytes, (b"keep".len() + b"swapped".len()) as u64);
+        assert!(
+            counts.vanished_entries >= 2,
+            "expected >= 2 vanished_entries, got {}",
+            counts.vanished_entries
+        );
+    }
+
+    #[test]
+    fn raced_back_to_directory_and_symlink_ancestors_stay_incomplete() {
+        // 1. Outcome Table row 7: `list_directory` fails with `NotFound` while the path
+        //    is already back as a directory when `observe_path_entering` runs -> `KeepError`.
+        {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path().canonicalize().expect("canonical");
+            fs::create_dir(root.join("bounce")).expect("bounce dir");
+            let bounce_abs = root.join("bounce");
+            let hook = install_walk_hook(&root, move |point| {
+                if let WalkHookPoint::DirectoryOpen(path) = point
+                    && path == bounce_abs
+                {
+                    return Some(std::io::Error::from(std::io::ErrorKind::NotFound));
+                }
+                None
+            });
+            let (_, report) =
+                scan_into_index(&root, &ScanConfig { threads: Some(1), ..ScanConfig::default() })
+                    .expect("scan");
+            drop(hook);
+            assert!(
+                !report.is_complete(),
+                "directory that raced back to a directory must stay incomplete"
+            );
+        }
+
+        // 2. B2 (Unix): Ancestor replaced by a dangling symlink OR a symlink pointing to
+        //    an external directory containing a non-directory `sub` must stay incomplete
+        //    and must never record out-of-tree bytes.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            // 2a: Dangling symlink ancestor.
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path().canonicalize().expect("canonical");
+            fs::create_dir_all(root.join("parent/sub")).expect("parent/sub");
+            write_file(&root.join("parent/keep.txt"), b"keep");
+            let parent_abs = root.join("parent");
+            let sub_abs = root.join("parent/sub");
+            let hook = install_walk_hook(&root, move |point| {
+                if let WalkHookPoint::DirectoryOpen(path) = point
+                    && path == sub_abs
+                    && parent_abs.is_dir()
+                {
+                    fs::remove_dir_all(&parent_abs).expect("rm parent");
+                    symlink("/nonexistent-fdu-target", &parent_abs).expect("dangling link");
+                }
+                None
+            });
+            let (_, report) =
+                scan_into_index(&root, &ScanConfig { threads: Some(1), ..ScanConfig::default() })
+                    .expect("scan");
+            drop(hook);
+            assert!(
+                !report.is_complete(),
+                "ancestor replaced by dangling symlink must stay incomplete"
+            );
+
+            // 2b: Symlink-to-external-directory ancestor holding a regular file `sub`.
+            let external = tempfile::tempdir().expect("external");
+            write_file(&external.path().join("sub"), b"secret-out-of-tree-bytes");
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path().canonicalize().expect("canonical");
+            fs::create_dir_all(root.join("parent/sub")).expect("parent/sub");
+            let parent_abs = root.join("parent");
+            let sub_abs = root.join("parent/sub");
+            let ext_path = external.path().to_path_buf();
+            let hook = install_walk_hook(&root, move |point| {
+                if let WalkHookPoint::DirectoryOpen(path) = point
+                    && path == sub_abs
+                    && parent_abs.is_dir()
+                {
+                    fs::remove_dir_all(&parent_abs).expect("rm parent");
+                    symlink(&ext_path, &parent_abs).expect("dir link");
+                    return Some(std::io::Error::from(std::io::ErrorKind::NotADirectory));
+                }
+                None
+            });
+            let (index, report) =
+                scan_into_index(&root, &ScanConfig { threads: Some(1), ..ScanConfig::default() })
+                    .expect("scan");
+            drop(hook);
+            assert!(
+                !report.is_complete(),
+                "ancestor replaced by symlink-to-dir must stay incomplete"
+            );
+            assert_ne!(
+                index.kind(Path::new("parent/sub")),
+                Some(EntryKind::File),
+                "out-of-tree file reached via symlinked ancestor must never be recorded"
+            );
+        }
+    }
+
+    #[test]
+    fn revalidate_preexisting_baseline_directory_with_controls_replays_identically() {
+        for population in
+            [crate::query::IgnoredEntries::Include, crate::query::IgnoredEntries::Exclude]
+        {
+            let mut results = Vec::new();
+            for batch_size in [1_usize, 1024] {
+                let dir = tempfile::tempdir().expect("tempdir");
+                let root = dir.path().canonicalize().expect("canonical");
+                write_file(&root.join("keep.txt"), b"keep");
+                fs::create_dir_all(root.join("gone/nested")).expect("gone/nested");
+                write_file(&root.join("gone/.gitignore"), b"*.ign\n");
+                write_file(&root.join("gone/nested/.gitignore"), b"*.nested\n");
+                write_file(&root.join("gone/nested/child.txt"), b"child");
+                fs::create_dir_all(root.join("swap/inner")).expect("swap/inner");
+                write_file(&root.join("swap/.gitignore"), b"*.old\n");
+                write_file(&root.join("swap/inner/a.txt"), b"inner");
+
+                let config = ScanConfig {
+                    threads: Some(1),
+                    population,
+                    batch_size,
+                    ..ScanConfig::default()
+                };
+                let (baseline, rep0) = scan_into_index(&root, &config).expect("initial scan");
+                assert!(rep0.is_complete(), "{:?}", rep0.errors);
+                assert!(baseline.control_table().contains(Path::new("gone/.gitignore")));
+                assert!(baseline.control_table().contains(Path::new("gone/nested/.gitignore")));
+                assert!(baseline.control_table().contains(Path::new("swap/.gitignore")));
+
+                let gone_abs = root.join("gone");
+                let swap_abs = root.join("swap");
+                let hook = install_walk_hook(&root, move |point| {
+                    if let WalkHookPoint::DirectoryOpen(path) = point {
+                        if path == gone_abs && gone_abs.is_dir() {
+                            fs::remove_dir_all(&gone_abs).expect("rm gone");
+                        } else if path == swap_abs && swap_abs.is_dir() {
+                            fs::remove_dir_all(&swap_abs).expect("rm swap");
+                            fs::write(&swap_abs, b"replaced-file").expect("write swap");
+                        }
+                    }
+                    None
+                });
+
+                let mut target = baseline.clone();
+                let mut stale = 0_u64;
+                let rep = revalidate(&baseline, &config, &mut |obs| {
+                    let applied = target.apply(&obs).expect("apply");
+                    stale += applied.stale;
+                })
+                .expect("revalidate");
+                drop(hook);
+
+                assert!(
+                    rep.is_complete(),
+                    "pop={population:?} batch={batch_size}: {:?}",
+                    rep.errors
+                );
+                assert_eq!(stale, 0, "pop={population:?} batch={batch_size}: stale={stale}");
+                assert!(target.kind(Path::new("gone")).is_none());
+                assert_eq!(target.kind(Path::new("swap")), Some(EntryKind::File));
+                assert!(!target.control_table().contains(Path::new("gone/.gitignore")));
+                assert!(!target.control_table().contains(Path::new("gone/nested/.gitignore")));
+                assert!(!target.control_table().contains(Path::new("swap/.gitignore")));
+                results.push((
+                    target.total().files,
+                    target.total().dirs,
+                    target.total().bytes,
+                    target.kind(Path::new("swap")),
+                ));
+            }
+            assert_eq!(results[0], results[1], "pop={population:?}: batch=1 vs 1024 must match");
+        }
+    }
+
+    #[test]
+    fn reconcile_subtree_omits_phantom_gitignore_and_handle_preserves_concurrent_recreation() {
+        // 1. A2: Single-path `reconcile_subtree` on `.gitignore` vanishing at `ControlOpen`
+        //    must drop any prior entry and rules and leave no phantom `.gitignore` row.
+        {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path().canonicalize().expect("canonical");
+            let gitignore = root.join(".gitignore");
+            write_file(&gitignore, b"*.tmp\n");
+            write_file(&root.join("a.tmp"), b"temp");
+
+            let config = ScanConfig { threads: Some(1), ..ScanConfig::default() };
+            let (mut index, rep0) = scan_into_index(&root, &config).expect("initial scan");
+            assert!(rep0.is_complete());
+            assert!(index.control_table().contains(Path::new(".gitignore")));
+
+            let g = gitignore.clone();
+            let hook = install_walk_hook(&root, move |point| {
+                if let WalkHookPoint::ControlOpen(path) = point
+                    && path == g
+                {
+                    let _ = fs::remove_file(path);
+                }
+                None
+            });
+            let rep = reconcile_subtree(&mut index, Path::new(".gitignore"), &config, &mut |_| {})
+                .expect("reconcile_subtree");
+            drop(hook);
+
+            assert!(rep.scan.is_complete(), "{:?}", rep.scan.errors);
+            assert!(
+                index.kind(Path::new(".gitignore")).is_none(),
+                "vanished .gitignore must not remain as a phantom entry"
+            );
+            assert!(
+                !index.control_table().contains(Path::new(".gitignore")),
+                "vanished .gitignore must drop stale control rules"
+            );
+        }
+
+        // 2. A3: `reconcile_handle` captures `dir_baseline` BEFORE `list_directory` so a
+        //    concurrent recreation committed during `DirectoryOpen` trips `stale > 0`
+        //    instead of being deleted by a stale vanish commit.
+        {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path().canonicalize().expect("canonical");
+            fs::create_dir(root.join("race")).expect("race dir");
+            write_file(&root.join("keep.txt"), b"keep");
+
+            let config = ScanConfig { threads: Some(1), ..ScanConfig::default() };
+            let (index, rep0) = scan_into_index(&root, &config).expect("initial scan");
+            assert!(rep0.is_complete());
+            let handle = IndexHandle::new(index);
+
+            let race_abs = root.join("race");
+            let handle_hook = handle.clone();
+            let hook = install_walk_hook(&root, move |point| {
+                if let WalkHookPoint::DirectoryOpen(path) = point
+                    && path == race_abs
+                    && race_abs.is_dir()
+                {
+                    // Remove directory on disk so `list_directory` returns NotFound, then
+                    // commit a concurrent replacement directly to the shared `IndexHandle`.
+                    fs::remove_dir(&race_abs).expect("rm race");
+                    let _ = handle_hook.apply(&Observation::new(vec![Op::Upsert {
+                        path: PathBuf::from("race"),
+                        kind: EntryKind::File,
+                        attrs: Attrs { size: 99, allocated: 99, ..Attrs::default() },
+                    }]));
+                }
+                None
+            });
+            let rep = reconcile_handle(&handle, &config, &mut |_| {}).expect("reconcile_handle");
+            drop(hook);
+
+            assert!(rep.scan.is_complete(), "{:?}", rep.scan.errors);
+            assert!(
+                rep.apply.stale > 0,
+                "stale vanish commit must trip precondition guard against concurrent recreation"
+            );
+            assert_eq!(
+                handle.kind(Path::new("race")).expect("kind"),
+                Some(EntryKind::File),
+                "concurrent recreation committed on IndexHandle must be preserved"
+            );
+        }
+    }
+
+    #[test]
+    fn variant_control_pre_observe_path_vanish_and_c1_contradiction() {
+        let _serial = crate::counters::test_serial();
+        crate::counters::enable(true);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical");
+        let config = ScanConfig::default();
+
+        write_file(&root.join(".GITIGNORE"), b"variant");
+        let distinct = !root.join(".gitignore").exists();
+        if distinct {
+            // 1. Case-sensitive host: `.gitignore` is already gone before `observe_path`
+            //    while `.GITIGNORE` is live. With `already_read_control = true` this is a
+            //    C1 contradiction (incomplete, live `.GITIGNORE` preserved, 0 vanishes).
+            crate::counters::test_thread_reset();
+            let resolved_c1 = resolve_listed_control(
+                &config,
+                &root,
+                Path::new(".GITIGNORE"),
+                OsStr::new(".GITIGNORE"),
+                EntryKind::File,
+                true,
+            );
+            assert!(resolved_c1.keep_entry, "live .GITIGNORE must be preserved on C1");
+            assert!(
+                resolved_c1.error.is_some(),
+                "pre-observe_path contradiction after already_read_control must error"
+            );
+            assert!(resolved_c1.control_vanished.is_none());
+            assert_eq!(crate::counters::test_thread_snapshot().vanished_entries, 0);
+
+            // 2. First-read lone `.GITIGNORE` on a case-sensitive volume: keep `.GITIGNORE`
+            //    and do NOT bump `vanished_entries`.
+            crate::counters::test_thread_reset();
+            let lone = resolve_listed_control(
+                &config,
+                &root,
+                Path::new(".GITIGNORE"),
+                OsStr::new(".GITIGNORE"),
+                EntryKind::File,
+                false,
+            );
+            assert!(lone.keep_entry);
+            assert!(lone.error.is_none());
+            assert_eq!(lone.control_vanished.as_deref(), Some(Path::new(".gitignore")));
+            assert_eq!(
+                crate::counters::test_thread_snapshot().vanished_entries,
+                0,
+                "normal lone .GITIGNORE on case-sensitive FS must not bump vanished_entries"
+            );
+        }
+
+        // 3. Listed `.GITIGNORE` itself vanished before `observe_path` (all platforms):
+        //    - With `already_read_control = true`: C1 contradiction (error, 0 vanishes).
+        //    - With `already_read_control = false`: omit entry, drop rules, +1 vanish.
+        fs::remove_file(root.join(".GITIGNORE")).expect("rm .GITIGNORE");
+        crate::counters::test_thread_reset();
+        let gone_c1 = resolve_listed_control(
+            &config,
+            &root,
+            Path::new(".GITIGNORE"),
+            OsStr::new(".GITIGNORE"),
+            EntryKind::File,
+            true,
+        );
+        assert!(!gone_c1.keep_entry);
+        assert!(gone_c1.error.is_some(), "pre-observe_path vanish under C1 must error");
+        assert!(gone_c1.control_vanished.is_none());
+        assert_eq!(crate::counters::test_thread_snapshot().vanished_entries, 0);
+
+        crate::counters::test_thread_reset();
+        let gone = resolve_listed_control(
+            &config,
+            &root,
+            Path::new(".GITIGNORE"),
+            OsStr::new(".GITIGNORE"),
+            EntryKind::File,
+            false,
+        );
+        assert!(!gone.keep_entry, "vanished .GITIGNORE must not be retained as phantom");
+        assert!(gone.error.is_none());
+        assert_eq!(gone.control_vanished.as_deref(), Some(Path::new(".gitignore")));
+        assert_eq!(crate::counters::test_thread_snapshot().vanished_entries, 1);
+        crate::counters::enable(false);
+    }
+
+    #[test]
+    fn reconcile_keep_error_drops_control_only_gitignore_without_stale_loop() {
+        // C1: Under `HiddenPolicy::prune_hidden()`, `.gitignore` is `ControlOnly` (absent
+        // from entries, guarded by `d.children_revision`). When `d` fails `list_directory`
+        // (`KeepError`) while holding a known child, removing the child must not invalidate
+        // `ControlRemove`'s `absence_guard_identity` at `batch_size = 1` or default batch size,
+        // across both root `reconcile` (`pending_upsert = Some`) and shared
+        // `reconcile_pending_handle` (`pending_upsert = None`, must settle without re-queueing).
+        for batch_size in [1_usize, 1024] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path().canonicalize().expect("canonical");
+            fs::create_dir(root.join("d")).expect("dir d");
+            write_file(&root.join("d/.gitignore"), b"*.ign\n");
+            write_file(&root.join("d/known.txt"), b"known");
+
+            let config = ScanConfig {
+                threads: Some(1),
+                hidden: Some(std::sync::Arc::new(crate::HiddenPolicy::prune_hidden([""; 0]))),
+                batch_size,
+                ..ScanConfig::default()
+            };
+
+            // 1. Exclusive root `reconcile` (`pending_upsert = Some` on `d`).
+            {
+                let (mut index, rep0) = scan_into_index(&root, &config).expect("initial scan");
+                assert!(rep0.is_complete(), "{:?}", rep0.errors);
+                assert!(index.kind(Path::new("d/.gitignore")).is_none(), "ControlOnly is absent");
+                assert!(index.control_table().contains(Path::new("d/.gitignore")));
+                assert!(index.kind(Path::new("d/known.txt")).is_some());
+
+                let d_abs = root.join("d");
+                let hook = install_walk_hook(&root, move |point| {
+                    if let WalkHookPoint::DirectoryOpen(path) = point
+                        && path == d_abs
+                    {
+                        return Some(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+                    }
+                    None
+                });
+                let rep = reconcile(&mut index, &config, &mut |_| {}).expect("reconcile");
+                drop(hook);
+
+                assert!(!rep.scan.is_complete(), "PermissionDenied must mark incomplete");
+                assert_eq!(
+                    rep.apply.stale, 0,
+                    "reconcile batch_size={batch_size}: ControlRemove must not fail absence_guard"
+                );
+                assert!(index.kind(Path::new("d/known.txt")).is_none());
+                assert!(
+                    !index.control_table().contains(Path::new("d/.gitignore")),
+                    "reconcile batch_size={batch_size}: stale ControlOnly rules must be dropped"
+                );
+            }
+
+            // 2. Shared `reconcile_pending_handle` on invalidated `d`: must settle with
+            //    `stale == 0` and empty `pending_invalidations` instead of retrying forever.
+            {
+                let (index, rep0) = scan_into_index(&root, &config).expect("initial scan");
+                assert!(rep0.is_complete(), "{:?}", rep0.errors);
+                let handle = IndexHandle::new(index);
+                handle
+                    .apply(&Observation::new(vec![Op::InvalidateSubtree {
+                        path: PathBuf::from("d"),
+                        reason: crate::InvalidateReason::VerificationFailed,
+                    }]))
+                    .expect("invalidate");
+
+                let d_abs = root.join("d");
+                let hook = install_walk_hook(&root, move |point| {
+                    if let WalkHookPoint::DirectoryOpen(path) = point
+                        && path == d_abs
+                    {
+                        return Some(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+                    }
+                    None
+                });
+                let rep = reconcile_pending_handle(&handle, &config, &mut |_| {})
+                    .expect("reconcile_pending_handle");
+                drop(hook);
+
+                let pending = handle.take_pending_invalidations().expect("pending");
+                assert!(!rep.is_complete(), "PermissionDenied must mark partial");
+                assert_eq!(
+                    rep.apply.stale, 0,
+                    "pending_handle batch_size={batch_size}: stale must be 0"
+                );
+                assert!(
+                    pending.is_empty(),
+                    "pending_handle batch_size={batch_size}: unreadable dir must settle: {pending:?}"
+                );
+                assert_eq!(
+                    handle.freshness_at(Path::new("d")).expect("freshness"),
+                    crate::Freshness::Partial
+                );
+                assert!(handle.kind(Path::new("d/known.txt")).expect("kind").is_none());
+                assert!(
+                    !handle.has_control(Path::new("d/.gitignore")).expect("has_control"),
+                    "pending_handle batch_size={batch_size}: stale ControlOnly rules must be dropped"
+                );
+            }
+        }
     }
 }

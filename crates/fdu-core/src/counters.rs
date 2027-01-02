@@ -47,6 +47,9 @@ pub struct Counts {
     /// or symlink on the summary route; the portable path's `file_type` fallback makes
     /// the same stat uncounted.
     pub stats: u64,
+    /// Mid-walk entries skipped or locally replaced after vanishing before their stat,
+    /// directory open, or `.gitignore` open.
+    pub vanished_entries: u64,
     /// File-open operations performed by content analysis.
     pub file_opens: u64,
     /// File read calls performed by content analysis.
@@ -184,6 +187,7 @@ impl Counts {
         dir_enumeration_calls: 0,
         dir_entries: 0,
         stats: 0,
+        vanished_entries: 0,
         file_opens: 0,
         file_reads: 0,
         bytes_read: 0,
@@ -249,6 +253,7 @@ impl Counts {
             ("filesystem operations", "directory enumeration calls", self.dir_enumeration_calls),
             ("filesystem operations", "directory entries enumerated", self.dir_entries),
             ("filesystem operations", "metadata stats", self.stats),
+            ("filesystem operations", "vanished entries skipped", self.vanished_entries),
             ("filesystem operations", "file opens", self.file_opens),
             ("filesystem operations", "file read calls", self.file_reads),
             ("filesystem operations", "bytes read from files", self.bytes_read),
@@ -340,6 +345,7 @@ impl Counts {
             self.dir_enumeration_calls.saturating_add(other.dir_enumeration_calls);
         self.dir_entries = self.dir_entries.saturating_add(other.dir_entries);
         self.stats = self.stats.saturating_add(other.stats);
+        self.vanished_entries = self.vanished_entries.saturating_add(other.vanished_entries);
         self.file_opens = self.file_opens.saturating_add(other.file_opens);
         self.file_reads = self.file_reads.saturating_add(other.file_reads);
         self.bytes_read = self.bytes_read.saturating_add(other.bytes_read);
@@ -437,6 +443,7 @@ struct GlobalCounts {
     dir_enumeration_calls: AtomicU64,
     dir_entries: AtomicU64,
     stats: AtomicU64,
+    vanished_entries: AtomicU64,
     file_opens: AtomicU64,
     file_reads: AtomicU64,
     bytes_read: AtomicU64,
@@ -501,6 +508,7 @@ impl GlobalCounts {
             dir_enumeration_calls: AtomicU64::new(0),
             dir_entries: AtomicU64::new(0),
             stats: AtomicU64::new(0),
+            vanished_entries: AtomicU64::new(0),
             file_opens: AtomicU64::new(0),
             file_reads: AtomicU64::new(0),
             bytes_read: AtomicU64::new(0),
@@ -564,6 +572,7 @@ impl GlobalCounts {
         atomic_saturating_add(&self.dir_enumeration_calls, counts.dir_enumeration_calls);
         atomic_saturating_add(&self.dir_entries, counts.dir_entries);
         atomic_saturating_add(&self.stats, counts.stats);
+        atomic_saturating_add(&self.vanished_entries, counts.vanished_entries);
         atomic_saturating_add(&self.file_opens, counts.file_opens);
         atomic_saturating_add(&self.file_reads, counts.file_reads);
         atomic_saturating_add(&self.bytes_read, counts.bytes_read);
@@ -645,6 +654,7 @@ impl GlobalCounts {
             dir_enumeration_calls: self.dir_enumeration_calls.load(Ordering::Relaxed),
             dir_entries: self.dir_entries.load(Ordering::Relaxed),
             stats: self.stats.load(Ordering::Relaxed),
+            vanished_entries: self.vanished_entries.load(Ordering::Relaxed),
             file_opens: self.file_opens.load(Ordering::Relaxed),
             file_reads: self.file_reads.load(Ordering::Relaxed),
             bytes_read: self.bytes_read.load(Ordering::Relaxed),
@@ -712,6 +722,7 @@ impl GlobalCounts {
         self.dir_enumeration_calls.store(0, Ordering::Relaxed);
         self.dir_entries.store(0, Ordering::Relaxed);
         self.stats.store(0, Ordering::Relaxed);
+        self.vanished_entries.store(0, Ordering::Relaxed);
         self.file_opens.store(0, Ordering::Relaxed);
         self.file_reads.store(0, Ordering::Relaxed);
         self.bytes_read.store(0, Ordering::Relaxed);
