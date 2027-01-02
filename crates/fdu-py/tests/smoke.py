@@ -64,9 +64,22 @@ from fdu.opened import (
 )
 
 
-def report_dict(index: fdu_py.Index, **kwargs: object) -> dict[str, Any]:
+def report_dict(
+    index: fdu_py.Index,
+    *,
+    views: list[str] | None = None,
+    words_per_page: int = 250,
+    format: str = "json",
+    **selection: object,
+) -> dict[str, Any]:
     """Exercise the same frozen report and wire schema used by the public package."""
-    return json.loads(index.report_handle(**kwargs).render("json", False))
+    handle = index.report_handle(
+        views=views,
+        selection=selection or None,
+        words_per_page=words_per_page,
+        format=format,
+    )
+    return json.loads(handle.render("json", False))
 
 
 def main() -> None:
