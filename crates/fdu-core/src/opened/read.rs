@@ -221,8 +221,12 @@ pub(super) fn read(opened: &OpenedIndex, request: ReadRequest) -> Result<ReadRes
 fn validate_request(request: &ReadRequest) -> Result<()> {
     for projection in &request.projections {
         match projection {
-            crate::ReadProjection::Tree { page, .. }
-            | crate::ReadProjection::Continue { page, .. } => validate_page(*page)?,
+            crate::ReadProjection::Tree { path, depth, page, .. } => {
+                let _ = path.to_native_normalized()?;
+                validate_depth(*depth)?;
+                validate_page(*page)?;
+            }
+            crate::ReadProjection::Continue { page, .. } => validate_page(*page)?,
             crate::ReadProjection::Flat { selection, page, .. } => {
                 validate_page(*page)?;
                 validate_flat_selection(selection)?;
@@ -232,9 +236,11 @@ fn validate_request(request: &ReadRequest) -> Result<()> {
                 validate_count(*count_cap, *max_work)?;
             }
             crate::ReadProjection::Report(request) => validate_report(request)?,
-            crate::ReadProjection::Lookup { .. }
-            | crate::ReadProjection::RollUp { .. }
-            | crate::ReadProjection::Diagnostics => {}
+            crate::ReadProjection::Lookup { path, .. }
+            | crate::ReadProjection::RollUp { path, .. } => {
+                let _ = path.to_native_normalized()?;
+            }
+            crate::ReadProjection::Diagnostics => {}
         }
     }
     Ok(())

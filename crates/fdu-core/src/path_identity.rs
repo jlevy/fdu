@@ -1,11 +1,59 @@
 //! Native and portable path identity shared by opened reads, report rendering, and graph
 //! inventory.
 
+use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 const UPPER_HEX: &[u8; 16] = b"0123456789ABCDEF";
+const MAX_PORTABLE_PATH_DIAGNOSTIC_BYTES: usize = 256;
+
+fn bound_portable_path_input(input: &str) -> String {
+    if input.len() <= MAX_PORTABLE_PATH_DIAGNOSTIC_BYTES {
+        return input.to_owned();
+    }
+    let mut end = MAX_PORTABLE_PATH_DIAGNOSTIC_BYTES;
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}... ({} bytes)", &input[..end], input.len())
+}
+
+/// Check whether `part` is a single normal, NUL-free, prefix-free path component on this
+/// platform.
+///
+/// Rejects embedded NUL bytes everywhere and standalone non-`Normal` components such as
+/// Windows mid-path drive prefixes (`.\C:\Windows`, `dir\C:foo`) that Rust's
+/// `Path::components()` only flags as `Component::Prefix` at offset 0.
+pub(crate) fn is_valid_normal_component(part: &OsStr) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        if part.as_bytes().contains(&0) {
+            return false;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        if part.encode_wide().any(|unit| unit == 0) {
+            return false;
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        if part.as_encoded_bytes().contains(&0) {
+            return false;
+        }
+    }
+
+    let mut components = Path::new(part).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(normal)), None) if normal == part
+    )
+}
 
 /// Lossless identity for a path that does not render as UTF-8.
 ///
@@ -275,11 +323,126 @@ pub(crate) fn parse_portable_path(input: &str) -> crate::Result<crate::PortableP
     Ok(crate::PortablePath::new(input.to_owned()))
 }
 
-/// Decode a validated [`crate::PortablePath`] back to its unique native relative
-/// [`PathBuf`].
+/// Decode a [`crate::PortablePath`] back to its native relative [`PathBuf`] in one
+/// panic-free pass without re-running full canonical validation.
+///
+/// Callers validating untrusted input must use [`parse_portable_path`]. Because
+/// `FileRow.path` and `TreeNode.path` are public fields that a caller may mutate before
+/// calling `.portable_path()`, decoding never panics even if a portable string holds
+/// non-canonical bytes or a NUL byte.
 pub(crate) fn decode_portable_path(portable: &crate::PortablePath) -> PathBuf {
-    decode_portable_str(portable.as_str())
-        .expect("PortablePath is guaranteed canonical by construction")
+    decode_portable_path_cow(portable).into_owned()
+}
+
+/// Borrow or decode a [`crate::PortablePath`] as a native relative [`Path`] in one
+/// panic-free pass.
+///
+/// On Unix, canonical portable paths without `%` escapes borrow the underlying string
+/// directly with zero allocations.
+pub(crate) fn decode_portable_path_cow(portable: &crate::PortablePath) -> Cow<'_, Path> {
+    let text = portable.as_str();
+    if text.is_empty() {
+        return Cow::Borrowed(Path::new(""));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+
+        if !text.contains('%') {
+            return Cow::Borrowed(Path::new(text));
+        }
+        let bytes = text.as_bytes();
+        let mut raw = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%'
+                && let Some(value) = parse_hex_escape_opt(bytes, i)
+            {
+                raw.push(value);
+                i += 3;
+                continue;
+            }
+            raw.push(bytes[i]);
+            i += 1;
+        }
+        Cow::Owned(PathBuf::from(OsString::from_vec(raw)))
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+
+        if !text.contains('%') {
+            return Cow::Owned(PathBuf::from(text.replace('/', "\\")));
+        }
+        let bytes = text.as_bytes();
+        let mut wide = Vec::with_capacity(text.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'/' {
+                wide.push(u16::from(b'\\'));
+                i += 1;
+            } else if bytes[i] == b'%'
+                && let Some(first) = parse_hex_escape_opt(bytes, i)
+            {
+                if first == b'%' {
+                    wide.push(u16::from(b'%'));
+                    i += 3;
+                } else if (0xD8..=0xDF).contains(&first)
+                    && bytes.get(i + 3) == Some(&b'%')
+                    && let Some(second) = parse_hex_escape_opt(bytes, i + 3)
+                {
+                    wide.push(u16::from_be_bytes([first, second]));
+                    i += 6;
+                } else {
+                    wide.push(u16::from(b'%'));
+                    i += 1;
+                }
+            } else {
+                let ch = text[i..]
+                    .chars()
+                    .next()
+                    .expect("index points to a valid UTF-8 character boundary");
+                let mut buf = [0u16; 2];
+                wide.extend_from_slice(ch.encode_utf16(&mut buf));
+                i += ch.len_utf8();
+            }
+        }
+        Cow::Owned(PathBuf::from(OsString::from_wide(&wide)))
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        if !text.contains('%') {
+            return Cow::Borrowed(Path::new(text));
+        }
+        let bytes = text.as_bytes();
+        let mut raw = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%'
+                && let Some(value) = parse_hex_escape_opt(bytes, i)
+            {
+                raw.push(value);
+                i += 3;
+                continue;
+            }
+            raw.push(bytes[i]);
+            i += 1;
+        }
+        let decoded = match String::from_utf8(raw) {
+            Ok(valid) => valid,
+            Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+        };
+        Cow::Owned(PathBuf::from(decoded))
+    }
+}
+
+fn parse_hex_escape_opt(bytes: &[u8], pos: usize) -> Option<u8> {
+    let hi = parse_upper_hex_nibble(*bytes.get(pos + 1)?)?;
+    let lo = parse_upper_hex_nibble(*bytes.get(pos + 2)?)?;
+    Some((hi << 4) | lo)
 }
 
 fn decode_portable_str(input: &str) -> crate::Result<PathBuf> {
@@ -287,7 +450,7 @@ fn decode_portable_str(input: &str) -> crate::Result<PathBuf> {
         return Ok(PathBuf::new());
     }
     let invalid = |reason: &'static str| crate::Error::InvalidPortablePath {
-        input: input.to_owned(),
+        input: bound_portable_path_input(input),
         reason,
     };
     if input.contains('\0') {
@@ -323,7 +486,7 @@ fn parse_upper_hex_nibble(byte: u8) -> Option<u8> {
 
 fn parse_hex_escape(bytes: &[u8], pos: usize, full_input: &str) -> crate::Result<u8> {
     let invalid = |reason: &'static str| crate::Error::InvalidPortablePath {
-        input: full_input.to_owned(),
+        input: bound_portable_path_input(full_input),
         reason,
     };
     let Some(&hi) = bytes.get(pos + 1) else {
@@ -343,7 +506,7 @@ fn decode_portable_component(segment: &str, full_input: &str) -> crate::Result<O
     use std::os::unix::ffi::OsStringExt;
 
     let invalid = |reason: &'static str| crate::Error::InvalidPortablePath {
-        input: full_input.to_owned(),
+        input: bound_portable_path_input(full_input),
         reason,
     };
     let bytes = segment.as_bytes();
@@ -377,7 +540,7 @@ fn decode_portable_component(segment: &str, full_input: &str) -> crate::Result<O
     use std::os::windows::ffi::OsStringExt;
 
     let invalid = |reason: &'static str| crate::Error::InvalidPortablePath {
-        input: full_input.to_owned(),
+        input: bound_portable_path_input(full_input),
         reason,
     };
     let bytes = segment.as_bytes();
@@ -421,7 +584,7 @@ fn decode_portable_component(segment: &str, full_input: &str) -> crate::Result<O
 #[cfg(not(any(unix, windows)))]
 fn decode_portable_component(segment: &str, full_input: &str) -> crate::Result<OsString> {
     let invalid = |reason: &'static str| crate::Error::InvalidPortablePath {
-        input: full_input.to_owned(),
+        input: bound_portable_path_input(full_input),
         reason,
     };
     let bytes = segment.as_bytes();
@@ -458,15 +621,11 @@ fn verify_single_normal_component(
     full_input: &str,
 ) -> crate::Result<()> {
     let invalid = |reason: &'static str| crate::Error::InvalidPortablePath {
-        input: full_input.to_owned(),
+        input: bound_portable_path_input(full_input),
         reason,
     };
-    let mut components = Path::new(component).components();
-    match (components.next(), components.next()) {
-        (Some(Component::Normal(normal)), None) if normal == component => {}
-        _ => {
-            return Err(invalid("decoded segment is not a single normal relative path component"));
-        }
+    if !is_valid_normal_component(component) {
+        return Err(invalid("decoded segment is not a single normal relative path component"));
     }
     if portable_component(component) != expected_portable {
         return Err(invalid("portable path is not in canonical escaped spelling"));
@@ -614,5 +773,42 @@ mod tests {
         assert!(parse_portable_path("caf%FF.t").is_err());
         assert!(parse_portable_path("a%5Cb.t").is_err());
         assert!(parse_portable_path("C:/foo").is_err());
+
+        // Mid-path Windows drive prefixes must be rejected by component validation so
+        // `normalize_subtree` and `canonical_relative_path` cannot produce a `Prefix::Disk`
+        // path that clears a verbatim `\\?\` root in `root.join(...)`.
+        for bad in [r".\C:\Windows", "./C:/Users", r".\D:", r".\C:..\outside", r"dir\C:foo", "a\0b"]
+        {
+            assert!(
+                crate::scan::normalize_subtree(Path::new(bad)).is_err(),
+                "expected normalize_subtree to reject {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_is_panic_free_on_nul_and_errors_bound_untrusted_input() {
+        // Mutated or NUL-bearing native paths never panic when round-tripped through
+        // `portable_path` + `to_native_path()`, while `normalize_subtree` rejects them.
+        let nul = PathBuf::from("a\0b");
+        let portable = portable_path(&nul);
+        assert_eq!(decode_portable_path(&portable), nul);
+        assert!(crate::scan::normalize_subtree(&nul).is_err());
+
+        // `FromStr` and `AsRef<str>` ergonomics on `PortablePath`.
+        let parsed: crate::PortablePath = "dir/a%25b.py".parse().expect("FromStr parse");
+        let as_str: &str = parsed.as_ref();
+        assert_eq!(as_str, "dir/a%25b.py");
+
+        // Oversized untrusted inputs are bounded in `Error::InvalidPortablePath`.
+        let huge = format!("{}\0", "\x01".repeat(100_000));
+        let err = parse_portable_path(&huge).expect_err("reject NUL");
+        let rendered = err.to_string();
+        assert!(
+            rendered.len() < 2_048,
+            "diagnostic should be bounded; got {} bytes",
+            rendered.len()
+        );
+        assert!(rendered.contains("100001 bytes"), "got {rendered}");
     }
 }

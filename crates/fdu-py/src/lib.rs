@@ -53,6 +53,7 @@ fn to_py_err(err: fdu_core::Error) -> PyErr {
         // are argument errors, and `except InvalidArgumentError` should catch exactly
         // them.
         error @ (fdu_core::Error::PathEscapesRoot(_)
+        | fdu_core::Error::InvalidPortablePath { .. }
         | fdu_core::Error::UnsupportedScanConfig(_)
         | fdu_core::Error::ScanScopeMismatch { .. }
         | fdu_core::Error::SubtreeOutsideScanScope { .. }

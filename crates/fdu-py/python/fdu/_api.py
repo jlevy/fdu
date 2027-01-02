@@ -226,8 +226,10 @@ class PortablePath(str):
         raw = cast(object, value)
         if not isinstance(raw, str):
             raise TypeError("PortablePath requires a str")
+        if type(raw) is cls:
+            return cast(PortablePath, raw)
         if isinstance(raw, PortablePath):
-            return raw
+            return super().__new__(cls, raw)
         try:
             canonical = _native.parse_portable_path(raw)
         except ValueError as error:
@@ -239,6 +241,14 @@ class PortablePath(str):
         """Validate and construct a canonical ``PortablePath``."""
 
         return cls(value)
+
+    def to_native_path(self) -> Path:
+        """Decode this canonical portable path to its unique native relative ``Path``."""
+
+        try:
+            return Path(_native.decode_portable_path(str(self)))
+        except ValueError as error:
+            raise InvalidArgumentError(str(error)) from error
 
     @classmethod
     def _from_native(cls, value: str) -> PortablePath:

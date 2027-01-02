@@ -16,9 +16,12 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Never, cast, overload
+from typing import TYPE_CHECKING, Any, Never, cast, overload
 
 from . import _native
+
+if TYPE_CHECKING:
+    from ._api import PortablePath
 
 type JsonScalar = bool | int | float | str | None
 type JsonValue = JsonScalar | list[JsonValue] | dict[str, JsonValue]
@@ -1042,6 +1045,14 @@ class FileRow:
     #: A directory row's files by type, when the selection asked for a type mix.
     type_mix: TypeMix | None = None
 
+    @property
+    def portable_path(self) -> PortablePath:
+        """Canonical root-relative POSIX portable form of :attr:`path`."""
+
+        from ._api import PortablePath
+
+        return PortablePath._from_native(_native.encode_portable_path(self.path))
+
 
 class TreeOmissionReason(StrEnum):
     SHARE = "share"
@@ -1113,6 +1124,14 @@ class TreeNode:
     estimates: RowEstimates | None = None
     #: A directory node's files by type, when the selection asked for a type mix.
     type_mix: TypeMix | None = None
+
+    @property
+    def portable_path(self) -> PortablePath:
+        """Canonical root-relative POSIX portable form of :attr:`path`."""
+
+        from ._api import PortablePath
+
+        return PortablePath._from_native(_native.encode_portable_path(self.path))
 
 
 @dataclass(frozen=True, slots=True)

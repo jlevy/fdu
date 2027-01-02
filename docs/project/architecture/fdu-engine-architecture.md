@@ -390,8 +390,8 @@ impl OpenedIndex {
     pub fn open(plan: &Plan, options: OpenOptions) -> Result<Self>;
     pub fn read(&self, request: ReadRequest) -> Result<ReadResponse>;
     pub fn changes(&self, request: ChangeRequest) -> Result<ChangePoll>;
-    pub fn refresh(&self, paths: &[PathBuf]) -> Result<RefreshResult>;
-    pub fn prioritize(&self, paths: &[PathBuf]) -> Result<()>;
+    pub fn refresh(&self, paths: &[EntryPath]) -> Result<RefreshResult>;
+    pub fn prioritize(&self, paths: &[EntryPath]) -> Result<()>;
     pub fn close(&self) -> Result<()>;
 }
 ~~~
