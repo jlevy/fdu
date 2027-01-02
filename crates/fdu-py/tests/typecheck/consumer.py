@@ -84,17 +84,21 @@ live_read: opened.ReadResponse = live.read(
     opened.Tree("src", depth=opened.Bound.ALL, include_ignored=False),
     opened.Tree(depth=2),
     opened.Flat(
-        selection=opened.EntrySelection(
-            query=fdu.Selection(kinds=(fdu.EntryKind.FILE,)),
+        filter=fdu.Filter(
+            kinds=(fdu.EntryKind.FILE,),
             max_size=1_000_000,
-            exclude_ignored=True,
-            logical_extensions=(".py",),
-        )
+            ignored=fdu.IgnoredEntries.EXCLUDE,
+            names=(fdu.NamePredicate.logical_extension(".py"),),
+            subtree=fdu.SubtreeScope(portable_target, include_self=False),
+            directory_metrics=fdu.DirectoryMetricBasis.OWN,
+        ),
+        shape=opened.RowShape.COMPACT_WITH_IGNORED_FROM,
     ),
     opened.Diagnostics(),
 )
 live_cursor: opened.EngineVersion = live_read.change_cursor
 projection_bound: int = opened.MAX_READ_PROJECTIONS
 poll: opened.ChangePoll = live.changes(live_cursor, timeout=0.1, cancel=opened.ChangeCancel())
-print(poll.state.phase)
+ext_level: fdu.ExtensionLevel = fdu.ExtensionLevel.LOGICAL
+print(poll.state.phase, ext_level)
 live.close()

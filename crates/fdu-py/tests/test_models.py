@@ -18,22 +18,31 @@ from fdu import (
     AnalysisOptions,
     Bound,
     CachePolicy,
+    DirectoryMetricBasis,
     EntryKind,
+    ExtensionLevel,
     ExtensionsSection,
     ExtensionTally,
     FilesSection,
+    Filter,
     IgnoredEntries,
+    IgnoredFrom,
+    IgnoredFromState,
     IgnoredTally,
+    NamePredicate,
+    PortablePath,
     Query,
     ScanOptions,
     Selection,
     SizeMetric,
+    SubtreeScope,
     SummarySection,
     TreeSection,
     View,
     WatchOptions,
     _native,
     opened,
+    validate_report_schema,
 )
 from fdu._api import (
     FduError,
@@ -79,9 +88,9 @@ def test_public_defaults_match_cli_semantics() -> None:
     # `--no-gitignore`, and selects every entry whatever its classification.
     assert ScanOptions().read_controls is True
     assert Selection().ignored is None  # Inherit held population; new reports default to include.
-    assert _query_kwargs(Query())["ignored"] is None
+    assert _query_kwargs(Query())["selection"]["ignored"] is None
     only = Query(selection=Selection(ignored=IgnoredEntries.ONLY))
-    assert _query_kwargs(only)["ignored"] == "only"
+    assert _query_kwargs(only)["selection"]["ignored"] == "only"
     assert AnalysisOptions().analyze == Analysis.NONE
     # Empty means "let the analyzers choose", which is the CLI semantics this test is
     # named for: `--analyze code` with no `--view` reports languages, not tree.
@@ -109,66 +118,104 @@ def test_invalid_option_values_fail_before_crossing_native_boundary() -> None:
     with pytest.raises(ValueError, match="workers"):
         AnalysisOptions(workers=-1)
     with pytest.raises(ValueError, match="max_size"):
-        opened.EntrySelection(max_size=-1)
+        Filter(max_size=-1)
+    with pytest.raises(ValueError, match="min_size"):
+        Filter(min_size=-1)
+    with pytest.raises(ValueError, match="bool"):
+        Filter(since=True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="bool"):
+        Selection(before=False)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="signed 64-bit"):
+        Filter(since=2**63)
+    with pytest.raises(ValueError, match="signed 64-bit"):
+        Selection(before=-(2**63) - 1)
     for interval in (float("nan"), float("inf"), float("-inf"), 0.0, -1.0, 1e-300, 0.1e-9):
         with pytest.raises(ValueError, match="interval"):
             WatchOptions(interval=interval)
 
 
-def test_opened_entry_selection_composes_the_stable_query_selection() -> None:
-    selection = opened.EntrySelection(
-        query=Selection(kinds=(EntryKind.FILE,)),
+def test_unified_filter_composes_predicates_for_flat_aggregate_and_selection() -> None:
+    filt = Filter(
+        kinds=(EntryKind.FILE,),
         max_size=100,
-        exclude_ignored=True,
-        logical_extensions=(".js.map",),
-        exact_names=("makefile",),
-        terminal_extensions=(".rs",),
+        ignored=IgnoredEntries.EXCLUDE,
+        names=(
+            NamePredicate.logical_extension(".js.map"),
+            NamePredicate.exact_name("makefile"),
+            NamePredicate.terminal_suffix(".rs"),
+        ),
         ancestor_names=("src",),
+        subtree=SubtreeScope.portable("src", include_self=False),
+        directory_metrics=DirectoryMetricBasis.OWN,
+        since=-1_000,
+        before=1_000,
     )
-    projection = opened.Flat(selection=selection)
-    assert projection.selection.query.kinds == (EntryKind.FILE,)
-    assert projection.selection.max_size == 100
-    assert projection.selection.exact_names == ("makefile",)
+    projection = opened.Flat(filter=filt)
+    assert projection.filter.kinds == (EntryKind.FILE,)
+    assert projection.filter.max_size == 100
+    assert projection.filter.names[1] == NamePredicate.exact_name("makefile")
+    sel = Selection(filter=filt)
+    assert sel.effective_filter() == filt
+    with pytest.raises(ValueError, match="not both"):
+        Selection(filter=filt, min_size=200)
 
 
 @pytest.mark.parametrize(
-    ("arguments", "message"),
+    ("bad", "message"),
     [
-        ({"terminal_extensions": (".rs", ".rs")}, "terminal_extensions entries must be unique"),
-        # Wrong twice: the same fault as the Rust `validate` names, in CatalogQuery's order.
-        ({"terminal_extensions": ("rs", "rs")}, "terminal_extensions entries must be unique"),
-        ({"terminal_extensions": (".RS", "rs")}, "must start with a dot"),
-        ({"terminal_extensions": (".tar.gz", ".RS")}, "must be lowercase"),
-        ({"terminal_extensions": ("rs",)}, "must start with a dot"),
-        ({"terminal_extensions": (".RS",)}, "must be lowercase"),
-        ({"terminal_extensions": (".\u00c9e",)}, "must be lowercase"),
-        ({"terminal_extensions": (".",)}, "canonical terminal suffixes"),
-        ({"terminal_extensions": (".tar.gz",)}, "canonical terminal suffixes"),
-        ({"terminal_extensions": (".a/b",)}, "canonical terminal suffixes"),
-        ({"terminal_extensions": (".a\\b",)}, "canonical terminal suffixes"),
-        ({"ancestor_names": ("src", "src")}, "ancestor_names entries must be unique"),
-        ({"ancestor_names": ("..", "..")}, "ancestor_names entries must be unique"),
-        ({"ancestor_names": ("",)}, "exact path-component names"),
-        ({"ancestor_names": (".",)}, "exact path-component names"),
-        ({"ancestor_names": ("..",)}, "exact path-component names"),
-        ({"ancestor_names": ("a/b",)}, "exact path-component names"),
-        ({"ancestor_names": ("a\\b",)}, "exact path-component names"),
+        (
+            Filter(
+                names=(
+                    NamePredicate.terminal_suffix(".rs"),
+                    NamePredicate.terminal_suffix(".rs"),
+                )
+            ),
+            "terminal_extensions entries must be unique",
+        ),
+        (Filter(names=(NamePredicate.terminal_suffix("rs"),)), "must start with a dot"),
+        (Filter(names=(NamePredicate.terminal_suffix(".RS"),)), "must be lowercase"),
+        (Filter(names=(NamePredicate.terminal_suffix(".\u00c9e"),)), "must be lowercase"),
+        (Filter(names=(NamePredicate.terminal_suffix("."),)), "canonical terminal suffixes"),
+        (Filter(names=(NamePredicate.terminal_suffix(".tar.gz"),)), "canonical terminal suffixes"),
+        (Filter(names=(NamePredicate.terminal_suffix(".a/b"),)), "canonical terminal suffixes"),
+        (Filter(names=(NamePredicate.terminal_suffix(".a\\b"),)), "canonical terminal suffixes"),
+        (Filter(names=(NamePredicate.logical_extension(".rs."),)), "canonical logical extensions"),
+        (Filter(names=(NamePredicate.logical_extension("..rs"),)), "canonical logical extensions"),
+        (Filter(names=(NamePredicate.logical_extension(".c++"),)), "canonical logical extensions"),
+        (
+            Filter(names=(NamePredicate.logical_extension(".a.b.c"),)),
+            "canonical logical extensions",
+        ),
+        (Filter(names=(NamePredicate.exact_name("."),)), "exact basename components"),
+        (Filter(names=(NamePredicate.exact_name(".."),)), "exact basename components"),
+        (Filter(ancestor_names=("src", "src")), "ancestor_names entries must be unique"),
+        (Filter(ancestor_names=("..", "..")), "exact path-component names"),
+        (Filter(ancestor_names=("",)), "exact path-component names"),
+        (Filter(ancestor_names=(".",)), "exact path-component names"),
+        (Filter(ancestor_names=("..",)), "exact path-component names"),
+        (Filter(ancestor_names=("a/b",)), "exact path-component names"),
+        (Filter(ancestor_names=("a\\b",)), "exact path-component names"),
     ],
 )
-def test_opened_entry_selection_refuses_what_could_never_match(
-    arguments: dict[str, tuple[str, ...]], message: str
+def test_unified_filter_refuses_what_could_never_match(
+    tmp_path: Path, bad: Filter, message: str
 ) -> None:
     with pytest.raises(ValueError, match=re.escape(message)):
-        opened.EntrySelection(**arguments)  # pyright: ignore[reportArgumentType]
+        fdu.report(
+            tmp_path,
+            Query(selection=Selection(filter=bad)),
+            cache=CachePolicy.OFF,
+        )
 
 
-def test_opened_entry_selection_admits_canonical_suffixes_and_escaped_components() -> None:
-    selection = opened.EntrySelection(
-        terminal_extensions=(".rs", ".c++"), ancestor_names=("x%FF", "..foo")
+def test_unified_filter_admits_canonical_suffixes_and_escaped_components() -> None:
+    filt = Filter(
+        names=(NamePredicate.terminal_suffix(".rs"), NamePredicate.terminal_suffix(".c++")),
+        ancestor_names=("x%FF", "..foo"),
     )
-    assert selection.ancestor_names == ("x%FF", "..foo")
-    with pytest.raises(TypeError, match="tuple of strings"):
-        opened.EntrySelection(ancestor_names="src")  # pyright: ignore[reportArgumentType]
+    assert filt.ancestor_names == ("x%FF", "..foo")
+    with pytest.raises(TypeError, match="tuple of values"):
+        Filter(ancestor_names="src")  # pyright: ignore[reportArgumentType]
 
 
 def test_opened_rejects_unsupported_projections_before_native_dispatch(tmp_path: Path) -> None:
@@ -202,12 +249,17 @@ def test_opened_tree_defaults_to_one_visible_level_and_encodes_its_shape() -> No
     # The binding's defaults when a field is absent, so a caller who says nothing gets
     # the same page with or without these fields.
     default = opened.Tree()
-    assert (default.depth, default.include_ignored) == (1, True)
+    assert (default.depth, default.include_ignored, default.include_ignored_from) == (
+        1,
+        True,
+        False,
+    )
     assert _projection_wire(default) == {
         "kind": "tree",
         "path": {"native": ""},
         "depth": 1,
         "include_ignored": True,
+        "include_ignored_from": False,
         "page": {"limit": 256, "max_work": 100_000},
     }
     assert _projection_wire(opened.Tree.portable("src%251"))["path"] == {"portable": "src%251"}
@@ -265,19 +317,31 @@ def test_naive_datetimes_gain_an_explicit_local_offset() -> None:
     naive = datetime(2026, 8, 1, 12, 30)
     aware = datetime(2026, 8, 1, 12, 30, tzinfo=UTC)
     kwargs = _query_kwargs(Query(selection=Selection(since=naive, before=aware)))
-    since = datetime.fromisoformat(str(kwargs["since"]))
+    sel = cast(dict[str, object], kwargs["selection"])
+    since = datetime.fromisoformat(str(sel["since"]))
     assert since.tzinfo is not None
     assert since == naive.astimezone()
-    assert kwargs["before"] == "2026-08-01T12:30:00+00:00"
-    assert kwargs["time"] is None, "the library's default clock unless one is named"
-    modified = _query_kwargs(Query(selection=Selection(time=fdu.TimeBasis.MODIFIED)))
+    assert sel["before"] == "2026-08-01T12:30:00+00:00"
+    assert sel["time"] is None, "the library's default clock unless one is named"
+    modified = cast(
+        dict[str, object],
+        _query_kwargs(Query(selection=Selection(time=fdu.TimeBasis.MODIFIED)))["selection"],
+    )
     assert modified["time"] == "modified"
 
 
 def test_malformed_wire_reports_fail_loudly() -> None:
     # Wire validation must be real raises, not asserts, so it survives python -O.
-    with pytest.raises(TypeError, match="sections"):
+    with pytest.raises(ValueError, match="unsupported report schema"):
         report_from_dict({"reports": "nope"})
+    with pytest.raises(TypeError, match="sections"):
+        report_from_dict(
+            {
+                "schema": "fdu.report/15",
+                "section_versions": {"envelope": 15},
+                "reports": "nope",
+            }
+        )
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Unix byte paths require a POSIX filesystem")
@@ -620,8 +684,17 @@ def _tree_section(tree: object) -> dict[str, object]:
 
 
 def _envelope(sections: list[dict[str, object]]) -> dict[str, object]:
+    section_versions: dict[str, int] = {"envelope": 15}
+    for section in sections:
+        view = str(section["view"])
+        section_versions[view] = (
+            15
+            if view in {"list", "tree", "extensions", "files", "largest", "recent", "summary"}
+            else 14
+        )
     return {
-        "schema": "fdu.report/14",
+        "schema": "fdu.report/15",
+        "section_versions": section_versions,
         "generator": "fdu 0.1.0",
         "root": "/root",
         "request": {
@@ -1262,3 +1335,150 @@ def test_type_mix_on_non_directory_view_names_requested_bound(tmp_path: Path) ->
                 ),
                 cache=fdu.CachePolicy.OFF,
             )
+
+
+def test_validate_report_schema_supports_dual_v14_and_v15_section_versions() -> None:
+    summary_section: dict[str, object] = {
+        "view": "summary",
+        "summary": {
+            "files": 2,
+            "dirs": 1,
+            "bytes": 100,
+            "allocated": 4096,
+            "newest_file_time_ns": 10,
+            "ignored": None,
+            "symlinks": 3,
+            "others": 1,
+            "incomplete_dirs": 2,
+            "children_complete": False,
+        },
+    }
+    v15 = _envelope([summary_section])
+    version, versions = validate_report_schema(v15)
+    assert version == 15
+    assert versions == {"envelope": 15, "summary": 15}
+    parsed_v15 = report_from_dict(v15)
+    assert parsed_v15.section_versions == {"envelope": 15, "summary": 15}
+    summary = parsed_v15.sections[0]
+    assert isinstance(summary, SummarySection)
+    assert (
+        summary.summary.symlinks,
+        summary.summary.others,
+        summary.summary.incomplete_dirs,
+        summary.summary.children_complete,
+    ) == (3, 1, 2, False)
+
+    # Legacy fdu.report/14 without section_versions still decodes cleanly.
+    v14 = {key: val for key, val in v15.items() if key != "section_versions"}
+    v14["schema"] = "fdu.report/14"
+    version14, versions14 = validate_report_schema(v14)
+    assert (version14, versions14) == (14, {})
+    assert report_from_dict(v14).schema == "fdu.report/14"
+
+    # Simulated future fdu.report/16 where only an unconsumed section bumped:
+    # readers checking only consumed sections accept it.
+    v16 = {
+        **v15,
+        "schema": "fdu.report/16",
+        "section_versions": {"envelope": 15, "summary": 15, "volumes": 16, "future_view": 16},
+    }
+    version16, versions16 = validate_report_schema(v16, consumed_sections=("summary",))
+    assert version16 == 16 and versions16["volumes"] == 16
+    with pytest.raises(ValueError, match="unsupported report section 'volumes' version 16"):
+        validate_report_schema(v16, consumed_sections=("summary", "volumes"))
+    with pytest.raises(ValueError, match="unsupported report section 'future_view'"):
+        validate_report_schema(v16, consumed_sections=("future_view",))
+
+    # Envelope bump or missing section_versions on /15+ must be rejected.
+    with pytest.raises(ValueError, match="unsupported report envelope version 16"):
+        validate_report_schema(
+            {**v15, "schema": "fdu.report/16", "section_versions": {"envelope": 16, "summary": 15}}
+        )
+    with pytest.raises(ValueError, match="requires a section_versions mapping"):
+        validate_report_schema({key: val for key, val in v15.items() if key != "section_versions"})
+
+
+def test_ignored_from_and_extension_level_decode_on_report_sections() -> None:
+    wire = _envelope(
+        [
+            {
+                "view": "extensions",
+                "level": "logical",
+                "bound": None,
+                "share_omitted": 0,
+                "extensions": [
+                    {
+                        "extension": ".d.ts",
+                        "files": 1,
+                        "bytes": 12,
+                        "allocated": 4096,
+                        "ignored": None,
+                    }
+                ],
+            },
+            {
+                "view": "files",
+                "bound": None,
+                "files": [
+                    {
+                        "path": "a/b.txt",
+                        "portable_path": "a/b.txt",
+                        "kind": "file",
+                        "bytes": 1,
+                        "allocated": 1,
+                        "time_ns": 0,
+                        "mtime_ns": 0,
+                        "changed_ns": 0,
+                        "ignored": True,
+                        "ignored_from": 0,
+                        "sort_value": None,
+                        "classification": None,
+                    },
+                    {
+                        "path": "c.txt",
+                        "portable_path": "c.txt",
+                        "kind": "file",
+                        "bytes": 1,
+                        "allocated": 1,
+                        "time_ns": 0,
+                        "mtime_ns": 0,
+                        "changed_ns": 0,
+                        "ignored": False,
+                        "ignored_from": "not_ignored",
+                        "sort_value": None,
+                        "classification": None,
+                    },
+                    {
+                        "path": "d.txt",
+                        "portable_path": "d.txt",
+                        "kind": "file",
+                        "bytes": 1,
+                        "allocated": 1,
+                        "time_ns": 0,
+                        "mtime_ns": 0,
+                        "changed_ns": 0,
+                        "ignored": None,
+                        "ignored_from": "unknown",
+                        "sort_value": None,
+                        "classification": None,
+                    },
+                ],
+            },
+        ]
+    )
+    report = report_from_dict(wire)
+    ext_section, files_section = report.sections
+    assert isinstance(ext_section, ExtensionsSection)
+    assert ext_section.level is ExtensionLevel.LOGICAL
+    assert isinstance(files_section, FilesSection)
+    assert [row.ignored_from for row in files_section.files] == [
+        IgnoredFrom.at_depth(0),
+        IgnoredFrom.not_ignored(),
+        IgnoredFrom.unknown(),
+    ]
+    assert [row.portable_path for row in files_section.files] == [
+        PortablePath.parse("a/b.txt"),
+        PortablePath.parse("c.txt"),
+        PortablePath.parse("d.txt"),
+    ]
+    assert IgnoredFromState.DEPTH.value == "depth"

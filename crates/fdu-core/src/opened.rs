@@ -265,11 +265,30 @@ impl OpenedIndex {
     /// Stated rather than read back from the retained index, so a read is refused before
     /// any stored state is touched, which is where every other surface refuses one.
     pub fn basis() -> crate::query::Basis {
+        Self::basis_with_types(None)
+    }
+
+    /// The basis of an opened root carrying `types` as its active type registry.
+    pub(crate) fn basis_with_types(
+        types: Option<Arc<crate::classify::TypeRegistry>>,
+    ) -> crate::query::Basis {
         crate::query::Basis {
             root: PathBuf::new(),
-            scope: crate::query::Scope { read_controls: true, ..crate::query::Scope::default() },
+            scope: crate::query::Scope {
+                read_controls: true,
+                types,
+                ..crate::query::Scope::default()
+            },
             content: crate::content::AnalysisSet::NONE,
         }
+    }
+
+    /// The immutable type registry active on this opened root.
+    pub fn types(&self) -> Arc<crate::classify::TypeRegistry> {
+        self.state
+            .index
+            .read_with(crate::Index::types_shared)
+            .unwrap_or_else(|_| crate::classify::TypeRegistry::compiled_shared())
     }
 
     /// Open one live root without changing the existing blocking [`crate::open`] API.
@@ -2929,9 +2948,11 @@ mod tests {
                 projections: vec![
                     crate::ReadProjection::Lookup {
                         path: crate::EntryPath::Native(PathBuf::from("note.txt")),
+                        include_ignored_from: false,
                     },
                     crate::ReadProjection::Lookup {
                         path: crate::EntryPath::Native(PathBuf::from("missing.txt")),
+                        include_ignored_from: false,
                     },
                 ],
                 ..crate::ReadRequest::default()
@@ -3475,6 +3496,7 @@ mod tests {
                 .read(crate::ReadRequest {
                     projections: vec![crate::ReadProjection::Lookup {
                         path: crate::EntryPath::Native(PathBuf::from("known/missing")),
+                        include_ignored_from: false,
                     }],
                     ..crate::ReadRequest::default()
                 })
@@ -3591,6 +3613,7 @@ mod tests {
             path: crate::EntryPath::Native(PathBuf::from(path)),
             depth: crate::query::Bound::Limit(1),
             include_ignored: true,
+            include_ignored_from: false,
             page,
         };
         // The directory answers while it is one: the path a caller holds is a good path.
@@ -3609,6 +3632,7 @@ mod tests {
                 projections: vec![
                     crate::ReadProjection::Lookup {
                         path: crate::EntryPath::Native(PathBuf::from("a")),
+                        include_ignored_from: false,
                     },
                     tree("dir"),
                     crate::ReadProjection::RollUp {
@@ -3616,6 +3640,7 @@ mod tests {
                     },
                     crate::ReadProjection::Lookup {
                         path: crate::EntryPath::Native(PathBuf::from("dir")),
+                        include_ignored_from: false,
                     },
                 ],
                 ..crate::ReadRequest::default()
@@ -3727,35 +3752,32 @@ mod tests {
         let (_root, opened) = opened_with_escaped_names();
         let glob = |source: &str| crate::query::Pattern::parse(source).expect("pattern");
         let names = |values: &[&str]| values.iter().map(ToString::to_string).collect::<Vec<_>>();
-        let cases: Vec<(&str, crate::query::EntrySelection, &[&str])> = vec![
+        let cases: Vec<(&str, crate::query::Filter, &[&str])> = vec![
             (
                 "an exact name, escaped",
-                crate::query::EntrySelection {
-                    exact_names: names(&["100%25.txt"]),
+                crate::query::Filter {
+                    names: vec![crate::query::NamePredicate::ExactName("100%25.txt".into())],
                     ..Default::default()
                 },
                 &["100%25.txt"],
             ),
             (
                 "an exact name in its native spelling",
-                crate::query::EntrySelection {
-                    exact_names: names(&["100%.txt"]),
+                crate::query::Filter {
+                    names: vec![crate::query::NamePredicate::ExactName("100%.txt".into())],
                     ..Default::default()
                 },
                 &[],
             ),
             (
                 "a non-UTF-8 ancestor",
-                crate::query::EntrySelection {
-                    ancestor_names: names(&["x%FF"]),
-                    ..Default::default()
-                },
+                crate::query::Filter { ancestor_names: names(&["x%FF"]), ..Default::default() },
                 &["x%FF/inner.txt"],
             ),
             (
                 "a terminal suffix below that ancestor",
-                crate::query::EntrySelection {
-                    terminal_extensions: names(&[".txt"]),
+                crate::query::Filter {
+                    names: vec![crate::query::NamePredicate::TerminalSuffix(".txt".into())],
                     ancestor_names: names(&["x%FF"]),
                     ..Default::default()
                 },
@@ -3763,83 +3785,53 @@ mod tests {
             ),
             (
                 "an anchored glob through the escaped directory",
-                crate::query::EntrySelection {
-                    query: crate::query::Selection {
-                        include: vec![glob("x%FF/*")],
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
+                crate::query::Filter { include: vec![glob("x%FF/*")], ..Default::default() },
                 &["x%FF/inner.txt"],
             ),
             (
                 "an unanchored glob on an escaped name",
-                crate::query::EntrySelection {
-                    query: crate::query::Selection {
-                        include: vec![glob("100%25.txt")],
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
+                crate::query::Filter { include: vec![glob("100%25.txt")], ..Default::default() },
                 &["100%25.txt"],
             ),
             (
                 "an unanchored glob in the native spelling",
-                crate::query::EntrySelection {
-                    query: crate::query::Selection {
-                        include: vec![glob("100%.txt")],
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
+                crate::query::Filter { include: vec![glob("100%.txt")], ..Default::default() },
                 &[],
             ),
             (
                 "an exclusion by escaped directory",
-                crate::query::EntrySelection {
-                    query: crate::query::Selection {
-                        exclude: vec![glob("x%FF/**")],
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
+                crate::query::Filter { exclude: vec![glob("x%FF/**")], ..Default::default() },
                 &["100%25.txt", "a%5Cb.txt", "a%5Cb/deep.txt", "src/lib.rs"],
             ),
             (
                 "a backslash directory as an ancestor name",
-                crate::query::EntrySelection {
-                    ancestor_names: names(&["a%5Cb"]),
-                    ..Default::default()
-                },
+                crate::query::Filter { ancestor_names: names(&["a%5Cb"]), ..Default::default() },
                 &["a%5Cb/deep.txt"],
             ),
             (
                 "an exact name with an escaped backslash",
-                crate::query::EntrySelection {
-                    exact_names: names(&["a%5Cb.txt"]),
+                crate::query::Filter {
+                    names: vec![crate::query::NamePredicate::ExactName("a%5Cb.txt".to_owned())],
                     ..Default::default()
                 },
                 &["a%5Cb.txt"],
             ),
             (
                 "an anchored glob through a backslash directory",
-                crate::query::EntrySelection {
-                    query: crate::query::Selection {
-                        include: vec![glob("a%5Cb/*")],
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
+                crate::query::Filter { include: vec![glob("a%5Cb/*")], ..Default::default() },
                 &["a%5Cb/deep.txt"],
             ),
         ];
-        for (case, selection, expected) in cases {
+        for (case, filter, expected) in cases {
             let expected: std::collections::BTreeSet<String> =
                 expected.iter().map(ToString::to_string).collect();
             let report = crate::ReadProjection::Report(crate::ReportRequest {
                 query: crate::query::Query {
                     views: vec![crate::query::ViewSpec::Files],
-                    selection: selection.query.clone(),
+                    selection: crate::query::Selection {
+                        filter: filter.clone(),
+                        ..crate::query::Selection::default()
+                    },
                     ..crate::query::Query::default()
                 },
                 now: std::time::SystemTime::UNIX_EPOCH,
@@ -3849,17 +3841,14 @@ mod tests {
                 .read(crate::ReadRequest {
                     projections: vec![
                         crate::ReadProjection::Flat {
-                            selection: selection.clone(),
+                            filter: filter.clone(),
                             shape: crate::RowShape::Compact,
                             page: crate::PageRequest { limit: 64, max_work: 1_000 },
                         },
                         crate::ReadProjection::Aggregate {
-                            selection: crate::query::EntrySelection {
-                                query: crate::query::Selection {
-                                    kinds: vec![EntryKind::File],
-                                    ..selection.query.clone()
-                                },
-                                ..selection.clone()
+                            filter: crate::query::Filter {
+                                kinds: vec![EntryKind::File],
+                                ..filter.clone()
                             },
                             count_cap: 64,
                             max_work: 1_000,
@@ -3879,14 +3868,7 @@ mod tests {
                 "aggregate: {case}: {:?}",
                 response.results[1]
             );
-            // A report carries only the base selection, so it is compared where that is
-            // the whole question.
-            if selection.exact_names.is_empty()
-                && selection.ancestor_names.is_empty()
-                && selection.terminal_extensions.is_empty()
-            {
-                assert_eq!(admitted_files(&response.results[2]), expected, "report: {case}");
-            }
+            assert_eq!(admitted_files(&response.results[2]), expected, "report: {case}");
         }
         opened.close().expect("close");
     }
@@ -3896,11 +3878,11 @@ mod tests {
     #[test]
     fn a_path_from_a_page_passes_back_into_a_filter_unchanged() {
         let (_root, opened) = opened_with_escaped_names();
-        let flat = |selection: crate::query::EntrySelection| {
+        let flat = |filter: crate::query::Filter| {
             let response = opened
                 .read(crate::ReadRequest {
                     projections: vec![crate::ReadProjection::Flat {
-                        selection,
+                        filter,
                         shape: crate::RowShape::Compact,
                         page: crate::PageRequest { limit: 64, max_work: 1_000 },
                     }],
@@ -3909,7 +3891,7 @@ mod tests {
                 .expect("flat page");
             admitted_files(&response.results[0])
         };
-        let every = flat(crate::query::EntrySelection::default());
+        let every = flat(crate::query::Filter::default());
         assert_eq!(
             every,
             ["100%25.txt", "a%5Cb.txt", "a%5Cb/deep.txt", "src/lib.rs", "x%FF/inner.txt"]
@@ -3925,28 +3907,22 @@ mod tests {
             };
             let anchored = crate::query::Pattern::parse(&format!("**/{shown}")).expect("glob");
             assert_eq!(
-                flat(crate::query::EntrySelection {
-                    query: crate::query::Selection {
-                        include: vec![anchored],
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
+                flat(crate::query::Filter { include: vec![anchored], ..Default::default() }),
                 only,
                 "the whole path as a glob: {shown}"
             );
             assert_eq!(
-                flat(crate::query::EntrySelection {
-                    exact_names: vec![name.to_owned()],
+                flat(crate::query::Filter {
+                    names: vec![crate::query::NamePredicate::ExactName(name.to_owned())],
                     ..Default::default()
                 }),
                 only,
                 "its name as an exact name: {shown}"
             );
             if let Some(ancestors) = ancestors {
-                let mut selection = crate::query::EntrySelection::default();
-                selection.admit_ancestor_name(ancestors).expect("a page component is a valid name");
-                assert_eq!(flat(selection), only, "its parent as an ancestor name: {shown}");
+                let mut filter = crate::query::Filter::default();
+                filter.admit_ancestor_name(ancestors).expect("a page component is a valid name");
+                assert_eq!(flat(filter), only, "its parent as an ancestor name: {shown}");
             }
         }
         opened.close().expect("close");
@@ -3993,7 +3969,7 @@ mod tests {
         let first = opened
             .read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Flat {
-                    selection: crate::query::EntrySelection::default(),
+                    filter: crate::query::Filter::default(),
                     shape: crate::RowShape::Compact,
                     page: crate::PageRequest { limit: 1, max_work: 64 },
                 }],
@@ -4138,29 +4114,55 @@ mod tests {
                     .values()
                     .map(|id| {
                         let path = index.path_of(*id).expect("a served entry has a path");
-                        index.entry_value_of(*id, &path)
+                        let portable = crate::opened::read::portable_path(&path);
+                        index.entry_value_at_with_ignored_from(*id, path, portable, false)
                     })
                     .collect()
             })
             .expect("read the oracle rows");
-        let admitted_by_row =
-            |selection: &crate::query::EntrySelection| -> Vec<&crate::EntryValue> {
-                built
-                    .iter()
-                    .filter(|row| {
-                        let portable = row.portable_path.as_str();
-                        selection.admits(&crate::query::Candidate {
-                            relative: Path::new(portable),
-                            name: portable.rsplit('/').next().unwrap_or(portable),
-                            kind: row.kind,
-                            bytes: row.attrs.size,
-                            allocated: row.attrs.allocated,
-                            times: row.attrs.times(),
-                            ignored: row.ignored,
-                        })
-                    })
-                    .collect()
-            };
+        let registry = crate::classify::TypeRegistry::compiled_shared();
+        let admitted_by_row = |filter: &crate::query::Filter| -> Vec<&crate::EntryValue> {
+            let compiled = filter
+                .compile(
+                    crate::query::FilterEvaluationMode::EntryOwn,
+                    true,
+                    &registry,
+                    crate::query::NameIdentity::Portable,
+                )
+                .expect("valid generated filter");
+            // Evaluate ancestor exclusion with the same tree semantics as the engine.
+            let mut excluded_dirs: Vec<String> = Vec::new();
+            built
+                .iter()
+                .filter(|row| {
+                    let portable = row.portable_path.as_str();
+                    let name = portable.rsplit('/').next().unwrap_or(portable);
+                    if excluded_dirs.iter().any(|dir| {
+                        portable.len() > dir.len()
+                            && portable.starts_with(dir.as_str())
+                            && portable.as_bytes()[dir.len()] == b'/'
+                    }) {
+                        return false;
+                    }
+                    if row.kind == EntryKind::Dir
+                        && compiled.prunes_ancestor_by_exclude(Path::new(portable), name)
+                    {
+                        excluded_dirs.push(portable.to_owned());
+                        return false;
+                    }
+                    let candidate = crate::query::Candidate {
+                        relative: Path::new(portable),
+                        name,
+                        kind: row.kind,
+                        bytes: row.attrs.size,
+                        allocated: row.attrs.allocated,
+                        times: row.attrs.times(),
+                        ignored: row.ignored,
+                    };
+                    compiled.admits(&candidate, &registry)
+                })
+                .collect()
+        };
 
         let mut state = 0x5eed_u64;
         let mut next = |bound: usize| {
@@ -4174,64 +4176,74 @@ mod tests {
         let ancestors = ["src", "x%FF", "a", "build", "gen"];
         let kinds = [EntryKind::File, EntryKind::Dir];
         for case in 0..SELECTIONS {
-            let mut selection = crate::query::EntrySelection::default();
-            let query = &mut selection.query;
+            let mut filter = crate::query::Filter::default();
             if next(3) == 0 {
-                query.kinds.push(kinds[next(kinds.len())]);
+                filter.kinds.push(kinds[next(kinds.len())]);
             }
             if next(4) == 0 {
-                query.include.push(
+                filter.include.push(
                     crate::query::Pattern::parse(patterns[next(patterns.len())]).expect("glob"),
                 );
             }
             if next(5) == 0 {
-                query.exclude.push(
+                filter.exclude.push(
                     crate::query::Pattern::parse(patterns[next(patterns.len())]).expect("glob"),
                 );
             }
             if next(4) == 0 {
-                query.min_size = Some([1, 10, 64][next(3)]);
+                filter.min_size = Some([1, 10, 64][next(3)]);
             }
             if next(4) == 0 {
-                query.time = crate::TimeBasis::Modified;
-                query.window = crate::query::TimeWindow {
-                    since: (next(2) == 0).then(|| [0, 45, 95][next(3)] * 1_000_000_000),
-                    before: (next(2) == 0).then(|| [60, 125, 200][next(3)] * 1_000_000_000),
-                };
+                filter.time = crate::TimeBasis::Modified;
+                let since = (next(2) == 0).then(|| [0, 45, 95][next(3)] * 1_000_000_000);
+                let before = (next(2) == 0).then(|| [60, 125, 200][next(3)] * 1_000_000_000);
+                if since.zip(before).is_none_or(|(s, b)| s < b) {
+                    filter.window = crate::query::TimeWindow { since, before };
+                }
             }
-            query.ignored = [
+            filter.ignored = [
                 crate::query::IgnoredEntries::Include,
                 crate::query::IgnoredEntries::Exclude,
                 crate::query::IgnoredEntries::Only,
             ][next(5).min(2)];
             if next(5) == 0 {
-                query.size = crate::query::SizeMetric::Allocated;
+                filter.size = crate::query::SizeMetric::Allocated;
             }
             if next(4) == 0 {
-                selection.max_size = Some([0, 40, 512][next(3)]);
+                let max = [0, 40, 512][next(3)];
+                if filter.min_size.is_none_or(|min| min <= max) {
+                    filter.max_size = Some(max);
+                }
             }
-            selection.exclude_ignored = next(6) == 0;
-            if next(3) == 0 {
-                selection.logical_extensions.push(extensions[next(extensions.len())].into());
+            if next(6) == 0 {
+                filter.ignored = crate::query::IgnoredEntries::Exclude;
             }
-            if next(5) == 0 {
-                selection.exact_names.push(names[next(names.len())].into());
+            let allows_files = filter.kinds.is_empty() || filter.kinds.contains(&EntryKind::File);
+            if allows_files && next(3) == 0 {
+                filter.names.push(crate::query::NamePredicate::LogicalExtension(
+                    extensions[next(extensions.len())].into(),
+                ));
             }
-            if next(4) == 0 {
-                selection
+            if allows_files && next(5) == 0 {
+                filter
+                    .names
+                    .push(crate::query::NamePredicate::ExactName(names[next(names.len())].into()));
+            }
+            if allows_files && next(4) == 0 {
+                filter
                     .admit_terminal_extension(terminals[next(terminals.len())])
                     .expect("terminal suffix");
             }
             if next(4) == 0 {
-                selection.admit_ancestor_name(ancestors[next(ancestors.len())]).expect("ancestor");
+                filter.admit_ancestor_name(ancestors[next(ancestors.len())]).expect("ancestor");
             }
 
-            let expected = admitted_by_row(&selection);
+            let expected = admitted_by_row(&filter);
             let shape = [crate::RowShape::Full, crate::RowShape::Compact][next(2)];
             let page =
                 crate::PageRequest { limit: [1, 3, 64][next(3)], max_work: crate::MAX_PAGE_WORK };
             let mut projection =
-                crate::ReadProjection::Flat { selection: selection.clone(), shape, page };
+                crate::ReadProjection::Flat { filter: filter.clone(), shape, page };
             let (mut rows, mut charged) = (Vec::new(), 0_u64);
             loop {
                 let response = opened
@@ -4257,14 +4269,18 @@ mod tests {
                     row
                 })
                 .collect();
-            assert_eq!(rows, shaped, "case {case}: {selection:?}");
-            assert_eq!(charged, built.len() as u64, "case {case}: each entry charged once");
+            assert_eq!(rows, shaped, "case {case}: {filter:?}");
+            assert!(
+                charged <= built.len() as u64,
+                "case {case}: charged {charged} exceeds {} entries",
+                built.len()
+            );
 
             let count_cap = [1, 2, crate::MAX_COUNT_CAP][next(3)];
             let response = opened
                 .read(crate::ReadRequest {
                     projections: vec![crate::ReadProjection::Aggregate {
-                        selection: selection.clone(),
+                        filter: filter.clone(),
                         count_cap,
                         max_work: crate::MAX_PAGE_WORK,
                     }],
@@ -4272,7 +4288,7 @@ mod tests {
                 })
                 .expect("aggregate");
             let matches = expected.len() as u64;
-            let count = if selection.is_unfiltered() || matches <= count_cap {
+            let count = if filter.is_unfiltered() || matches <= count_cap {
                 crate::CountResult::Exact(matches)
             } else {
                 crate::CountResult::AtLeast(count_cap)
@@ -4280,7 +4296,7 @@ mod tests {
             let [crate::ProjectionResult::Aggregate(counted)] = response.results.as_slice() else {
                 panic!("case {case}: an aggregate: {:?}", response.results)
             };
-            assert_eq!(*counted, count, "case {case}: {selection:?}");
+            assert_eq!(*counted, count, "case {case}: {filter:?}");
         }
         opened.close().expect("close");
     }
@@ -4289,22 +4305,17 @@ mod tests {
     #[test]
     fn a_read_refuses_a_hand_written_selection_the_constructors_would_refuse() {
         let (_root, opened) = opened(Arc::new(TestControls::default()));
-        for selection in [
-            crate::query::EntrySelection {
-                terminal_extensions: vec!["rs".to_string()],
+        for filter in [
+            crate::query::Filter {
+                names: vec![crate::query::NamePredicate::TerminalSuffix("rs".to_string())],
                 ..Default::default()
             },
-            crate::query::EntrySelection {
-                ancestor_names: vec!["..".to_string()],
-                ..Default::default()
-            },
+            crate::query::Filter { ancestor_names: vec!["..".to_string()], ..Default::default() },
         ] {
             let read = opened.read(crate::ReadRequest {
                 projections: vec![
-                    crate::ReadProjection::Lookup {
-                        path: crate::EntryPath::Native(PathBuf::new()),
-                    },
-                    crate::ReadProjection::Aggregate { selection, count_cap: 8, max_work: 64 },
+                    crate::ReadProjection::lookup(PathBuf::new()),
+                    crate::ReadProjection::Aggregate { filter, count_cap: 8, max_work: 64 },
                 ],
                 ..crate::ReadRequest::default()
             });
@@ -4333,22 +4344,22 @@ mod tests {
             .expect("seed tree");
         // A selection this large is valid, and admits both files; it is only too large to
         // carry into a continuation record.
-        let mut exact_names = vec!["a.txt".to_string(), "b.txt".to_string()];
-        exact_names.extend((0..4_000).map(|number| format!("unused-{number:05}.txt")));
-        let selection = crate::query::EntrySelection { exact_names, ..Default::default() };
+        let mut names = vec![
+            crate::query::NamePredicate::ExactName("a.txt".to_string()),
+            crate::query::NamePredicate::ExactName("b.txt".to_string()),
+        ];
+        names.extend((0..4_000).map(|number| {
+            crate::query::NamePredicate::ExactName(format!("unused-{number:05}.txt"))
+        }));
+        let filter = crate::query::Filter { names, ..Default::default() };
         let flat = crate::ReadProjection::Flat {
-            selection,
+            filter,
             shape: crate::RowShape::Compact,
             page: crate::PageRequest { limit: 1, max_work: 64 },
         };
         let response = opened
             .read(crate::ReadRequest {
-                projections: vec![
-                    flat,
-                    crate::ReadProjection::Lookup {
-                        path: crate::EntryPath::Native(PathBuf::from("b.txt")),
-                    },
-                ],
+                projections: vec![flat, crate::ReadProjection::lookup(PathBuf::from("b.txt"))],
                 ..crate::ReadRequest::default()
             })
             .expect("a refused page does not fail the read");
@@ -4443,6 +4454,7 @@ mod tests {
                     path: crate::EntryPath::Native(PathBuf::new()),
                     depth: crate::query::Bound::Limit(1),
                     include_ignored: true,
+                    include_ignored_from: false,
                     page: crate::PageRequest { limit: 2, max_work: 4 },
                 }],
                 ..crate::ReadRequest::default()
@@ -4510,7 +4522,7 @@ mod tests {
         let first = opened
             .read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Flat {
-                    selection: crate::query::EntrySelection::default(),
+                    filter: crate::query::Filter::default(),
                     shape: crate::RowShape::Compact,
                     page: crate::PageRequest { limit: 2, max_work: 3 },
                 }],
@@ -4567,12 +4579,9 @@ mod tests {
         ops.extend((0..5).map(|i| file(&format!("b{i}.txt"))));
         ops.push(file("c.rs"));
         opened.state.index.apply(&Observation::new(ops)).expect("seed entries");
-        let selection = crate::query::EntrySelection {
-            query: crate::query::Selection {
-                include: vec![crate::query::Pattern::parse("*.rs").expect("pattern")],
-                ..crate::query::Selection::default()
-            },
-            ..crate::query::EntrySelection::default()
+        let filter = crate::query::Filter {
+            include: vec![crate::query::Pattern::parse("*.rs").expect("pattern")],
+            ..crate::query::Filter::default()
         };
         let rows = |page: &crate::FlatPage| {
             page.rows.iter().map(|row| row.portable_path.as_str().to_string()).collect::<Vec<_>>()
@@ -4582,7 +4591,7 @@ mod tests {
             let first = opened
                 .read(crate::ReadRequest {
                     projections: vec![crate::ReadProjection::Flat {
-                        selection: selection.clone(),
+                        filter: filter.clone(),
                         shape: crate::RowShape::Compact,
                         page: crate::PageRequest { limit: 2, max_work },
                     }],
@@ -4651,22 +4660,19 @@ mod tests {
             attrs: crate::Attrs::default(),
         });
         opened.state.index.apply(&Observation::new(ops)).expect("seed entries");
-        let selection = crate::query::EntrySelection {
-            query: crate::query::Selection {
-                include: vec![crate::query::Pattern::parse("*.rs").expect("pattern")],
-                ..crate::query::Selection::default()
-            },
-            ..crate::query::EntrySelection::default()
+        let filter = crate::query::Filter {
+            include: vec![crate::query::Pattern::parse("*.rs").expect("pattern")],
+            ..crate::query::Filter::default()
         };
         let page = |max_work| crate::PageRequest { limit: crate::MAX_PAGE_ROWS, max_work };
         let projection = |name: &str, max_work: u64| match name {
             "flat" => crate::ReadProjection::Flat {
-                selection: selection.clone(),
+                filter: filter.clone(),
                 shape: crate::RowShape::Compact,
                 page: page(max_work),
             },
             "aggregate" => crate::ReadProjection::Aggregate {
-                selection: selection.clone(),
+                filter: filter.clone(),
                 count_cap: crate::DEFAULT_COUNT_CAP,
                 max_work,
             },
@@ -4674,6 +4680,7 @@ mod tests {
                 path: crate::EntryPath::Native(PathBuf::new()),
                 depth: crate::query::Bound::All,
                 include_ignored: true,
+                include_ignored_from: false,
                 page: page(max_work),
             },
         };
@@ -4748,6 +4755,7 @@ mod tests {
                     path: crate::EntryPath::Native(PathBuf::new()),
                     depth: crate::query::Bound::Limit(1),
                     include_ignored: true,
+                    include_ignored_from: false,
                     page: crate::PageRequest { limit: 16, max_work: 64 },
                 }],
                 ..crate::ReadRequest::default()
@@ -4761,6 +4769,7 @@ mod tests {
             let _ = sender.send(lookup_reader.read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Lookup {
                     path: crate::EntryPath::Native(PathBuf::from("a.txt")),
+                    include_ignored_from: false,
                 }],
                 ..crate::ReadRequest::default()
             }));
@@ -4806,6 +4815,7 @@ mod tests {
                     path: crate::EntryPath::Native(PathBuf::new()),
                     depth: crate::query::Bound::Limit(1),
                     include_ignored: true,
+                    include_ignored_from: false,
                     page: crate::PageRequest { limit: 1, max_work: 64 },
                 }],
                 ..crate::ReadRequest::default()
@@ -4851,18 +4861,15 @@ mod tests {
                 },
             ]))
             .expect("seed entries");
-        let selection = crate::query::EntrySelection {
-            query: crate::query::Selection {
-                include: vec![crate::query::Pattern::parse("*.rs").expect("pattern")],
-                ..crate::query::Selection::default()
-            },
-            ..crate::query::EntrySelection::default()
+        let filter = crate::query::Filter {
+            include: vec![crate::query::Pattern::parse("*.rs").expect("pattern")],
+            ..crate::query::Filter::default()
         };
 
         let first = opened
             .read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Flat {
-                    selection,
+                    filter,
                     shape: crate::RowShape::Compact,
                     page: crate::PageRequest { limit: 1, max_work: 3 },
                 }],
@@ -4921,7 +4928,7 @@ mod tests {
             let response = opened
                 .read(crate::ReadRequest {
                     projections: vec![crate::ReadProjection::Flat {
-                        selection: crate::query::EntrySelection::default(),
+                        filter: crate::query::Filter::default(),
                         shape: crate::RowShape::Compact,
                         page,
                     }],
@@ -4943,6 +4950,7 @@ mod tests {
                         crate::ReadProjection::Continue { continuation, page },
                         crate::ReadProjection::Lookup {
                             path: crate::EntryPath::Native(PathBuf::from("a")),
+                            include_ignored_from: false,
                         },
                     ],
                     ..crate::ReadRequest::default()
@@ -5094,6 +5102,7 @@ mod tests {
                         path: crate::EntryPath::Native(PathBuf::new()),
                         depth,
                         include_ignored: true,
+                        include_ignored_from: false,
                         page: crate::PageRequest {
                             limit: crate::MAX_PAGE_ROWS,
                             max_work: crate::MAX_PAGE_WORK,
@@ -5183,6 +5192,7 @@ mod tests {
                     path: crate::EntryPath::Native(PathBuf::new()),
                     depth: crate::query::Bound::All,
                     include_ignored: true,
+                    include_ignored_from: false,
                     page,
                 }],
                 ..crate::ReadRequest::default()
@@ -5287,6 +5297,7 @@ mod tests {
                         path: crate::EntryPath::Native(PathBuf::new()),
                         depth: crate::query::Bound::All,
                         include_ignored: true,
+                        include_ignored_from: false,
                         page,
                     },
                     Some(token) => crate::ReadProjection::Continue { continuation: token, page },
@@ -5386,6 +5397,7 @@ mod tests {
                         path: crate::EntryPath::Native(PathBuf::from("a/b")),
                         depth: crate::query::Bound::All,
                         include_ignored: true,
+                        include_ignored_from: false,
                         page,
                     },
                     Some(token) => crate::ReadProjection::Continue { continuation: token, page },
@@ -5458,6 +5470,7 @@ mod tests {
                         path: crate::EntryPath::Native(PathBuf::new()),
                         depth: crate::query::Bound::All,
                         include_ignored: true,
+                        include_ignored_from: false,
                         page,
                     },
                     Some(token) => crate::ReadProjection::Continue { continuation: token, page },
@@ -5521,6 +5534,7 @@ mod tests {
                     path: crate::EntryPath::Native(PathBuf::new()),
                     depth: crate::query::Bound::All,
                     include_ignored: true,
+                    include_ignored_from: false,
                     page: crate::PageRequest {
                         limit: crate::MAX_PAGE_ROWS,
                         max_work: crate::MAX_PAGE_WORK,
@@ -5561,6 +5575,7 @@ mod tests {
                     path: crate::EntryPath::Native(PathBuf::new()),
                     depth: crate::query::Bound::All,
                     include_ignored,
+                    include_ignored_from: false,
                     page: crate::PageRequest {
                         limit: crate::MAX_PAGE_ROWS,
                         max_work: crate::MAX_PAGE_WORK,
@@ -5726,6 +5741,7 @@ mod tests {
                     path: crate::EntryPath::Native(PathBuf::new()),
                     depth: crate::query::Bound::All,
                     include_ignored: false,
+                    include_ignored_from: false,
                     page: crate::PageRequest {
                         limit: crate::MAX_PAGE_ROWS,
                         max_work: crate::MAX_PAGE_WORK,
@@ -5814,18 +5830,20 @@ mod tests {
                 projections: vec![
                     crate::ReadProjection::Lookup {
                         path: crate::EntryPath::Native(PathBuf::from("missing")),
+                        include_ignored_from: false,
                     },
                     crate::ReadProjection::Tree {
                         path: crate::EntryPath::Native(PathBuf::new()),
                         depth: crate::query::Bound::Limit(1),
                         include_ignored: true,
+                        include_ignored_from: false,
                         page: crate::PageRequest {
                             limit: crate::MAX_PAGE_ROWS,
                             max_work: crate::MAX_PAGE_WORK,
                         },
                     },
                     crate::ReadProjection::Flat {
-                        selection: crate::query::EntrySelection::default(),
+                        filter: crate::query::Filter::default(),
                         shape: crate::RowShape::Compact,
                         page: crate::PageRequest {
                             limit: crate::MAX_PAGE_ROWS,
@@ -5885,6 +5903,7 @@ mod tests {
                     path: crate::EntryPath::Native(PathBuf::new()),
                     depth: crate::query::Bound::Limit(1),
                     include_ignored: true,
+                    include_ignored_from: false,
                     page: crate::PageRequest {
                         limit: crate::MAX_PAGE_ROWS,
                         max_work: crate::MAX_PAGE_WORK,
@@ -5923,7 +5942,7 @@ mod tests {
         let first = opened
             .read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Flat {
-                    selection: crate::query::EntrySelection::default(),
+                    filter: crate::query::Filter::default(),
                     shape: crate::RowShape::Compact,
                     page: crate::PageRequest { limit: 1, max_work: 2 },
                 }],
@@ -5946,6 +5965,7 @@ mod tests {
                         path: crate::EntryPath::Native(PathBuf::new()),
                         depth: crate::query::Bound::Limit(1),
                         include_ignored: true,
+                        include_ignored_from: false,
                         page: crate::PageRequest { limit: 0, max_work: 1 },
                     },
                 ],
@@ -5976,7 +5996,7 @@ mod tests {
         assert!(matches!(
             opened.read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Aggregate {
-                    selection: crate::query::EntrySelection::default(),
+                    filter: crate::query::Filter::default(),
                     count_cap: 0,
                     max_work: 1,
                 }],
@@ -5993,6 +6013,7 @@ mod tests {
                     path: crate::EntryPath::Native(PathBuf::new()),
                     depth: crate::query::Bound::Limit(0),
                     include_ignored: true,
+                    include_ignored_from: false,
                     page: crate::PageRequest { limit: 1, max_work: 1 },
                 }],
                 ..crate::ReadRequest::default()
@@ -6005,6 +6026,7 @@ mod tests {
                     path: crate::EntryPath::Native(PathBuf::from("missing/deep")),
                     depth: crate::query::Bound::Limit(1),
                     include_ignored: true,
+                    include_ignored_from: false,
                     page: crate::PageRequest { limit: 1, max_work: 1 },
                 }],
                 ..crate::ReadRequest::default()
@@ -6110,7 +6132,10 @@ mod tests {
                                 crate::query::ViewSpec::Files,
                             ],
                             selection: crate::query::Selection {
-                                kinds: vec![EntryKind::File],
+                                filter: crate::query::Filter {
+                                    kinds: vec![EntryKind::File],
+                                    ..crate::query::Filter::default()
+                                },
                                 ..crate::query::Selection::default()
                             },
                             ..crate::query::Query::default()
@@ -6218,6 +6243,7 @@ mod tests {
                             path: crate::EntryPath::Native(PathBuf::new()),
                             depth: crate::query::Bound::Limit(1),
                             include_ignored: true,
+                            include_ignored_from: false,
                             page: crate::PageRequest {
                                 limit: crate::MAX_PAGE_ROWS,
                                 max_work: crate::MAX_PAGE_WORK,
@@ -6273,17 +6299,14 @@ mod tests {
             .read(crate::ReadRequest {
                 projections: vec![
                     crate::ReadProjection::Aggregate {
-                        selection: crate::query::EntrySelection::default(),
+                        filter: crate::query::Filter::default(),
                         count_cap: 1,
                         max_work: 1,
                     },
                     crate::ReadProjection::Aggregate {
-                        selection: crate::query::EntrySelection {
-                            query: crate::query::Selection {
-                                kinds: vec![EntryKind::File],
-                                ..crate::query::Selection::default()
-                            },
-                            ..crate::query::EntrySelection::default()
+                        filter: crate::query::Filter {
+                            kinds: vec![EntryKind::File],
+                            ..crate::query::Filter::default()
                         },
                         count_cap: 2,
                         max_work: 3,
@@ -6351,7 +6374,10 @@ mod tests {
                 projections: vec![crate::ReadProjection::Report(crate::ReportRequest {
                     query: crate::query::Query {
                         selection: crate::query::Selection {
-                            kinds: vec![EntryKind::File],
+                            filter: crate::query::Filter {
+                                kinds: vec![EntryKind::File],
+                                ..crate::query::Filter::default()
+                            },
                             ..crate::query::Selection::default()
                         },
                         views: vec![crate::query::ViewSpec::Summary],
@@ -6717,6 +6743,7 @@ mod tests {
             .read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Lookup {
                     path: crate::EntryPath::Native(PathBuf::from("stable.txt")),
+                    include_ignored_from: false,
                 }],
                 ..crate::ReadRequest::default()
             })
@@ -7437,9 +7464,11 @@ mod tests {
                 projections: vec![
                     crate::ReadProjection::Lookup {
                         path: crate::EntryPath::Native(PathBuf::from("later/missing")),
+                        include_ignored_from: false,
                     },
                     crate::ReadProjection::Lookup {
                         path: crate::EntryPath::Native(PathBuf::from("later/deeper/missing")),
+                        include_ignored_from: false,
                     },
                 ],
                 ..crate::ReadRequest::default()
@@ -7699,6 +7728,7 @@ mod tests {
             .read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Lookup {
                     path: crate::EntryPath::Native(PathBuf::from("fresh/missing")),
+                    include_ignored_from: false,
                 }],
                 ..crate::ReadRequest::default()
             })
@@ -7945,6 +7975,7 @@ mod tests {
             .read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Lookup {
                     path: crate::EntryPath::Native(PathBuf::from("blocked/missing")),
+                    include_ignored_from: false,
                 }],
                 ..crate::ReadRequest::default()
             })
@@ -8006,9 +8037,11 @@ mod tests {
                 projections: vec![
                     crate::ReadProjection::Lookup {
                         path: crate::EntryPath::Native(PathBuf::from("later/missing")),
+                        include_ignored_from: false,
                     },
                     crate::ReadProjection::Lookup {
                         path: crate::EntryPath::Native(PathBuf::from("later/deeper/missing")),
+                        include_ignored_from: false,
                     },
                 ],
                 ..crate::ReadRequest::default()
@@ -9003,7 +9036,7 @@ mod tests {
         let flat = opened
             .read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Flat {
-                    selection: crate::query::EntrySelection::default(),
+                    filter: crate::query::Filter::default(),
                     shape: crate::RowShape::Compact,
                     page: crate::PageRequest { limit: 64, max_work: 10_000 },
                 }],

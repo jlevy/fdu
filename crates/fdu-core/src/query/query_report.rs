@@ -32,7 +32,8 @@ use crate::query::query_measures::{
 };
 use crate::query::query_request::{Basis, NamedRoot, Request, RequestError, Roots};
 use crate::query::query_selection::{
-    Bound, IgnoredEntries, NameIdentity, Selection, ShareThreshold, SizeMetric, SortKey, TimeWindow,
+    Bound, CompiledFilter, DirectoryMetricBasis, ExtensionLevel, FilterEvaluationMode,
+    IgnoredEntries, NameIdentity, Selection, ShareThreshold, SizeMetric, SortKey,
 };
 use crate::query::query_subtrees::newer_times;
 use crate::query::{Rejection, ReportProvenance, TreeStatus, query_subtrees, query_volumes};
@@ -578,6 +579,30 @@ pub struct AxisNames {
     pub stale_ok: &'static str,
     /// The request to repeat the answer as a watch.
     pub watch: &'static str,
+    /// Extension level for the `extensions` view.
+    pub extension_level: &'static str,
+    /// Opt-in `ignored_from` provenance switch.
+    pub ignored_from: &'static str,
+    /// Maximum size filter.
+    pub max_size: &'static str,
+    /// Subtree scope filter.
+    pub subtree: &'static str,
+    /// Directory metric basis (`own` or `subtree`).
+    pub directory_metrics: &'static str,
+    /// Classification kind ID filter.
+    pub kind_id: &'static str,
+    /// Classification family ID filter.
+    pub family_id: &'static str,
+    /// Classification group ID filter.
+    pub group_id: &'static str,
+    /// Exact ancestor component name filter.
+    pub ancestor_name: &'static str,
+    /// Exact basename filter.
+    pub exact_name: &'static str,
+    /// Logical extension filter.
+    pub logical_ext: &'static str,
+    /// Canonical terminal suffix filter.
+    pub terminal_ext: &'static str,
     /// What joins several settings in one suggestion: flags read as one command line,
     /// keyword arguments as one call's arguments.
     pub setting_separator: &'static str,
@@ -621,6 +646,18 @@ impl AxisNames {
         cache: "--cache",
         stale_ok: "--stale-ok",
         watch: "--watch",
+        extension_level: "--extension-level",
+        ignored_from: "include_ignored_from",
+        max_size: "--max-size",
+        subtree: "--subtree",
+        directory_metrics: "directory_metrics",
+        kind_id: "kind_ids",
+        family_id: "family_ids",
+        group_id: "group_ids",
+        ancestor_name: "ancestor_names",
+        exact_name: "exact_names",
+        logical_ext: "logical_extensions",
+        terminal_ext: "terminal_extensions",
         setting_separator: " ",
     };
 
@@ -664,6 +701,18 @@ impl AxisNames {
         cache: "cache policy",
         stale_ok: "stale_ok",
         watch: "watch",
+        extension_level: "extension_level",
+        ignored_from: "include_ignored_from",
+        max_size: "max_size",
+        subtree: "subtree",
+        directory_metrics: "directory_metrics",
+        kind_id: "kind_ids",
+        family_id: "family_ids",
+        group_id: "group_ids",
+        ancestor_name: "ancestor_names",
+        exact_name: "exact_names",
+        logical_ext: "logical_extensions",
+        terminal_ext: "terminal_extensions",
         setting_separator: ", ",
     };
 }
@@ -812,6 +861,9 @@ pub struct TreeNode {
     /// Whether this entry itself is gitignored, or `None` when its classification is unknown.
     /// This is independent of the selected subtree's `ignored` tally.
     pub entry_ignored: Option<bool>,
+    /// Opt-in 0-based depth of the first effectively ignored path component; `None` when
+    /// not requested.
+    pub ignored_from: Option<crate::IgnoredFrom>,
     /// Apparent bytes in this subtree.
     pub bytes: u64,
     /// Allocated bytes in this subtree.
@@ -820,6 +872,12 @@ pub struct TreeNode {
     pub files: u64,
     /// Directories in this subtree.
     pub dirs: u64,
+    /// Symbolic links in this subtree.
+    pub symlinks: u64,
+    /// Special/other entries in this subtree.
+    pub others: u64,
+    /// Descendant directories whose listing was not complete, excluding this node itself.
+    pub incomplete_dirs: u64,
     /// The part of this subtree's tallies that `.gitignore` rules ignore, or `None` when
     /// governing controls were unobserved or could not be verified.
     ///
@@ -851,6 +909,10 @@ pub struct TreeNode {
     /// for a directory discovery has not listed yet, by the rule a list row's
     /// [`FileRow::complete`] follows.
     pub complete: Option<bool>,
+    /// Whether this directory's own child listing was complete (excluding scan-depth
+    /// boundaries); `None` for non-directories. Combined with [`Self::incomplete_dirs`],
+    /// distinguishes an empty directory from an unreadable owner.
+    pub children_complete: Option<bool>,
     /// Signed nanoseconds from [`Self::time`] on the report's clock ([`Report::time`]) to
     /// its [`Report::age_reference_ns`], negative for a time after it; `None` when the row
     /// counts nothing, when its subtree is incomplete, since a lower-bound maximum is not
@@ -1447,6 +1509,37 @@ pub struct ContentReportMetadata {
     pub provenance: ContentProvenance,
 }
 
+/// 4-byte packed storage for `Option<IgnoredFrom>` on [`FileRow`], keeping [`FileRow`]
+/// within its 192-byte layout by fitting inside the row's 4 bytes of tail padding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CompactIgnoredFrom(u32);
+
+impl CompactIgnoredFrom {
+    pub(crate) const NONE: Self = Self(u32::MAX);
+    const UNKNOWN: u32 = u32::MAX - 1;
+    const NOT_IGNORED: u32 = u32::MAX - 2;
+
+    pub(crate) const fn encode(value: Option<crate::IgnoredFrom>) -> Self {
+        match value {
+            None => Self::NONE,
+            Some(crate::IgnoredFrom::Unknown) => Self(Self::UNKNOWN),
+            Some(crate::IgnoredFrom::NotIgnored) => Self(Self::NOT_IGNORED),
+            Some(crate::IgnoredFrom::Depth(depth)) => {
+                Self(if depth < Self::NOT_IGNORED { depth } else { Self::NOT_IGNORED - 1 })
+            }
+        }
+    }
+
+    pub(crate) const fn decode(self) -> Option<crate::IgnoredFrom> {
+        match self.0 {
+            u32::MAX => None,
+            Self::UNKNOWN => Some(crate::IgnoredFrom::Unknown),
+            Self::NOT_IGNORED => Some(crate::IgnoredFrom::NotIgnored),
+            depth => Some(crate::IgnoredFrom::Depth(depth)),
+        }
+    }
+}
+
 /// One matching entry in a flat view. Directory size and times describe its subtree
 /// after exclusions; other entries carry their own metadata. Nested rows may overlap.
 ///
@@ -1491,6 +1584,9 @@ pub struct FileRow {
     /// Whether `.gitignore` rules ignore this entry, or `None` when its governing rules
     /// were unobserved or could not be verified.
     pub ignored: Option<bool>,
+    /// Opt-in 0-based depth of the first effectively ignored path component; packed into
+    /// 4 bytes so [`FileRow`] stays 192 bytes. Read through [`Self::ignored_from`].
+    pub(crate) ignored_from: CompactIgnoredFrom,
     /// Value of the requested numeric metric used for sorting, when measured.
     ///
     /// Unchanged by the row's measure objects, and equal to them: under an additive sort
@@ -1513,6 +1609,13 @@ impl FileRow {
     #[must_use]
     pub fn portable_path(&self) -> crate::PortablePath {
         crate::path_identity::portable_path(&self.path)
+    }
+
+    /// Opt-in 0-based depth of the first effectively ignored path component, or `None`
+    /// when `include_ignored_from` was not requested.
+    #[must_use]
+    pub const fn ignored_from(&self) -> Option<crate::IgnoredFrom> {
+        self.ignored_from.decode()
     }
 
     /// The row's measure object per population, when the request enabled content
@@ -1555,6 +1658,16 @@ pub struct SummaryRow {
     pub files: u64,
     /// Directories selected.
     pub dirs: u64,
+    /// Symbolic links selected.
+    pub symlinks: u64,
+    /// Special/other entries selected.
+    pub others: u64,
+    /// Descendant directories whose listing was not complete, excluding the summary's own
+    /// root directory.
+    pub incomplete_dirs: u64,
+    /// Whether the summary root directory's own child listing was complete (`Some(true)` /
+    /// `Some(false)`).
+    pub children_complete: Option<bool>,
     /// Apparent bytes.
     pub bytes: u64,
     /// Allocated bytes.
@@ -1593,9 +1706,11 @@ pub enum Section {
         /// and one ordinary tree per root. `None` for a report over one root.
         roots: Option<Box<RootTrees>>,
     },
-    /// A raw-extension view.
+    /// An extension view at the requested [`ExtensionLevel`].
     #[non_exhaustive]
     Extensions {
+        /// Extension level tallied (`Raw`, `Logical`, or `Canonical`).
+        level: ExtensionLevel,
         /// The rows, already sorted and bounded.
         rows: Vec<TypeRow>,
         /// Rows before the bound was applied.
@@ -1690,6 +1805,12 @@ pub struct TreeTotal {
     pub files: u64,
     /// Directories under every root.
     pub dirs: u64,
+    /// Symbolic links under every root.
+    pub symlinks: u64,
+    /// Special/other entries under every root.
+    pub others: u64,
+    /// Descendant incomplete directories across every root.
+    pub incomplete_dirs: u64,
     /// The ignored part of the totals, or `None` when any root's is unknown.
     pub ignored: Option<IgnoredTally>,
     /// The newest regular file under any root ([`TreeNode::newest_file`]).
@@ -1698,6 +1819,8 @@ pub struct TreeTotal {
     pub time: Option<Times>,
     /// Whether every root was listed in full.
     pub complete: bool,
+    /// Whether every root directory's own direct child listing was complete.
+    pub children_complete: bool,
     /// Signed nanoseconds from [`Self::time`] to the report's age reference, on the
     /// terms of [`TreeNode::age_ns`].
     pub age_ns: Option<i128>,
@@ -1785,6 +1908,10 @@ pub struct Report {
     /// The requested type mix's bound ([`Selection::type_mix`]), serialised in the request
     /// when set.
     pub type_mix: Option<Bound>,
+    /// Requested extension level for the `extensions` view ([`Selection::extension_level`]).
+    pub extension_level: ExtensionLevel,
+    /// Whether list rows and tree nodes include opt-in `ignored_from` provenance.
+    pub include_ignored_from: bool,
     /// Analyzer identity when sparse content records are present.
     pub analysis: Option<ContentReportMetadata>,
     /// Which entries the rows count by `.gitignore` classification.
@@ -1835,6 +1962,8 @@ impl std::fmt::Debug for Report {
             .field("time", &self.time)
             .field("sort_metric", &self.sort_metric)
             .field("type_mix", &self.type_mix)
+            .field("extension_level", &self.extension_level)
+            .field("include_ignored_from", &self.include_ignored_from)
             .field("analysis", &self.analysis)
             .field("ignored_entries", &self.ignored_entries)
             .field("ignore_rules", &self.ignore_rules)
@@ -2226,7 +2355,7 @@ fn also_entered_note(labels: Option<&[NamedRoot]>, row: &crate::query::VolumeRow
 /// [`Error::InvalidRequest`](crate::Error::InvalidRequest) when this index cannot answer
 /// the request: it holds another analyzer set than the read asks for, a view needs content
 /// nothing analyzed, or the request selects by ignored state
-/// ([`Selection::ignored`]) over an index that read no `.gitignore` -- which can say of no
+/// ([`Filter::ignored`](crate::query::Filter::ignored)) over an index that read no `.gitignore` -- which can say of no
 /// entry that it is ignored or that it is not, so the request is refused rather than
 /// answered with every entry or none.
 pub fn report(
@@ -2265,12 +2394,21 @@ pub(crate) fn report_in(
 pub(crate) fn report_in_shaped(
     index: &Index,
     request: &Request,
+    compiled: Option<&CompiledFilter>,
     generated_at: std::time::SystemTime,
     identity: NameIdentity,
     capacity: Option<&crate::query::VolumesObservation>,
     allowance: u64,
 ) -> crate::Result<Option<(Report, u64)>> {
-    let reads = root_reads(&[index], None, request, identity)?;
+    let reads = match compiled {
+        Some(compiled) => {
+            let read = RootRead::new_with_compiled(0, index, request, compiled, identity);
+            let reads = vec![read];
+            combined_totals_fit(&reads)?;
+            reads
+        }
+        None => root_reads(&[index], None, request, identity)?,
+    };
     let query = &request.query;
     let read = &reads[0];
     let Some(walked) = &read.walked else {
@@ -2412,30 +2550,65 @@ fn walked_tree_measured(index: &Index, query: &Query) -> bool {
         && !query_subtrees::every_subtree_listed(index)
 }
 
+/// Resolve the tightest directory anchor inside `index` for `filter`'s `subtree`,
+/// returning `None` when that anchor does not exist as a directory.
+pub(crate) fn resolve_scope_anchor(
+    index: &Index,
+    filter: &CompiledFilter,
+) -> Option<(EntryId, PathBuf)> {
+    if let Some(sub) = filter.subtree_native() {
+        if sub.as_os_str().is_empty() {
+            return Some((EntryId::ROOT, PathBuf::new()));
+        }
+        let id = index.lookup(sub)?;
+        return (index.kind_of(id) == Some(EntryKind::Dir)).then(|| (id, sub.to_path_buf()));
+    }
+    Some((EntryId::ROOT, PathBuf::new()))
+}
+
+/// Number of retained entries inside `filter`'s resolved scope anchor, read in O(1) from
+/// maintained roll-ups so `report_work` preflight charges only the resolved subtree.
+pub(crate) fn scope_entry_count(index: &Index, filter: &CompiledFilter) -> u64 {
+    let Some((id, _)) = resolve_scope_anchor(index, filter) else {
+        return 0;
+    };
+    if id == EntryId::ROOT {
+        return index.len().saturating_sub(1);
+    }
+    let Some((all, _)) = index.partition_scalars_of(id) else {
+        return 0;
+    };
+    all.files
+        .saturating_add(all.dirs)
+        .saturating_add(all.symlinks)
+        .saturating_add(all.others)
+        .saturating_add(u64::from(filter.subtree_include_self()))
+}
+
 /// Whether a read of `query` over `index` measures every subtree, in a pass of its own,
-/// before its selection walk: for the walk's directory candidates, when the selection can
-/// admit a directory, or for a walked tree's completeness ([`walked_tree_measured`]).
-///
-/// The one statement of when that pass runs: [`RootRead::new`] measures exactly then, and
-/// an opened read charges the pass exactly then, so the charge cannot drift from the walk.
+/// before its selection walk: for the walk's directory candidates when directory metrics
+/// read subtrees and the filter can admit a directory, or for a walked tree's completeness
+/// ([`walked_tree_measured`]).
 pub(crate) fn measures_subtrees(index: &Index, query: &Query) -> bool {
+    let uses_subtree_metrics =
+        query.selection.filter.directory_metrics != DirectoryMetricBasis::Own;
     walked_tree_measured(index, query)
         || (query.needs_selection_walk()
-            && (query.selection.kinds.is_empty()
-                || query.selection.kinds.contains(&EntryKind::Dir)))
+            && uses_subtree_metrics
+            && (query.selection.filter.kinds.is_empty()
+                || query.selection.filter.kinds.contains(&EntryKind::Dir)))
 }
 
 /// One root's part of a read: its index, and everything the reader derives from that index
 /// before a section combines it with any other root's.
-///
-/// The single-root reader held these as local variables of one function; holding them per
-/// root is what lets every section be one accumulation per index and one finalization over
-/// them all, so a report over one root is the report over several with one input.
 struct RootRead<'a> {
     /// Position among the report's roots; 0 for a report over one root.
     root: usize,
     /// The root's index.
     index: &'a Index,
+    /// Resolved scope anchor `(id, native_path)`, or `None` when a `subtree`
+    /// names a directory that does not exist in this index.
+    scope_anchor: Option<(EntryId, PathBuf)>,
     /// The filtered traversal, when the selection needs one.
     walked: Option<Walked>,
     /// Subtree measurements, for the walk's directory predicates and, where
@@ -2449,6 +2622,8 @@ struct RootRead<'a> {
     tree_views: bool,
     /// Every entry as a row, built once when more than one unfiltered view consumes rows.
     unfiltered_rows: Option<Vec<FileRow>>,
+    /// Whether rows should compute opt-in `ignored_from` provenance.
+    include_ignored_from: bool,
 }
 
 impl<'a> RootRead<'a> {
@@ -2459,48 +2634,74 @@ impl<'a> RootRead<'a> {
         request: &Request,
         identity: NameIdentity,
     ) -> crate::Result<Self> {
-        // What this index holds is what it can be read for. Every surface validates before
-        // it scans, in the vocabulary its own caller uses; this is the library path, and the
-        // last one, so nothing produces an answer from an unvalidated request.
         request.validate_read(&Basis::held_by(index)).map_err(crate::Error::InvalidRequest)?;
+        let compiled = request.query.selection.filter.compile(
+            FilterEvaluationMode::Report,
+            index.observes_controls(),
+            index.types(),
+            identity,
+        )?;
+        Ok(Self::from_compiled(root, index, &request.query, &compiled, identity))
+    }
 
-        let query = &request.query;
+    /// Derive what a pre-validated, pre-compiled request's sections read without
+    /// recompiling `Filter` (used by `OpenedIndex::read(Report)`).
+    fn new_with_compiled(
+        root: usize,
+        index: &'a Index,
+        request: &Request,
+        compiled: &CompiledFilter,
+        identity: NameIdentity,
+    ) -> Self {
+        Self::from_compiled(root, index, &request.query, compiled, identity)
+    }
+
+    fn from_compiled(
+        root: usize,
+        index: &'a Index,
+        query: &Query,
+        compiled: &CompiledFilter,
+        identity: NameIdentity,
+    ) -> Self {
+        let scope_anchor = resolve_scope_anchor(index, compiled);
         let needs_walk = query.needs_selection_walk();
         let tree_views = query.views.iter().any(|view| query.tree_for(*view));
-        // A tree row's age needs its newest activity and whether its subtree was listed in
-        // full. Over a complete index with no scan depth every subtree is complete, so an
-        // unfiltered tree reads each row's activity from the roll-up the index maintains and
-        // takes no pass. Otherwise an unfiltered tree reads both from one pass over the
-        // index by id, which also proves which children a partial tree may hide below the
-        // share threshold. A walked tree folds activity in the walk and, where a subtree can
-        // be unlisted, reads completeness from the subtree measurements it shares with the
-        // selection predicates.
+        let collect_extensions = query.views.contains(&ViewSpec::Extensions);
         let activity = (tree_views && !needs_walk && !query_subtrees::every_subtree_listed(index))
             .then(|| query_subtrees::activity(index));
         let tree_measured = walked_tree_measured(index, query);
-        let directories = measures_subtrees(index, query)
-            .then(|| query_subtrees::measure(index, &query.selection, identity));
-        // One traversal serves every filtered view in the request.
-        let walked =
-            needs_walk.then(|| walk(index, &query.selection, identity, directories.as_ref()));
-        // Unfiltered metric and file views share one `FileRow` walk only when more than one
-        // section consumes it. A single section keeps ownership of its one traversal, so a
-        // bounded file view does not clone every path before sorting and truncating it.
-        // Summary, Tree, and Extensions keep roll-ups when unfiltered and do not consume
-        // rows.
+        let directories = (measures_subtrees(index, query) && scope_anchor.is_some()).then(|| {
+            let start = scope_anchor.clone().expect("checked present");
+            query_subtrees::measure(index, compiled, identity, start)
+        });
+        let walked = needs_walk.then(|| {
+            walk(
+                index,
+                compiled,
+                query.selection.extension_level,
+                collect_extensions,
+                query.selection.include_ignored_from,
+                identity,
+                directories.as_ref(),
+                scope_anchor.as_ref(),
+            )
+        });
         let row_consumers =
             query.views.iter().copied().filter(|view| needs_unfiltered_entry_rows(*view)).count();
-        let unfiltered_rows = (walked.is_none() && row_consumers > 1).then(|| every_entry(index));
-        Ok(Self {
+        let unfiltered_rows = (walked.is_none() && row_consumers > 1)
+            .then(|| every_entry(index, query.selection.include_ignored_from));
+        Self {
             root,
             index,
+            scope_anchor,
             walked,
             directories,
             tree_measured,
             activity,
             tree_views,
             unfiltered_rows,
-        })
+            include_ignored_from: query.selection.include_ignored_from,
+        }
     }
 
     /// Where this root's tree reads each row's newest activity and completeness, when the
@@ -2518,13 +2719,31 @@ impl<'a> RootRead<'a> {
     fn summary(&self) -> SummaryRow {
         match &self.walked {
             None => unfiltered_summary(self.index, EntryId::ROOT, Path::new("")),
-            Some(walked) => walked.summary_of(EntryId::ROOT),
+            Some(walked) => {
+                let Some((id, _)) = &self.scope_anchor else {
+                    return SummaryRow {
+                        children_complete: Some(
+                            self.index.state().coverage == crate::Coverage::Complete,
+                        ),
+                        ignored: (self.index.observes_controls()
+                            && self.index.all_controls_known())
+                        .then(IgnoredTally::default),
+                        ..SummaryRow::default()
+                    };
+                };
+                walked.summary_of(*id)
+            }
         }
     }
 
     /// The rows a flat view lists from this root.
     fn entry_rows(&self) -> Cow<'_, [FileRow]> {
-        entry_rows(self.index, self.walked.as_ref(), self.unfiltered_rows.as_deref())
+        entry_rows(
+            self.index,
+            self.walked.as_ref(),
+            self.unfiltered_rows.as_deref(),
+            self.include_ignored_from,
+        )
     }
 
     /// The files a grouped view counts from this root: what the selection admitted or
@@ -2721,7 +2940,7 @@ fn report_of(
         })
         .collect();
 
-    measure_ages(&mut sections, age_reference_ns, query.selection.time);
+    measure_ages(&mut sections, age_reference_ns, query.selection.filter.time);
     let ignore_rules =
         merge_ignore_rules(reads.iter().map(|read| read.index.control_coverage()).collect());
     let (mut notes, mut tips) = display_notes(query, content, &ignore_rules, labels);
@@ -2763,10 +2982,10 @@ fn report_of(
     // A selection by the ignored state the scan already kept narrows nothing it retained.
     if query.selection.narrows(population) {
         notes.extend(selection.note(
-            query.selection.size,
+            query.selection.filter.size,
             population,
             query.axes,
-            !query.selection.window.is_unbounded(),
+            !query.selection.filter.window.is_unbounded(),
         ));
     }
     for section in &sections {
@@ -2849,20 +3068,22 @@ fn report_of(
         omitted_views: query.omitted_views.clone(),
         root: roots.is_none().then(|| index.root_path().to_path_buf()),
         roots: roots.map(|roots| roots.as_slice().to_vec()),
-        size: query.selection.size,
-        time: query.selection.time,
+        size: query.selection.filter.size,
+        time: query.selection.filter.time,
         sort_metric: match query.selection.sort {
             Some(SortKey::Metric(name)) => Some(name),
             _ => None,
         },
         type_mix: query.selection.type_mix,
+        extension_level: query.selection.extension_level,
+        include_ignored_from: query.selection.include_ignored_from,
         analysis: merge_analysis(reads.iter().map(|read| {
             read.content(content).map(|projected| ContentReportMetadata {
                 profile: projected.identity().analysis,
                 provenance: projected.identity().record_provenance(),
             })
         })),
-        ignored_entries: query.selection.ignored,
+        ignored_entries: query.selection.filter.ignored,
         ignore_rules,
         sections,
         selection,
@@ -2985,7 +3206,7 @@ fn shows_incomplete_row_below_share(sections: &[Section], query: &Query) -> bool
     if threshold.admits(0, 1) {
         return false;
     }
-    let size = |bytes: u64, allocated: u64| match query.selection.size {
+    let size = |bytes: u64, allocated: u64| match query.selection.filter.size {
         SizeMetric::Apparent => bytes,
         SizeMetric::Allocated => allocated,
     };
@@ -3079,17 +3300,19 @@ pub(crate) fn report_summary(
         omitted_views: query.omitted_views.clone(),
         root: roots.is_none().then_some(root),
         roots: roots.map(|roots| roots.as_slice().to_vec()),
-        size: query.selection.size,
-        time: query.selection.time,
+        size: query.selection.filter.size,
+        time: query.selection.filter.time,
         sort_metric: match query.selection.sort {
             Some(SortKey::Metric(name)) => Some(name),
             _ => None,
         },
         type_mix: query.selection.type_mix,
+        extension_level: query.selection.extension_level,
+        include_ignored_from: query.selection.include_ignored_from,
         // The planner only selects this tier when no analysis was requested, so there is
         // no analyzer provenance to report.
         analysis: None,
-        ignored_entries: query.selection.ignored,
+        ignored_entries: query.selection.filter.ignored,
         ignore_rules,
         // This tier filters nothing, so what was selected is what was scanned.
         selection: SelectionCoverage {
@@ -3121,6 +3344,11 @@ struct Walked {
     /// Directories in that union or on a path to it, including empty matches.
     visible: BTreeSet<EntryId>,
     visible_files: BTreeSet<EntryId>,
+    /// Non-file leaf entries (`Symlink`, `Other`) explicitly admitted when `Filter::kinds`
+    /// names them (`U3` strict fix).
+    visible_leaves: BTreeSet<EntryId>,
+    /// Scope anchor directory this walk started from (so tree reach starts there).
+    scope_anchor: Option<EntryId>,
     /// Selected contents whose ignore classification is unavailable, by ancestor directory.
     unknown_ignored: BTreeSet<EntryId>,
     /// Files the window counted whose status change was not observed, so the change-time
@@ -3177,8 +3405,11 @@ impl Walked {
     /// unreached, so [`expand`] counts what it examined. Every entry is the child of one
     /// directory, so this never exceeds the entries a pass reads.
     fn tree_reach(&self, index: &Index) -> u64 {
+        let Some(anchor) = self.scope_anchor else {
+            return 0;
+        };
         let width = |id: EntryId| index.children_of(id).map_or(0, |children| children.len());
-        let root = if self.visible.contains(&EntryId::ROOT) { 0 } else { width(EntryId::ROOT) };
+        let root = if self.visible.contains(&anchor) { 0 } else { width(anchor) };
         let visible = self.visible.iter().map(|id| width(*id)).sum::<usize>();
         u64::try_from(root.saturating_add(visible)).unwrap_or(u64::MAX)
     }
@@ -3230,6 +3461,37 @@ impl TreeRecency<'_> {
             Self::Unfiltered(table) => table.get(id).is_some_and(|value| value.complete),
             Self::Walked { measured, .. } => {
                 measured.is_none_or(|values| values.get(&id).is_some_and(|value| value.complete))
+            }
+        }
+    }
+
+    /// Whether directory `id`'s own direct child listing was complete (excluding scan-depth
+    /// boundaries).
+    fn children_complete(self, index: &Index, id: EntryId, depth: usize) -> bool {
+        match self {
+            Self::Maintained(_) => true,
+            Self::Unfiltered(table) => table.get(id).is_some_and(|value| value.children_complete),
+            Self::Walked { measured, .. } => {
+                if let Some(values) = measured {
+                    values.get(&id).is_some_and(|value| value.children_complete)
+                } else {
+                    let listed = index.state().coverage == crate::Coverage::Complete
+                        || index.directory_complete_of(id).unwrap_or(false);
+                    let at_boundary = index.scope().max_depth.is_some_and(|limit| depth >= limit);
+                    listed && !at_boundary
+                }
+            }
+        }
+    }
+
+    /// Descendant incomplete directories beneath `id` (excluding `id` itself).
+    fn incomplete_dirs(self, index: &Index, id: EntryId) -> Option<u64> {
+        match self {
+            Self::Maintained(_) => Some(0),
+            Self::Unfiltered(table) => table.get(id).map(|value| value.incomplete_dirs),
+            Self::Walked { measured, .. } => {
+                let _ = index;
+                measured.and_then(|values| values.get(&id).map(|value| value.incomplete_dirs))
             }
         }
     }
@@ -3317,35 +3579,131 @@ struct DirectoryTally {
     newest_activity: Option<Times>,
 }
 
+/// Count descendant directories beneath `(start_id, start_depth)` whose own listing is
+/// incomplete or truncated by `max_depth`, matching `query_subtrees::activity` and `walk`.
+fn count_incomplete_dirs_below(index: &Index, start_id: EntryId, start_depth: usize) -> u64 {
+    let coverage_complete = index.state().coverage == crate::Coverage::Complete;
+    let max_depth = index.scope().max_depth;
+    let mut incomplete = 0_u64;
+    let mut stack = vec![(start_id, start_depth)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Some(children) = index.children_of(dir) else { continue };
+        for (_, child) in children {
+            if index.kind_of(child) != Some(EntryKind::Dir) {
+                continue;
+            }
+            let child_depth = depth + 1;
+            let listed = coverage_complete || index.directory_complete_of(child).unwrap_or(false);
+            let at_boundary = max_depth.is_some_and(|limit| child_depth >= limit);
+            if !listed || at_boundary {
+                incomplete += 1;
+            }
+            stack.push((child, child_depth));
+        }
+    }
+    incomplete
+}
+
 /// One directory's unfiltered totals from the roll-up state the index maintains, with its
 /// ignored share, `all` less `unignored`, when the index observed control state.
-fn unfiltered_summary(index: &Index, id: EntryId, path: &Path) -> SummaryRow {
+pub(crate) fn unfiltered_summary(index: &Index, id: EntryId, path: &Path) -> SummaryRow {
     let observed = index.observes_controls() && index.ignored_classification_complete_below(path);
+    let listed = index.state().coverage == crate::Coverage::Complete
+        || index.directory_complete_of(id).unwrap_or(false);
+    let at_boundary = index.scope().max_depth.is_some_and(|d| path.components().count() >= d);
+    let children_complete = Some(listed && !at_boundary);
     let Some((all, unignored)) = index.partition_scalars_of(id) else {
         return SummaryRow {
+            children_complete,
             ignored: observed.then(IgnoredTally::default),
             ..SummaryRow::default()
         };
     };
-    SummaryRow {
+    let mut row = SummaryRow {
+        children_complete,
         ignored: observed.then(|| IgnoredTally::between(all, unignored)),
         ..summary_from_scalars(all)
+    };
+    if index.scope().max_depth.is_some() {
+        row.incomplete_dirs = count_incomplete_dirs_below(index, id, path.components().count());
+    } else if index.state().coverage == crate::Coverage::Complete {
+        row.incomplete_dirs = 0;
+    }
+    row
+}
+
+/// Visit one regular file's extension bucket at `level` without allocating per file:
+/// `Logical` computes on the stack via `InlineExtension::logical` and `Canonical` borrows
+/// directly from the active `TypeRegistry`.
+fn with_extension_bucket<R>(
+    index: &Index,
+    child: EntryId,
+    name: &std::ffi::OsStr,
+    level: ExtensionLevel,
+    f: impl FnOnce(&str) -> R,
+) -> R {
+    match level {
+        ExtensionLevel::Raw => {
+            if let Some(bucket) = index.ext_bucket_of(child) {
+                f(bucket)
+            } else {
+                let owned = crate::classify::ext_bucket(name);
+                f(&owned)
+            }
+        }
+        ExtensionLevel::Logical => match crate::classify::InlineExtension::logical(name) {
+            Some(ext) => f(ext.as_str()),
+            None => f(crate::classify::NO_EXTENSION),
+        },
+        ExtensionLevel::Canonical => {
+            let bucket =
+                index.types().canonical_ext_str(name).unwrap_or(crate::classify::NO_EXTENSION);
+            f(bucket)
+        }
     }
 }
 
-/// Walk the retained index once, aggregating only what the selection admits.
-///
-/// Iterative rather than recursive: this engine is built for trees deep enough that a
-/// recursive post-order would exhaust the stack.
+/// Derive one child's opt-in `ignored_from` state in O(1) from its parent directory's
+/// propagated state during a top-down traversal.
+fn child_ignored_from(
+    index: &Index,
+    parent_state: crate::IgnoredFrom,
+    children_known: bool,
+    child: EntryId,
+    child_depth: u32,
+) -> crate::IgnoredFrom {
+    match parent_state {
+        crate::IgnoredFrom::Depth(depth) => crate::IgnoredFrom::Depth(depth),
+        crate::IgnoredFrom::Unknown => crate::IgnoredFrom::Unknown,
+        crate::IgnoredFrom::NotIgnored => {
+            if !children_known {
+                crate::IgnoredFrom::Unknown
+            } else if index.entry_ignored(child) == Some(true) {
+                crate::IgnoredFrom::Depth(child_depth)
+            } else {
+                crate::IgnoredFrom::NotIgnored
+            }
+        }
+    }
+}
+
+/// Walk the retained index once from `scope_anchor`, aggregating only what `compiled`
+/// admits.
+#[allow(clippy::too_many_arguments)]
 fn walk(
     index: &Index,
-    selection: &Selection,
+    compiled: &CompiledFilter,
+    extension_level: ExtensionLevel,
+    collect_extensions: bool,
+    include_ignored_from: bool,
     identity: NameIdentity,
     directories: Option<&BTreeMap<EntryId, query_subtrees::SubtreeValues>>,
+    scope_anchor: Option<&(EntryId, PathBuf)>,
 ) -> Walked {
     debug_assert!(!index.is_folded(), "a folded index keeps too few files to be filtered");
     let observed = index.observes_controls();
-    let unfiltered = selection.is_unfiltered();
+    let filter = compiled.filter();
+    let unfiltered = compiled.is_unfiltered();
     let mut walked = Walked {
         observed,
         per_directory: BTreeMap::new(),
@@ -3355,42 +3713,148 @@ fn walk(
         members: Vec::new(),
         visible: BTreeSet::new(),
         visible_files: BTreeSet::new(),
+        visible_leaves: BTreeSet::new(),
+        scope_anchor: scope_anchor.map(|(id, _)| *id),
         unknown_ignored: BTreeSet::new(),
         timed_by_modification: 0,
         unjudged_members_timed_by_modification: 0,
     };
-    // No entry of an index that read no rule can be shown to be ignored or not, so
-    // `report_in` refuses a selection by ignored state before it reaches this walk.
+    let Some((start_id, start_path)) = scope_anchor else {
+        return walked;
+    };
+    let start_id = *start_id;
+    if start_id != EntryId::ROOT && compiled.has_excluded_ancestor_or_self_native(start_path) {
+        return walked;
+    }
     debug_assert!(
-        observed || selection.ignored == IgnoredEntries::Include,
+        observed || filter.ignored == IgnoredEntries::Include,
         "a selection by ignored state over an unobserving index is refused before the walk"
     );
 
-    // A file with no observed status change is timed by modification on the change-time
-    // clock, and a window counts it in the note only when the rest of the selection admits
-    // it; one a size, kind, or pattern refuses anyway was not decided by its time.
-    let unwindowed = (selection.time == TimeBasis::Changed && !selection.window.is_unbounded())
-        .then(|| Selection { window: TimeWindow::default(), ..selection.clone() });
+    let covers_subtree = compiled.directory_metrics() == DirectoryMetricBasis::Subtree;
+    let requires_complete_subtree = !filter.window.is_unbounded() || filter.max_size.is_some();
+    let unwindowed = (filter.time == TimeBasis::Changed && !filter.window.is_unbounded())
+        .then(|| compiled.without_window());
+    let start_portable = if identity == NameIdentity::Portable {
+        crate::path_identity::portable_path(start_path).into_string()
+    } else {
+        String::new()
+    };
+    let start_ignored_from = if !include_ignored_from {
+        crate::IgnoredFrom::Unknown
+    } else if start_id == EntryId::ROOT {
+        if observed { crate::IgnoredFrom::NotIgnored } else { crate::IgnoredFrom::Unknown }
+    } else {
+        index.ignored_from_of(start_id)
+    };
+    let start_child_depth = u32::try_from(start_path.components().count()).unwrap_or(u32::MAX);
 
-    // (id, native path, portable path, post-order, covered by a selected ancestor, own
-    // time when counted)
-    //
-    // A directory's own time rides on its frame rather than being folded into its entry
-    // when its parent counts it: the post-order visit adds it, with no lookup of its own.
-    // The root's frame carries none, as the root is a traversal boundary. The portable
-    // path is kept only where the selection reads it, so a child's is its parent's plus
-    // one escaped name rather than its whole path escaped again; a post-order frame needs
-    // neither path.
-    let mut stack = vec![(EntryId::ROOT, PathBuf::new(), String::new(), false, false, None)];
-    // Each child's paths are spelled into these and copied out only where a row or a
-    // frame keeps them, so an entry the walk looks at and leaves costs no allocation.
+    let mut covered_start = false;
+    let mut start_own_time: Option<Times> = None;
+    if start_id != EntryId::ROOT
+        && compiled.subtree_include_self()
+        && let Some(attrs) = index.attrs_of(start_id)
+    {
+        let classification = index.ignored_classification(start_path);
+        let ignored = classification.unwrap_or(false);
+        let classification_admitted =
+            classification.is_some() || filter.ignored == IgnoredEntries::Include;
+        let mut measured = *attrs;
+        let mut times = attrs.times();
+        let subtree = covers_subtree
+            .then(|| directories.and_then(|values| values.get(&start_id)).copied())
+            .flatten();
+        if let Some(subtree) = subtree {
+            measured.size = subtree.bytes;
+            measured.allocated = subtree.allocated;
+            times = subtree.times;
+        }
+        let relative = if identity == NameIdentity::Portable {
+            Path::new(&start_portable)
+        } else {
+            start_path.as_path()
+        };
+        let (pruned, matches) = query_subtrees::with_spelled_candidate(
+            relative,
+            EntryKind::Dir,
+            measured,
+            times,
+            ignored,
+            |candidate| {
+                (
+                    query_subtrees::pruned(compiled, &candidate),
+                    compiled.admits_with_native_name(
+                        &candidate,
+                        index.name_of(start_id),
+                        index.types(),
+                    ),
+                )
+            },
+        );
+        if pruned {
+            return walked;
+        }
+        let matches = matches
+            && classification_admitted
+            && (!requires_complete_subtree || subtree.is_none_or(|subtree| subtree.complete));
+        if matches {
+            covered_start = covers_subtree;
+            start_own_time = Some(attrs.times());
+            let ignored_from = include_ignored_from.then_some(start_ignored_from);
+            walked.rows.push(FileRow {
+                root: 0,
+                path: start_path.clone(),
+                kind: EntryKind::Dir,
+                bytes: measured.size,
+                allocated: measured.allocated,
+                times,
+                status_observed: true,
+                files: subtree.map(|subtree| subtree.files),
+                dirs: subtree.map(|subtree| subtree.dirs),
+                complete: subtree.map(|subtree| subtree.complete),
+                age_ns: None,
+                ignored: classification,
+                ignored_from: CompactIgnoredFrom::encode(ignored_from),
+                sort_value: None,
+                classification: None,
+                measures: None,
+            });
+            walked.visible.insert(start_id);
+            let own = &mut walked.per_directory.entry(start_id).or_default().summary;
+            own.dirs += 1;
+            if classification == Some(true) {
+                own.ignored.get_or_insert_with(IgnoredTally::default).dirs += 1;
+            } else if observed && classification.is_none() {
+                walked.unknown_ignored.insert(start_id);
+            }
+        }
+    }
+
+    let coverage_complete = index.state().coverage == crate::Coverage::Complete;
+    let max_depth = index.scope().max_depth;
+    let mut stack = vec![(
+        start_id,
+        start_path.clone(),
+        start_portable,
+        false,
+        covered_start,
+        start_own_time,
+        start_ignored_from,
+        start_child_depth,
+    )];
     let (mut native, mut portable) = (PathBuf::new(), String::new());
-    while let Some((id, path, portable_directory, expanded, covered, own_time)) = stack.pop() {
+    while let Some((
+        id,
+        path,
+        portable_directory,
+        expanded,
+        covered,
+        own_time,
+        dir_ignored_from,
+        child_depth,
+    )) = stack.pop()
+    {
         if expanded {
-            // Post-order: every child has finished, so fold their totals into this one.
-            // `total` already carries this directory's own admitted files and admitted
-            // directory children, both tallied in the pre-order pass below; what is left
-            // is to add what each child subtree found deeper down.
             let mut total = walked.per_directory.remove(&id).unwrap_or_default();
             total.newest_activity = newer_times(total.newest_activity, own_time);
             if let Some(children) = index.children_of(id) {
@@ -3398,6 +3862,9 @@ fn walk(
                     if let Some(sub) = walked.per_directory.get(&child) {
                         let sub = *sub;
                         merge_summary(&mut total.summary, &sub.summary);
+                        if sub.summary.children_complete == Some(false) {
+                            total.summary.incomplete_dirs += 1;
+                        }
                         total.newest_activity =
                             newer_times(total.newest_activity, sub.newest_activity);
                         if walked.unknown_ignored.contains(&child) {
@@ -3406,23 +3873,35 @@ fn walk(
                     }
                 }
             }
-            if total.summary.files > 0 || total.summary.dirs > 0 {
+            if total.summary.files > 0
+                || total.summary.dirs > 0
+                || total.summary.symlinks > 0
+                || total.summary.others > 0
+            {
                 walked.visible.insert(id);
             }
             walked.per_directory.insert(id, total);
             continue;
         }
 
-        stack.push((id, PathBuf::new(), String::new(), true, covered, own_time));
+        let listed = coverage_complete || index.directory_complete_of(id).unwrap_or(false);
+        let at_boundary = max_depth.is_some_and(|depth| path.components().count() >= depth);
+        walked.per_directory.entry(id).or_default().summary.children_complete =
+            Some(listed && !at_boundary);
+        stack.push((
+            id,
+            PathBuf::new(),
+            String::new(),
+            true,
+            covered,
+            own_time,
+            dir_ignored_from,
+            child_depth,
+        ));
         let Some(children) = index.children_of(id) else {
             continue;
         };
-        // Whether a child's ignore classification is known depends on its directory alone
-        // ([`Index::ignored_classification_of`]), so it is asked once here, not per child.
         let children_known = index.children_classification_known(&path);
-        // An unfiltered walk can be requested solely by a neighboring flat view.
-        // Its summaries carry the same control coverage as retained subtree rollups,
-        // even when a refused or unreadable rule governs an empty directory.
         if unfiltered && observed && !children_known {
             walked.unknown_ignored.insert(id);
         }
@@ -3443,13 +3922,13 @@ fn walk(
             let classification = if children_known { index.entry_ignored(child) } else { None };
             let ignored = classification.unwrap_or(false);
             let classification_admitted =
-                classification.is_some() || selection.ignored == IgnoredEntries::Include;
+                classification.is_some() || filter.ignored == IgnoredEntries::Include;
             let mut measured = *attrs;
             let mut times = attrs.times();
-            // A directory's times are maxima over its subtree, so its own status change is
-            // not what it reports; every other entry's is, a symlink's as a file's.
             let status_observed = kind == EntryKind::Dir || attrs.change_time_ns().is_some();
-            let subtree = directories.and_then(|values| values.get(&child)).copied();
+            let subtree = covers_subtree
+                .then(|| directories.and_then(|values| values.get(&child)).copied())
+                .flatten();
             if let Some(subtree) = subtree {
                 measured.size = subtree.bytes;
                 measured.allocated = subtree.allocated;
@@ -3465,11 +3944,13 @@ fn walk(
                 ignored,
                 |candidate| {
                     (
-                        query_subtrees::pruned(selection, &candidate),
-                        selection.admits(&candidate),
+                        query_subtrees::pruned(compiled, &candidate),
+                        compiled.admits_with_native_name(&candidate, Some(name), index.types()),
                         kind == EntryKind::File
                             && !status_observed
-                            && unwindowed.as_ref().is_some_and(|rest| rest.admits(&candidate)),
+                            && unwindowed.as_ref().is_some_and(|rest| {
+                                rest.admits_with_native_name(&candidate, Some(name), index.types())
+                            }),
                     )
                 },
             );
@@ -3479,21 +3960,16 @@ fn walk(
             if timed_by_modification && classification_admitted {
                 walked.timed_by_modification += 1;
             }
-            // An incomplete subtree's newest activity is a lower bound, not an age, so no
-            // time bound, by modification or by change, can be shown to hold for it:
-            // `before` could be disproved by any unlisted descendant, and `since`, which a
-            // lower bound could prove, is held to the same rule so that a row's presence
-            // under a time filter always means the filter was decided on a complete
-            // measurement. A size bound still matches, since a lower bound at or above the
-            // minimum proves the true size is.
-            let time_bounded = !selection.window.is_unbounded();
             let matches = matches
                 && classification_admitted
-                && (!time_bounded || subtree.is_none_or(|subtree| subtree.complete));
-            let counted = matches
-                || (covered && classification_admitted && selection.ignored.admits(ignored));
-            // Built only for an entry that is listed or is a member, the two places a row is
-            // kept.
+                && (!requires_complete_subtree || subtree.is_none_or(|subtree| subtree.complete));
+            let counted =
+                matches || (covered && classification_admitted && filter.ignored.admits(ignored));
+            let next_ignored_from = if include_ignored_from {
+                child_ignored_from(index, dir_ignored_from, children_known, child, child_depth)
+            } else {
+                crate::IgnoredFrom::Unknown
+            };
             let row = (matches || (counted && kind == EntryKind::File)).then(|| FileRow {
                 root: 0,
                 path: native.clone(),
@@ -3507,6 +3983,9 @@ fn walk(
                 complete: subtree.map(|subtree| subtree.complete),
                 age_ns: None,
                 ignored: classification,
+                ignored_from: CompactIgnoredFrom::encode(
+                    include_ignored_from.then_some(next_ignored_from),
+                ),
                 sort_value: None,
                 classification: None,
                 measures: None,
@@ -3519,7 +3998,7 @@ fn walk(
                     walked.unknown_ignored.insert(id);
                 }
                 if kind == EntryKind::File {
-                    if selection.time == TimeBasis::Changed
+                    if filter.time == TimeBasis::Changed
                         && !status_observed
                         && !timed_by_modification
                     {
@@ -3529,48 +4008,52 @@ fn walk(
                     walked.visible_files.insert(child);
                 } else if kind == EntryKind::Dir {
                     walked.visible.insert(child);
+                } else if !filter.kinds.is_empty() && filter.kinds.contains(&kind) {
+                    walked.visible_leaves.insert(child);
                 }
 
                 let tally = walked.per_directory.entry(id).or_default();
-                // Every counted entry is activity in its directory's row, whatever its
-                // kind; a directory's own time is added by its own post-order visit.
                 if kind != EntryKind::Dir {
                     tally.newest_activity = newer_times(tally.newest_activity, Some(attrs.times()));
                 }
-                if kind == EntryKind::File {
-                    let own = &mut tally.summary;
-                    own.files += 1;
-                    own.bytes += attrs.size;
-                    own.allocated += attrs.allocated;
-                    own.newest_file = newer_times(own.newest_file, Some(attrs.times()));
-                    // The bucket the index interned for this file when it retained it, from
-                    // the same name bytes, so the fast tier and this one file a name that
-                    // is not valid UTF-8 under one label; derived again only for a file
-                    // the index kept no bucket for.
-                    let bucket = index.ext_bucket_of(child).map_or_else(
-                        || Cow::Owned(crate::classify::ext_bucket(name)),
-                        Cow::Borrowed,
-                    );
-                    if ignored {
-                        own.ignored.get_or_insert_with(IgnoredTally::default).add(IgnoredTally {
-                            files: 1,
-                            dirs: 0,
-                            bytes: attrs.size,
-                            allocated: attrs.allocated,
-                        });
-                        add_to_ext_tally(&mut walked.ignored_by_ext, &bucket, attrs);
+                match kind {
+                    EntryKind::File => {
+                        let own = &mut tally.summary;
+                        own.files += 1;
+                        own.bytes += attrs.size;
+                        own.allocated += attrs.allocated;
+                        own.newest_file = newer_times(own.newest_file, Some(attrs.times()));
+                        if ignored {
+                            own.ignored.get_or_insert_with(IgnoredTally::default).add(
+                                IgnoredTally {
+                                    files: 1,
+                                    dirs: 0,
+                                    bytes: attrs.size,
+                                    allocated: attrs.allocated,
+                                },
+                            );
+                        }
+                        if collect_extensions {
+                            with_extension_bucket(index, child, name, extension_level, |bucket| {
+                                if ignored {
+                                    add_to_ext_tally(&mut walked.ignored_by_ext, bucket, attrs);
+                                }
+                                add_to_ext_tally(&mut walked.by_ext, bucket, attrs);
+                            });
+                        }
                     }
-                    add_to_ext_tally(&mut walked.by_ext, &bucket, attrs);
-                } else if kind == EntryKind::Dir {
-                    // Tallied here, beside the file case, rather than in the post-order
-                    // fold: the fold sees every directory the walk descended into, and
-                    // counting there reported directories the selection had rejected.
-                    // `--kind file` answered "6 files, 3 directories", and a summary
-                    // disagreed with the files view over the very same query.
-                    let own = &mut tally.summary;
-                    own.dirs += 1;
-                    if ignored {
-                        own.ignored.get_or_insert_with(IgnoredTally::default).dirs += 1;
+                    EntryKind::Dir => {
+                        let own = &mut tally.summary;
+                        own.dirs += 1;
+                        if ignored {
+                            own.ignored.get_or_insert_with(IgnoredTally::default).dirs += 1;
+                        }
+                    }
+                    EntryKind::Symlink => {
+                        tally.summary.symlinks += 1;
+                    }
+                    EntryKind::Other => {
+                        tally.summary.others += 1;
                     }
                 }
             }
@@ -3587,8 +4070,10 @@ fn walk(
                     native.clone(),
                     portable_child,
                     false,
-                    covered || matches,
+                    covered || (covers_subtree && matches),
                     own_time,
+                    next_ignored_from,
+                    child_depth.saturating_add(1),
                 ));
             }
         }
@@ -3614,6 +4099,9 @@ fn add_to_ext_tally(tallies: &mut BTreeMap<String, ExtTally>, bucket: &str, attr
 fn merge_summary(into: &mut SummaryRow, from: &SummaryRow) {
     into.files += from.files;
     into.dirs += from.dirs;
+    into.symlinks += from.symlinks;
+    into.others += from.others;
+    into.incomplete_dirs += from.incomplete_dirs;
     into.bytes += from.bytes;
     into.allocated += from.allocated;
     into.newest_file = newer_times(into.newest_file, from.newest_file);
@@ -3648,11 +4136,12 @@ fn entry_rows<'a>(
     index: &Index,
     walked: Option<&'a Walked>,
     unfiltered_rows: Option<&'a [FileRow]>,
+    include_ignored_from: bool,
 ) -> Cow<'a, [FileRow]> {
     match (walked, unfiltered_rows) {
         (Some(walked), _) => Cow::Borrowed(&walked.rows),
         (None, Some(rows)) => Cow::Borrowed(rows),
-        (None, None) => Cow::Owned(every_entry(index)),
+        (None, None) => Cow::Owned(every_entry(index, include_ignored_from)),
     }
 }
 
@@ -3710,12 +4199,9 @@ fn build_section(
         ViewSpec::Code => Section::Code(Box::new(code_overview(reads, query, content))),
         ViewSpec::Summary => Section::Summary(sum_roots(reads.iter().map(RootRead::summary))),
         ViewSpec::Ages => {
-            // The same files `summary` counts, so the bands partition its totals: what a
-            // filtering selection admitted or covers, and otherwise every regular file,
-            // read from the index by id, since banding reads no path (review F5 on #209).
             use crate::query::query_ages::{AgeCounter, AgedFile, each_file};
             let observed = reads.iter().all(|read| read.index.observes_controls());
-            let mut ages = AgeCounter::new(now_ns, query.selection.time, observed);
+            let mut ages = AgeCounter::new(now_ns, query.selection.filter.time, observed);
             for read in reads {
                 match &read.walked {
                     Some(walked) => walked
@@ -3749,7 +4235,12 @@ fn build_section(
         }
         ViewSpec::Extensions => {
             let (rows, total, share_omitted) = extension_rows(reads, query);
-            Section::Extensions { rows, total, share_omitted }
+            Section::Extensions {
+                level: query.selection.extension_level,
+                rows,
+                total,
+                share_omitted,
+            }
         }
         ViewSpec::Types | ViewSpec::Families | ViewSpec::Languages | ViewSpec::Documents => {
             Section::Metrics {
@@ -3790,6 +4281,14 @@ fn sum_roots(rows: impl IntoIterator<Item = SummaryRow>) -> SummaryRow {
     for row in rows {
         total.files += row.files;
         total.dirs += row.dirs;
+        total.symlinks += row.symlinks;
+        total.others += row.others;
+        total.incomplete_dirs += row.incomplete_dirs;
+        total.children_complete = match (total.children_complete, row.children_complete) {
+            (Some(a), Some(b)) => Some(a && b),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        };
         total.bytes += row.bytes;
         total.allocated += row.allocated;
         total.newest_file = newer_times(total.newest_file, row.newest_file);
@@ -3806,6 +4305,10 @@ fn summary_from_scalars(rollup: RollUpScalars) -> SummaryRow {
     SummaryRow {
         files: rollup.files,
         dirs: rollup.dirs,
+        symlinks: rollup.symlinks,
+        others: rollup.others,
+        incomplete_dirs: rollup.incomplete_dirs,
+        children_complete: None,
         bytes: rollup.bytes,
         allocated: rollup.allocated,
         ignored: None,
@@ -3845,30 +4348,57 @@ struct ExtensionTallies {
 }
 
 impl ExtensionTallies {
-    /// What one root's selection counts, by extension.
-    fn of(read: &RootRead<'_>) -> Self {
+    /// What one root's selection counts, by extension at `level`.
+    fn of(read: &RootRead<'_>, level: ExtensionLevel) -> Self {
         let index = read.index;
         debug_assert!(!index.is_folded(), "a folded index keeps no extension tallies (H176)");
-        // Extension partitions cannot attribute an unknown member to one bucket from the
-        // roll-up alone, so withhold their ignored subtotals until the scope is known.
         let observed = match &read.walked {
-            Some(walked) => walked.observed && !walked.unknown_ignored.contains(&EntryId::ROOT),
+            Some(walked) => {
+                let anchor = walked.scope_anchor.unwrap_or(EntryId::ROOT);
+                walked.observed && !walked.unknown_ignored.contains(&anchor)
+            }
             None => {
                 index.observes_controls()
                     && index.ignored_classification_complete_below(Path::new(""))
             }
         };
         let (all, ignored) = match &read.walked {
-            None => match index.partition_total() {
+            None if level == ExtensionLevel::Raw => match index.partition_total() {
                 Ok(partitions) => {
                     let ignored =
                         ignored_by_extension(&partitions.all.by_ext, &partitions.unignored.by_ext);
                     (partitions.all.by_ext, ignored)
                 }
-                // An index that observed no control state has no unignored partition to
-                // subtract, and its rows carry no ignored share.
                 Err(_not_observed) => (index.total().by_ext, BTreeMap::new()),
             },
+            None => {
+                let mut all = BTreeMap::new();
+                let mut ignored = BTreeMap::new();
+                let mut stack = vec![EntryId::ROOT];
+                while let Some(dir) = stack.pop() {
+                    let Some(children) = index.children_of(dir) else { continue };
+                    for (name, child) in children {
+                        let (Some(kind), Some(attrs)) =
+                            (index.kind_of(child), index.attrs_of(child))
+                        else {
+                            continue;
+                        };
+                        match kind {
+                            EntryKind::Dir => stack.push(child),
+                            EntryKind::File => {
+                                with_extension_bucket(index, child, name, level, |bucket| {
+                                    add_to_ext_tally(&mut all, bucket, attrs);
+                                    if observed && index.entry_ignored(child) == Some(true) {
+                                        add_to_ext_tally(&mut ignored, bucket, attrs);
+                                    }
+                                });
+                            }
+                            EntryKind::Symlink | EntryKind::Other => {}
+                        }
+                    }
+                }
+                (all, ignored)
+            }
             Some(walked) => (walked.by_ext.clone(), walked.ignored_by_ext.clone()),
         };
         Self { all, ignored, observed }
@@ -3893,7 +4423,8 @@ impl ExtensionTallies {
 
 /// Rows for the types view, over every root.
 fn extension_rows(reads: &[RootRead<'_>], query: &Query) -> (Vec<TypeRow>, usize, usize) {
-    let mut tallies = reads.iter().map(ExtensionTallies::of);
+    let level = query.selection.extension_level;
+    let mut tallies = reads.iter().map(|read| ExtensionTallies::of(read, level));
     let mut merged = tallies.next().expect("a report reads at least one root");
     for other in tallies {
         merged.absorb(other);
@@ -3922,13 +4453,13 @@ fn extension_rows(reads: &[RootRead<'_>], query: &Query) -> (Vec<TypeRow>, usize
     let before_share = rows.len();
     if let Some(threshold) = &query.selection.min_share {
         let root = sum_roots(reads.iter().map(RootRead::summary));
-        let denominator = match query.selection.size {
+        let denominator = match query.selection.filter.size {
             SizeMetric::Apparent => root.bytes,
             SizeMetric::Allocated => root.allocated,
         };
         rows.retain(|row| {
             threshold.admits(
-                match query.selection.size {
+                match query.selection.filter.size {
                     SizeMetric::Apparent => row.bytes,
                     SizeMetric::Allocated => row.allocated,
                 },
@@ -4227,7 +4758,7 @@ impl MetricAccumulator {
                 total.documentation_files.saturating_add(row.documentation_files);
         }
         total.finish_derived_metrics();
-        let byte_share_metric = match query.selection.size {
+        let byte_share_metric = match query.selection.filter.size {
             SizeMetric::Apparent => ShareMetric::ApparentBytes,
             SizeMetric::Allocated => ShareMetric::AllocatedBytes,
         };
@@ -4311,7 +4842,7 @@ fn code_overview(reads: &[RootRead<'_>], query: &Query, content: AnalysisSet) ->
 
     // The roots share one scope, so either every index observed control state or none
     // did; requiring all of them keeps the split honest if that ever changed.
-    let split = query.selection.ignored == IgnoredEntries::Include
+    let split = query.selection.filter.ignored == IgnoredEntries::Include
         && reads.iter().all(|read| read.index.observes_controls());
     let sort_key = query.selection.sort.unwrap_or(SortKey::Metric("code_lines"));
     let sort_metric = match sort_key {
@@ -4319,7 +4850,7 @@ fn code_overview(reads: &[RootRead<'_>], query: &Query, content: AnalysisSet) ->
         _ => None,
     };
     let mut overview = CodeOverview {
-        population: query.selection.ignored,
+        population: query.selection.filter.ignored,
         selected: CodeTally::default(),
         non_ignored: split.then(CodeTally::default),
         ignored: split.then(CodeTally::default),
@@ -4400,7 +4931,7 @@ fn code_overview(reads: &[RootRead<'_>], query: &Query, content: AnalysisSet) ->
         let right_facts = &sort_facts[&right.language];
         let ordering = match sort_key {
             SortKey::Size => {
-                let value = |facts: &SortFacts| match query.selection.size {
+                let value = |facts: &SortFacts| match query.selection.filter.size {
                     SizeMetric::Apparent => facts.apparent,
                     SizeMetric::Allocated => facts.allocated,
                 };
@@ -4409,7 +4940,7 @@ fn code_overview(reads: &[RootRead<'_>], query: &Query, content: AnalysisSet) ->
             SortKey::Count => right.selected.source_files.cmp(&left.selected.source_files),
             SortKey::Time => {
                 let at = |facts: &SortFacts| {
-                    facts.newest_file.map(|times| times.get(query.selection.time))
+                    facts.newest_file.map(|times| times.get(query.selection.filter.time))
                 };
                 at(right_facts).cmp(&at(left_facts))
             }
@@ -5144,11 +5675,17 @@ fn metric_sort_values(
 }
 
 /// Every entry in the index, for an unfiltered files view.
-fn every_entry(index: &Index) -> Vec<FileRow> {
+fn every_entry(index: &Index, include_ignored_from: bool) -> Vec<FileRow> {
     debug_assert!(!index.is_folded(), "a folded index keeps too few files to list");
+    let root_ignored_from = if include_ignored_from && index.observes_controls() {
+        crate::IgnoredFrom::NotIgnored
+    } else {
+        crate::IgnoredFrom::Unknown
+    };
     let mut rows = Vec::new();
-    let mut stack: Vec<(EntryId, PathBuf)> = vec![(EntryId::ROOT, PathBuf::new())];
-    while let Some((id, path)) = stack.pop() {
+    let mut stack: Vec<(EntryId, PathBuf, crate::IgnoredFrom, u32)> =
+        vec![(EntryId::ROOT, PathBuf::new(), root_ignored_from, 0)];
+    while let Some((id, path, dir_ignored_from, child_depth)) = stack.pop() {
         let Some(children) = index.children_of(id) else {
             continue;
         };
@@ -5158,10 +5695,15 @@ fn every_entry(index: &Index) -> Vec<FileRow> {
             let (Some(kind), Some(attrs)) = (index.kind_of(child), index.attrs_of(child)) else {
                 continue;
             };
+            let next_ignored_from = if include_ignored_from {
+                child_ignored_from(index, dir_ignored_from, children_known, child, child_depth)
+            } else {
+                crate::IgnoredFrom::Unknown
+            };
             let child_path = path.join(name);
             let row_path = if kind == EntryKind::Dir {
                 let cloned = child_path.clone();
-                stack.push((child, child_path));
+                stack.push((child, child_path, next_ignored_from, child_depth.saturating_add(1)));
                 cloned
             } else {
                 child_path
@@ -5179,6 +5721,9 @@ fn every_entry(index: &Index) -> Vec<FileRow> {
                 complete: None,
                 age_ns: None,
                 ignored: if children_known { index.entry_ignored(child) } else { None },
+                ignored_from: CompactIgnoredFrom::encode(
+                    include_ignored_from.then_some(next_ignored_from),
+                ),
                 sort_value: None,
                 classification: None,
                 measures: None,
@@ -5200,8 +5745,14 @@ fn tree_section(
 ) -> (Option<TreeNode>, Vec<TreeOmission>) {
     debug_assert_eq!(reads.len(), 1, "several roots' trees assemble once the section has a total");
     let read = &reads[0];
+    let Some((start_id, start_path)) = &read.scope_anchor else {
+        return (None, Vec::new());
+    };
     let recency = read.recency().expect("a tree view reads recency from its pass or its walk");
-    let mut root = tree_root(read, recency, ".".to_string());
+    let root_name = start_path
+        .file_name()
+        .map_or_else(|| ".".to_string(), |n| n.to_string_lossy().into_owned());
+    let mut root = tree_root(read, recency, *start_id, start_path, root_name);
     let mut top = Vec::new();
     let limit = query.limit_for(ViewSpec::Tree);
     if limit == Bound::Limit(0) {
@@ -5209,7 +5760,7 @@ fn tree_section(
         debug_assert!(kept.is_empty(), "a zero row cap keeps no root");
         return (None, top);
     }
-    let grand = match query.selection.size {
+    let grand = match query.selection.filter.size {
         SizeMetric::Apparent => root.bytes,
         SizeMetric::Allocated => root.allocated,
     };
@@ -5221,7 +5772,8 @@ fn tree_section(
     let members = tree_members(read, query, measuring);
     let metric_values = tree_metric_values(read.index, query, content, members.as_deref());
     let walked = read.walked.as_ref();
-    let children = expand(read.index, query, walked, &metric_values, recency, grand, &mut root);
+    let children =
+        expand(read.index, query, walked, &metric_values, recency, grand, *start_id, &mut root);
     *examined = examined.saturating_add(children);
     if let Some(cap) = limit.limit() {
         root = cap_tree_forest(vec![(root, read.listed_in_full())], cap, &mut top)
@@ -5252,20 +5804,21 @@ fn root_trees(
     examined: &mut u64,
 ) -> (RootTrees, Vec<TreeOmission>) {
     let summary = sum_roots(reads.iter().map(RootRead::summary));
-    let grand = match query.selection.size {
+    let grand = match query.selection.filter.size {
         SizeMetric::Apparent => summary.bytes,
         SizeMetric::Allocated => summary.allocated,
     };
     let limit = query.limit_for(ViewSpec::Tree);
     let requested_measuring = RowMeasuring::for_request(content, query.selection.type_mix);
     let measuring = requested_measuring.filter(|_| include_row_measures);
-    let mut rows: Vec<(TreeNode, usize)> = reads
+    let mut rows: Vec<(TreeNode, usize, EntryId)> = reads
         .iter()
-        .map(|read| {
+        .filter_map(|read| {
+            let (start_id, start_path) = read.scope_anchor.as_ref()?;
             let recency =
                 read.recency().expect("a tree view reads recency from its pass or its walk");
             let label = labels[read.root].label.to_string_lossy().into_owned();
-            (tree_root(read, recency, label), read.root)
+            Some((tree_root(read, recency, *start_id, start_path, label), read.root, *start_id))
         })
         .collect();
     sort_rows_by(
@@ -5273,17 +5826,17 @@ fn root_trees(
         query,
         ViewSpec::Tree,
         SortAccessors {
-            size: |(row, _): &(TreeNode, usize), metric| match metric {
+            size: |(row, _, _): &(TreeNode, usize, EntryId), metric| match metric {
                 SizeMetric::Apparent => row.bytes,
                 SizeMetric::Allocated => row.allocated,
             },
-            count: |(row, _): &(TreeNode, usize)| row.files,
-            time: |(row, _): &(TreeNode, usize)| row.time,
-            name: borrowed_name(|(row, _): &(TreeNode, usize)| {
+            count: |(row, _, _): &(TreeNode, usize, EntryId)| row.files,
+            time: |(row, _, _): &(TreeNode, usize, EntryId)| row.time,
+            name: borrowed_name(|(row, _, _): &(TreeNode, usize, EntryId)| {
                 std::borrow::Cow::Borrowed(row.name.as_str())
             }),
-            content_metric: |_: &(TreeNode, usize), _: &MetricDef| None,
-            rank: |_: &(TreeNode, usize)| 0,
+            content_metric: |_: &(TreeNode, usize, EntryId), _: &MetricDef| None,
+            rank: |_: &(TreeNode, usize, EntryId)| 0,
         },
     );
     let total = TreeTotal {
@@ -5291,10 +5844,14 @@ fn root_trees(
         allocated: summary.allocated,
         files: summary.files,
         dirs: summary.dirs,
+        symlinks: summary.symlinks,
+        others: summary.others,
+        incomplete_dirs: summary.incomplete_dirs,
         ignored: summary.ignored,
         newest_file: summary.newest_file,
-        time: rows.iter().fold(None, |newest, (row, _)| newer_times(newest, row.time)),
-        complete: rows.iter().all(|(row, _)| row.complete == Some(true)),
+        time: rows.iter().fold(None, |newest, (row, _, _)| newer_times(newest, row.time)),
+        complete: rows.iter().all(|(row, _, _)| row.complete == Some(true)),
+        children_complete: rows.iter().all(|(row, _, _)| row.children_complete == Some(true)),
         age_ns: None,
     };
     // The total takes one row. Each root spends the rest of the budget in
@@ -5303,7 +5860,7 @@ fn root_trees(
     let total = (limit != Bound::Limit(0)).then_some(total);
     let mut top = Vec::new();
     let mut trees = Vec::new();
-    for (mut node, root) in rows {
+    for (mut node, root, start_id) in rows {
         let read = &reads[root];
         let members = if remaining == Some(0) {
             None
@@ -5319,6 +5876,7 @@ fn root_trees(
                 &metric_values,
                 recency,
                 grand,
+                start_id,
                 &mut node,
             );
             *examined = examined.saturating_add(children);
@@ -5346,21 +5904,36 @@ fn root_trees(
 
 /// One root's tree row, before its children: the root's totals under the selection, its
 /// newest activity, and whether it was listed in full.
-fn tree_root(read: &RootRead<'_>, recency: TreeRecency<'_>, name: String) -> TreeNode {
+fn tree_root(
+    read: &RootRead<'_>,
+    recency: TreeRecency<'_>,
+    start_id: EntryId,
+    start_path: &Path,
+    name: String,
+) -> TreeNode {
     let summary = read.summary();
+    let incomplete_dirs =
+        recency.incomplete_dirs(read.index, start_id).unwrap_or(summary.incomplete_dirs);
+    let children_complete =
+        Some(recency.children_complete(read.index, start_id, start_path.components().count()));
     TreeNode {
-        path: PathBuf::new(),
+        path: start_path.to_path_buf(),
         name,
         kind: EntryKind::Dir,
-        entry_ignored: read.index.ignored_classification_of(Path::new(""), EntryId::ROOT),
+        entry_ignored: read.index.ignored_classification_of(start_path, start_id),
+        ignored_from: read.include_ignored_from.then(|| read.index.ignored_from_of(start_id)),
         bytes: summary.bytes,
         allocated: summary.allocated,
         files: summary.files,
         dirs: summary.dirs,
+        symlinks: summary.symlinks,
+        others: summary.others,
+        incomplete_dirs,
         ignored: summary.ignored,
         newest_file: summary.newest_file,
-        time: recency.activity(EntryId::ROOT),
-        complete: Some(recency.complete(EntryId::ROOT)),
+        time: recency.activity(start_id),
+        complete: Some(recency.complete(start_id)),
+        children_complete,
         age_ns: None,
         classification: None,
         measures: None,
@@ -5412,7 +5985,9 @@ fn finish_tree_rows(
         let mut paths = Vec::new();
         let mut pending = vec![&*root];
         while let Some(node) = pending.pop() {
-            paths.push((node.path.as_path(), node.kind));
+            if matches!(node.kind, EntryKind::File | EntryKind::Dir) {
+                paths.push((node.path.as_path(), node.kind));
+            }
             pending.extend(node.children.iter());
         }
         match members {
@@ -5425,7 +6000,9 @@ fn finish_tree_rows(
         if node.kind == EntryKind::File {
             node.classification = Some(file_detection(read.index, held, &node.path));
         }
-        if let Some(measures) = &mut measures {
+        if let Some(measures) = &mut measures
+            && matches!(node.kind, EntryKind::File | EntryKind::Dir)
+        {
             // A row's unignored part is unknown exactly where its ignored tally is.
             let known = node.ignored.is_some();
             node.measures = measures.finish(&node.path, known);
@@ -5491,12 +6068,12 @@ struct RowFacts {
 
 impl From<&TreeNode> for RowFacts {
     fn from(node: &TreeNode) -> Self {
-        Self {
-            files: node.files,
-            bytes: node.bytes,
-            allocated: node.allocated,
-            ignored: node.ignored,
-        }
+        let (bytes, allocated) = if matches!(node.kind, EntryKind::Symlink | EntryKind::Other) {
+            (0, 0)
+        } else {
+            (node.bytes, node.allocated)
+        };
+        Self { files: node.files, bytes, allocated, ignored: node.ignored }
     }
 }
 
@@ -5581,12 +6158,18 @@ fn cap_tree_forest_with_budget(
     while let Some(mut item) = pending.pop() {
         if *remaining == 0 {
             let complete = item.complete;
+            let (node_bytes, node_allocated) =
+                if matches!(item.node.kind, EntryKind::Symlink | EntryKind::Other) {
+                    (0, 0)
+                } else {
+                    (item.node.bytes, item.node.allocated)
+                };
             let omission = TreeOmission {
                 reason: TreeOmissionReason::Rows,
                 entries: 1,
                 files: complete.then_some(item.node.files),
-                bytes: complete.then_some(item.node.bytes),
-                allocated: complete.then_some(item.node.allocated),
+                bytes: complete.then_some(node_bytes),
+                allocated: complete.then_some(node_allocated),
                 ignored: complete
                     .then_some(item.node.ignored)
                     .flatten()
@@ -5661,6 +6244,7 @@ fn cap_tree_forest_with_budget(
 /// Returns the children it examined: every child of each directory it reached, the rows it
 /// built and the ones it passed over alike, which is what an opened read charges a walked
 /// tree ([`report_in_shaped`]).
+#[allow(clippy::too_many_arguments)]
 fn expand(
     index: &Index,
     query: &Query,
@@ -5668,6 +6252,7 @@ fn expand(
     metric_values: &BTreeMap<PathBuf, u64>,
     recency: TreeRecency<'_>,
     grand: u64,
+    start_id: EntryId,
     node: &mut TreeNode,
 ) -> u64 {
     /// One node awaiting its children.
@@ -5686,14 +6271,19 @@ fn expand(
             name: node.name.clone(),
             kind: node.kind,
             entry_ignored: node.entry_ignored,
+            ignored_from: node.ignored_from,
             bytes: node.bytes,
             allocated: node.allocated,
             files: node.files,
             dirs: node.dirs,
+            symlinks: node.symlinks,
+            others: node.others,
+            incomplete_dirs: node.incomplete_dirs,
             ignored: node.ignored,
             newest_file: node.newest_file,
             time: node.time,
             complete: node.complete,
+            children_complete: node.children_complete,
             age_ns: node.age_ns,
             classification: None,
             measures: None,
@@ -5701,7 +6291,7 @@ fn expand(
             omissions: Vec::new(),
             truncated: false,
         },
-        id: EntryId::ROOT,
+        id: start_id,
         depth: 0,
         parent: None,
     }];
@@ -5832,6 +6422,9 @@ fn child_rows(
     let Some(children) = index.children_of(id) else {
         return (Vec::new(), Vec::new());
     };
+    let kinds = &query.selection.filter.kinds;
+    let include_non_file_leaf = |k: EntryKind| !kinds.is_empty() && kinds.contains(&k);
+    let include_ignored_from = query.selection.include_ignored_from;
     // Every child's classification is known exactly when its parent's controls are.
     let children_known = index.children_classification_known(path);
     let mut child_path = path.to_path_buf();
@@ -5841,17 +6434,19 @@ fn child_rows(
         let Some(kind) = index.kind_of(child) else {
             continue;
         };
-        if !matches!(kind, EntryKind::Dir | EntryKind::File) {
+        let is_non_file_leaf = matches!(kind, EntryKind::Symlink | EntryKind::Other);
+        if is_non_file_leaf && !include_non_file_leaf(kind) {
             continue;
         }
         if walked.is_some_and(|walked| match kind {
             EntryKind::Dir => !walked.visible.contains(&child),
             EntryKind::File => !walked.visible_files.contains(&child),
-            EntryKind::Symlink | EntryKind::Other => true,
+            EntryKind::Symlink | EntryKind::Other => !walked.visible_leaves.contains(&child),
         }) {
             continue;
         }
         let entry_ignored = children_known.then(|| index.entry_ignored(child)).flatten();
+        let ignored_from = include_ignored_from.then(|| index.ignored_from_of(child));
         child_path.push(name);
         let summary = if kind == EntryKind::File {
             let attrs = index.attrs_of(child).expect("live child has attributes");
@@ -5870,10 +6465,28 @@ fn child_rows(
             SummaryRow {
                 files: 1,
                 dirs: 0,
+                symlinks: 0,
+                others: 0,
+                incomplete_dirs: 0,
+                children_complete: None,
                 bytes: attrs.size,
                 allocated: attrs.allocated,
                 ignored,
                 newest_file: Some(attrs.times()),
+            }
+        } else if is_non_file_leaf {
+            let attrs = index.attrs_of(child).expect("live child has attributes");
+            SummaryRow {
+                files: 0,
+                dirs: 0,
+                symlinks: u64::from(kind == EntryKind::Symlink),
+                others: u64::from(kind == EntryKind::Other),
+                incomplete_dirs: 0,
+                children_complete: None,
+                bytes: attrs.size,
+                allocated: attrs.allocated,
+                ignored: entry_ignored.map(|_| IgnoredTally::default()),
+                newest_file: None,
             }
         } else {
             match walked {
@@ -5881,20 +6494,51 @@ fn child_rows(
                 Some(walked) => walked.summary_of(child),
             }
         };
-        let value = match query.selection.size {
+        let value = match query.selection.filter.size {
             SizeMetric::Apparent => summary.bytes,
             SizeMetric::Allocated => summary.allocated,
         };
-        let (time, complete) = match kind {
-            EntryKind::File => (summary.newest_file, None),
-            _ => (recency.activity(child), Some(recency.complete(child))),
+        let (time, complete, children_complete, incomplete_dirs) = match kind {
+            EntryKind::File => (summary.newest_file, None, None, 0),
+            EntryKind::Symlink | EntryKind::Other => {
+                let attrs = index.attrs_of(child).expect("live child has attributes");
+                (Some(attrs.times()), None, None, 0)
+            }
+            EntryKind::Dir => (
+                recency.activity(child),
+                Some(recency.complete(child)),
+                Some(recency.children_complete(index, child, child_path.components().count())),
+                recency.incomplete_dirs(index, child).unwrap_or(summary.incomplete_dirs),
+            ),
         };
-        if ShareDecision::of(threshold, value, grand, complete) == ShareDecision::Omitted {
-            below_share.push(RowFacts {
-                files: summary.files,
-                bytes: summary.bytes,
-                allocated: summary.allocated,
-                ignored: summary.ignored,
+        // Non-file leaves (symlinks, other) do not contribute bytes to their parent
+        // directory's regular-file byte sum; when explicitly requested via `Filter::kinds`,
+        // exempt them and directories holding them from regular-file byte `min_share`
+        // omission so they are neither silently hidden nor compared against an unrelated
+        // regular-file denominator, while keeping omitted regular-file accounting exact.
+        let holds_selected_non_file_leaves = (include_non_file_leaf(EntryKind::Symlink)
+            && summary.symlinks > 0)
+            || (include_non_file_leaf(EntryKind::Other) && summary.others > 0);
+        let omitted = if is_non_file_leaf || holds_selected_non_file_leaves {
+            false
+        } else {
+            ShareDecision::of(threshold, value, grand, complete) == ShareDecision::Omitted
+        };
+        if omitted {
+            below_share.push(if is_non_file_leaf {
+                RowFacts {
+                    files: 0,
+                    bytes: 0,
+                    allocated: 0,
+                    ignored: entry_ignored.map(|_| IgnoredTally::default()),
+                }
+            } else {
+                RowFacts {
+                    files: summary.files,
+                    bytes: summary.bytes,
+                    allocated: summary.allocated,
+                    ignored: summary.ignored,
+                }
             });
             child_path.pop();
             continue;
@@ -5905,14 +6549,19 @@ fn child_rows(
                 name: name.to_string_lossy().into_owned(),
                 kind,
                 entry_ignored,
+                ignored_from,
                 bytes: summary.bytes,
                 allocated: summary.allocated,
                 files: summary.files,
                 dirs: summary.dirs,
+                symlinks: summary.symlinks,
+                others: summary.others,
+                incomplete_dirs,
                 ignored: summary.ignored,
                 newest_file: summary.newest_file,
                 time,
                 complete,
+                children_complete,
                 age_ns: None,
                 classification: None,
                 measures: None,
@@ -6036,9 +6685,9 @@ fn row_order<T>(
     >,
 ) -> (impl Fn(&T, &T) -> std::cmp::Ordering, bool) {
     let SortAccessors { size, count, time, name, content_metric, rank } = accessors;
-    let clock = query.selection.time;
+    let clock = query.selection.filter.time;
     let key = view.sort_key(query.selection.sort);
-    let metric = query.selection.size;
+    let metric = query.selection.filter.size;
     // A row's name is its path under its root, so the root's rank comes first wherever the
     // name decides: rows read as sorted by label and then path.
     let named = move |left: &T, right: &T| {
@@ -6120,7 +6769,7 @@ mod tests {
     use super::*;
     use crate::engine_contract::{Attrs, Observation, Op};
     use crate::query::query_glob::Pattern;
-    use crate::query::query_selection::TimeWindow;
+    use crate::query::query_selection::{Filter, TimeWindow};
     use std::fs;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -6201,10 +6850,15 @@ mod tests {
             name: name.to_owned(),
             kind: EntryKind::Dir,
             entry_ignored: Some(false),
+            ignored_from: None,
             bytes,
             allocated: bytes,
             files: 1,
             dirs: 0,
+            symlinks: 0,
+            others: 0,
+            incomplete_dirs: 0,
+            children_complete: Some(true),
             ignored: Some(IgnoredTally::default()),
             newest_file: None,
             time: None,
@@ -6304,7 +6958,13 @@ mod tests {
         ]));
         let query = query(
             &[ViewSpec::Files],
-            Selection { include: vec![pattern("past"), pattern("future")], ..Selection::default() },
+            Selection {
+                filter: Filter {
+                    include: vec![pattern("past"), pattern("future")],
+                    ..Selection::default().filter
+                },
+                ..Selection::default()
+            },
         );
         let mut request = Request::new(Basis::held_by(&index), query, UNIX_EPOCH);
         let answer = report(&index, &request, UNIX_EPOCH, None).expect("report");
@@ -6325,10 +6985,13 @@ mod tests {
     fn matching_a_directory_selects_its_subtree_once() {
         let index = sample();
         let selection = Selection {
-            include: vec![pattern("src"), pattern("deep")],
-            kinds: vec![EntryKind::Dir],
-            size: SizeMetric::Apparent,
-            min_size: Some(40),
+            filter: Filter {
+                include: vec![pattern("src"), pattern("deep")],
+                kinds: vec![EntryKind::Dir],
+                size: SizeMetric::Apparent,
+                min_size: Some(40),
+                ..Selection::default().filter
+            },
             ..Selection::default()
         };
         let report = run(
@@ -6361,9 +7024,12 @@ mod tests {
         ]));
         assert_eq!(index.total().bytes, u64::MAX);
         let selection = Selection {
-            include: vec![pattern("big")],
-            size: SizeMetric::Apparent,
-            min_size: Some(1),
+            filter: Filter {
+                include: vec![pattern("big")],
+                size: SizeMetric::Apparent,
+                min_size: Some(1),
+                ..Selection::default().filter
+            },
             ..Selection::default()
         };
         let report = run(&index, &query(&[ViewSpec::Summary, ViewSpec::Files], selection));
@@ -6385,8 +7051,11 @@ mod tests {
             ]))
             .expect("apply");
         let base = Selection {
-            include: vec![pattern("src"), pattern("empty")],
-            size: SizeMetric::Apparent,
+            filter: Filter {
+                include: vec![pattern("src"), pattern("empty")],
+                size: SizeMetric::Apparent,
+                ..Selection::default().filter
+            },
             ..Selection::default()
         };
         // A one-shot report matches native names, so the nested spelling is joined rather
@@ -6404,9 +7073,10 @@ mod tests {
             (71, 70, vec!["src".to_owned()]),
             (0, -10, vec!["empty".to_owned()]),
         ] {
-            let selection = Selection {
-                window: TimeWindow { before: Some(before), since: Some(since) },
-                ..base.clone()
+            let selection = {
+                let mut __sel = base.clone();
+                __sel.filter.window = TimeWindow { before: Some(before), since: Some(since) };
+                __sel
             };
             let rows = files_of(&run(&index, &query(&[ViewSpec::Files], selection)));
             assert_eq!(
@@ -6420,7 +7090,12 @@ mod tests {
             (SizeMetric::Allocated, 1536, 1),
             (SizeMetric::Allocated, 1537, 0),
         ] {
-            let selection = Selection { size, min_size: Some(minimum), ..base.clone() };
+            let selection = {
+                let mut __sel = base.clone();
+                __sel.filter.size = size;
+                __sel.filter.min_size = Some(minimum);
+                __sel
+            };
             assert_eq!(
                 files_of(&run(&index, &query(&[ViewSpec::Files], selection))).len(),
                 expected
@@ -6438,11 +7113,14 @@ mod tests {
             (IgnoredEntries::Include, vec![pattern("lib.rs")], 125, 70),
         ] {
             let selection = Selection {
-                include: vec![pattern("src")],
-                kinds: vec![EntryKind::Dir],
-                ignored,
-                exclude,
-                size: SizeMetric::Apparent,
+                filter: Filter {
+                    include: vec![pattern("src")],
+                    kinds: vec![EntryKind::Dir],
+                    ignored,
+                    exclude,
+                    size: SizeMetric::Apparent,
+                    ..Selection::default().filter
+                },
                 ..Selection::default()
             };
             let report = run(
@@ -6457,9 +7135,12 @@ mod tests {
             assert_eq!(summary.rows.iter().map(|r| r.bytes).sum::<u64>(), bytes);
         }
         let selection = Selection {
-            include: vec![pattern("build")],
-            exclude: vec![pattern("cache")],
-            kinds: vec![EntryKind::Dir],
+            filter: Filter {
+                include: vec![pattern("build")],
+                exclude: vec![pattern("cache")],
+                kinds: vec![EntryKind::Dir],
+                ..Selection::default().filter
+            },
             ..Selection::default()
         };
         let report = run(&index, &query(&[ViewSpec::Files, ViewSpec::Summary], selection));
@@ -6467,9 +7148,12 @@ mod tests {
         let Section::Summary(summary) = &report.sections[1] else { panic!("summary") };
         assert_eq!((summary.files, summary.dirs, summary.bytes), (0, 1, 0));
         let only = Selection {
-            include: vec![pattern("cache")],
-            kinds: vec![EntryKind::Dir],
-            ignored: IgnoredEntries::Only,
+            filter: Filter {
+                include: vec![pattern("cache")],
+                kinds: vec![EntryKind::Dir],
+                ignored: IgnoredEntries::Only,
+                ..Selection::default().filter
+            },
             ..Selection::default()
         };
         assert_eq!(files_of(&run(&index, &query(&[ViewSpec::Files], only)))[0].bytes, 1000);
@@ -6494,8 +7178,12 @@ mod tests {
             upsert("docs/guide.md", EntryKind::File, attrs(30, 50)),
         ]));
         let directories = |selection: Selection| {
-            let selection =
-                Selection { kinds: vec![EntryKind::Dir], size: SizeMetric::Apparent, ..selection };
+            let selection = {
+                let mut __sel = selection;
+                __sel.filter.kinds = vec![EntryKind::Dir];
+                __sel.filter.size = SizeMetric::Apparent;
+                __sel
+            };
             files_of(&run(&index, &flat(selection)))
                 .into_iter()
                 .map(|row| {
@@ -6521,7 +7209,10 @@ mod tests {
                 TimeWindow { since: Some(0), before: None },
             ] {
                 assert_eq!(
-                    directories(Selection { window, time, ..Selection::default() }),
+                    directories(Selection {
+                        filter: Filter { window, time, ..Selection::default().filter },
+                        ..Selection::default()
+                    }),
                     vec![("docs".to_string(), Some(true), 30, Some(-50))],
                     "an unknown age satisfies no bound, not even one its lower bound would \
                      prove ({time:?})"
@@ -6529,20 +7220,29 @@ mod tests {
             }
         }
         assert_eq!(
-            directories(Selection { min_size: Some(100), ..Selection::default() }),
+            directories(Selection {
+                filter: Filter { min_size: Some(100), ..Selection::default().filter },
+                ..Selection::default()
+            }),
             vec![("env".to_string(), Some(false), 100, None)],
             "a lower bound at or above the minimum proves the true size is too"
         );
         assert_eq!(
-            directories(Selection { min_size: Some(101), ..Selection::default() }),
+            directories(Selection {
+                filter: Filter { min_size: Some(101), ..Selection::default().filter },
+                ..Selection::default()
+            }),
             Vec::<(String, Option<bool>, u64, Option<i128>)>::new()
         );
         // A regular file has no subtree to be incomplete, and its own age stands.
         let files = files_of(&run(
             &index,
             &flat(Selection {
-                kinds: vec![EntryKind::File],
-                window: TimeWindow { since: Some(45), before: None },
+                filter: Filter {
+                    kinds: vec![EntryKind::File],
+                    window: TimeWindow { since: Some(45), before: None },
+                    ..Selection::default().filter
+                },
                 ..Selection::default()
             }),
         ));
@@ -6587,7 +7287,11 @@ mod tests {
             let sort = Some(SortKey::Name);
             files_of(&run(
                 &index,
-                &flat(Selection { kinds, window, time, sort, ..Selection::default() }),
+                &flat(Selection {
+                    filter: Filter { kinds, window, time, ..Selection::default().filter },
+                    sort,
+                    ..Selection::default()
+                }),
             ))
         };
         let since = TimeWindow { since: Some(50), before: None };
@@ -6647,22 +7351,29 @@ mod tests {
                     stands for its change time";
         assert_eq!(timed_by_modification_note(1), note);
         let summary = &[ViewSpec::Summary][..];
-        let bounded =
-            |window| Selection { kinds: vec![EntryKind::File], window, ..Selection::default() };
+        let bounded = |window| Selection {
+            filter: Filter { kinds: vec![EntryKind::File], window, ..Selection::default().filter },
+            ..Selection::default()
+        };
         // Judged by its time whether the window admits it or refuses it.
         for window in [
             TimeWindow { since: Some(50), before: None },
             TimeWindow { since: None, before: Some(50) },
         ] {
             assert!(notes(summary, bounded(window)).iter().any(|n| n == note), "{window:?}");
-            let modified = Selection { time: TimeBasis::Modified, ..bounded(window) };
+            let modified = {
+                let mut __sel = bounded(window);
+                __sel.filter.time = TimeBasis::Modified;
+                __sel
+            };
             assert!(!notes(summary, modified).iter().any(|n| n.contains("status change")));
         }
         // A file the rest of the selection refuses was judged by that, whatever its time:
         // no file in the sample holds a kibibyte, so that minimum leaves none so timed.
-        let larger = Selection {
-            min_size: Some(1024),
-            ..bounded(TimeWindow { since: Some(50), before: None })
+        let larger = {
+            let mut __sel = bounded(TimeWindow { since: Some(50), before: None });
+            __sel.filter.min_size = Some(1024);
+            __sel
         };
         assert!(!notes(summary, larger).iter().any(|n| n.contains("status change")));
         assert!(!notes(summary, Selection::default()).iter().any(|n| n.contains("status change")));
@@ -6671,7 +7382,10 @@ mod tests {
         // the same file once.
         let ages = &[ViewSpec::Ages][..];
         assert!(notes(ages, Selection::default()).iter().any(|n| n == note));
-        let modified = Selection { time: TimeBasis::Modified, ..Selection::default() };
+        let modified = Selection {
+            filter: Filter { time: TimeBasis::Modified, ..Selection::default().filter },
+            ..Selection::default()
+        };
         assert!(!notes(ages, modified).iter().any(|n| n.contains("status change")));
         let both = &[ViewSpec::Summary, ViewSpec::Ages][..];
         let windowed = bounded(TimeWindow { since: Some(50), before: None });
@@ -6704,8 +7418,11 @@ mod tests {
             upsert("far/large.dat", EntryKind::File, stamped(1_500, 20, 0)),
         ]));
         let selection = Selection {
-            min_size: Some(1_024),
-            window: TimeWindow { since: Some(100), before: None },
+            filter: Filter {
+                min_size: Some(1_024),
+                window: TimeWindow { since: Some(100), before: None },
+                ..Selection::default().filter
+            },
             ..Selection::default()
         };
         let report = run(&index, &query(&[ViewSpec::Summary, ViewSpec::Ages], selection));
@@ -6798,11 +7515,18 @@ mod tests {
         let reported = |selection: Selection| {
             run(
                 &index,
-                &query(&[ViewSpec::Tree], Selection { size: SizeMetric::Apparent, ..selection }),
+                &query(&[ViewSpec::Tree], {
+                    let mut __sel = selection;
+                    __sel.filter.size = SizeMetric::Apparent;
+                    __sel
+                }),
             )
         };
         let tree = EntryTotals { files: 5, dirs: 3, bytes: 657, allocated: 2560 };
-        let rust = reported(Selection { include: vec![pattern("*.rs")], ..Selection::default() });
+        let rust = reported(Selection {
+            filter: Filter { include: vec![pattern("*.rs")], ..Selection::default().filter },
+            ..Selection::default()
+        });
         assert_eq!(rust.selection.scanned, tree);
         assert_eq!((rust.selection.selected.files, rust.selection.selected.bytes), (3, 350));
         assert!(
@@ -6814,7 +7538,10 @@ mod tests {
         // two tallies agree.
         for selection in [
             Selection::default(),
-            Selection { kinds: vec![EntryKind::File], ..Selection::default() },
+            Selection {
+                filter: Filter { kinds: vec![EntryKind::File], ..Selection::default().filter },
+                ..Selection::default()
+            },
         ] {
             let report = reported(selection);
             assert_eq!(report.selection.scanned, tree);
@@ -6847,7 +7574,11 @@ mod tests {
         let summary = |index: &Index, selection: Selection| {
             run(
                 index,
-                &query(&[ViewSpec::Summary], Selection { size: SizeMetric::Apparent, ..selection }),
+                &query(&[ViewSpec::Summary], {
+                    let mut __sel = selection;
+                    __sel.filter.size = SizeMetric::Apparent;
+                    __sel
+                }),
             )
         };
         for (population, files, bytes) in
@@ -6855,7 +7586,13 @@ mod tests {
         {
             let config = crate::ScanConfig { population, ..crate::ScanConfig::default() };
             let (index, _) = crate::scan::scan_into_index(root.path(), &config).expect("scan");
-            let same = summary(&index, Selection { ignored: population, ..Selection::default() });
+            let same = summary(
+                &index,
+                Selection {
+                    filter: Filter { ignored: population, ..Selection::default().filter },
+                    ..Selection::default()
+                },
+            );
             assert_eq!(same.selection.selected, same.selection.scanned, "{population:?}");
             assert_eq!(
                 (same.selection.scanned.files, same.selection.scanned.bytes),
@@ -6871,8 +7608,11 @@ mod tests {
         let objects = summary(
             &index,
             Selection {
-                ignored: IgnoredEntries::Only,
-                include: vec![pattern("*.o")],
+                filter: Filter {
+                    ignored: IgnoredEntries::Only,
+                    include: vec![pattern("*.o")],
+                    ..Selection::default().filter
+                },
                 ..Selection::default()
             },
         );
@@ -6915,7 +7655,11 @@ mod tests {
             UNIX_EPOCH + Duration::from_nanos(u64::try_from(now_ns).expect("after the epoch"));
         let read = |selection: Selection, view: ViewSpec| {
             let query = Query {
-                selection: Selection { size: SizeMetric::Apparent, ..selection },
+                selection: {
+                    let mut __sel = selection;
+                    __sel.filter.size = SizeMetric::Apparent;
+                    __sel
+                },
                 views: vec![view],
                 ..Query::default()
             };
@@ -6937,27 +7681,42 @@ mod tests {
             // partition what it covers. Its bands are not `--kind file` windows, which
             // would replace the kind that selected the directory.
             let covering = Selection {
-                kinds: vec![EntryKind::Dir],
-                include: vec![pattern("d")],
-                time,
+                filter: Filter {
+                    kinds: vec![EntryKind::Dir],
+                    include: vec![pattern("d")],
+                    time,
+                    ..Selection::default().filter
+                },
                 ..Selection::default()
             };
             let covered = profile(covering.clone());
             assert_eq!((covered.total.files, covered.total.bytes), summary(covering), "{time:?}");
             assert_eq!(covered.total.files, 13, "d's files, not loose.txt");
             for selection in [
-                Selection { time, ..Selection::default() },
-                Selection { include: vec![pattern("d/**")], time, ..Selection::default() },
+                Selection {
+                    filter: Filter { time, ..Selection::default().filter },
+                    ..Selection::default()
+                },
+                Selection {
+                    filter: Filter {
+                        include: vec![pattern("d/**")],
+                        time,
+                        ..Selection::default().filter
+                    },
+                    ..Selection::default()
+                },
             ] {
                 let ages = profile(selection.clone());
                 assert_eq!((ages.total.files, ages.total.bytes), summary(selection.clone()));
                 assert_eq!(ages.bands.len(), 9, "future .. over 3y");
                 let mut banded = (0, 0);
                 for band in &ages.bands {
-                    let window = Selection {
-                        kinds: vec![EntryKind::File],
-                        window: TimeWindow { since: band.since_ns, before: band.before_ns },
-                        ..selection.clone()
+                    let window = {
+                        let mut __sel = selection.clone();
+                        __sel.filter.kinds = vec![EntryKind::File];
+                        __sel.filter.window =
+                            TimeWindow { since: band.since_ns, before: band.before_ns };
+                        __sel
                     };
                     assert_eq!(
                         (band.tally.files, band.tally.bytes),
@@ -6979,11 +7738,14 @@ mod tests {
             }
         }
         let files = |time| -> Vec<u64> {
-            profile(Selection { time, ..Selection::default() })
-                .bands
-                .iter()
-                .map(|band| band.tally.files)
-                .collect()
+            profile(Selection {
+                filter: Filter { time, ..Selection::default().filter },
+                ..Selection::default()
+            })
+            .bands
+            .iter()
+            .map(|band| band.tally.files)
+            .collect()
         };
         // `d/blind`'s modification time is the request instant, `future` on both clocks;
         // every other file in `d` was modified ten days before it changed.
@@ -7031,11 +7793,18 @@ mod tests {
             }
         };
         let both = |index: &Index, now, time| {
-            let unfiltered = Selection { time, ..Selection::default() };
+            let unfiltered = Selection {
+                filter: Filter { time, ..Selection::default().filter },
+                ..Selection::default()
+            };
             assert!(
                 !Query { selection: unfiltered.clone(), ..Query::default() }.needs_selection_walk()
             );
-            let walked = Selection { min_size: Some(0), ..unfiltered.clone() };
+            let walked = {
+                let mut __sel = unfiltered.clone();
+                __sel.filter.min_size = Some(0);
+                __sel
+            };
             (profile(index, now, unfiltered), profile(index, now, walked))
         };
         for time in [TimeBasis::Changed, TimeBasis::Modified] {
@@ -7108,9 +7877,13 @@ mod tests {
             (native(&["d", "seen-link"]), Some(60)),
         ];
         // Unfiltered, from every entry; and walked, by a selection that filters nothing.
-        for selection in
-            [Selection::default(), Selection { min_size: Some(0), ..Selection::default() }]
-        {
+        for selection in [
+            Selection::default(),
+            Selection {
+                filter: Filter { min_size: Some(0), ..Selection::default().filter },
+                ..Selection::default()
+            },
+        ] {
             assert_eq!(rows(selection.clone()).0, expected, "{selection:?}");
         }
         // Each row's `changed_ns` is what a watch record gives the same entry, but a
@@ -7120,7 +7893,10 @@ mod tests {
             assert_eq!(attrs.change_time_ns(), *changed, "{path}");
         }
         let windowed = Selection {
-            window: TimeWindow { since: Some(10), before: None },
+            filter: Filter {
+                window: TimeWindow { since: Some(10), before: None },
+                ..Selection::default().filter
+            },
             ..Selection::default()
         };
         let (_, notes) = rows(windowed);
@@ -7177,10 +7953,17 @@ mod tests {
     /// the scan (review D2 on #209).
     #[test]
     fn coverage_under_a_narrowed_population_names_the_scan() {
-        let exclude = Selection { ignored: IgnoredEntries::Exclude, ..Selection::default() };
+        let exclude = Selection {
+            filter: Filter { ignored: IgnoredEntries::Exclude, ..Selection::default().filter },
+            ..Selection::default()
+        };
         assert!(!exclude.narrows(IgnoredEntries::Exclude));
         assert!(exclude.narrows(IgnoredEntries::Include));
-        let files = Selection { kinds: vec![EntryKind::File], ..exclude.clone() };
+        let files = {
+            let mut __sel = exclude.clone();
+            __sel.filter.kinds = vec![EntryKind::File];
+            __sel
+        };
         assert!(files.narrows(IgnoredEntries::Exclude));
         let coverage = SelectionCoverage {
             selected: EntryTotals { files: 1, dirs: 0, bytes: 10, allocated: 512 },
@@ -7248,8 +8031,11 @@ mod tests {
             upsert("d/old.bin", EntryKind::File, stamped(70, 1, 1)),
         ]));
         let windowed = Selection {
-            window: TimeWindow { since: Some(50), before: None },
-            size: SizeMetric::Apparent,
+            filter: Filter {
+                window: TimeWindow { since: Some(50), before: None },
+                size: SizeMetric::Apparent,
+                ..Selection::default().filter
+            },
             ..Selection::default()
         };
         let report = run(&index, &query(&[ViewSpec::Summary], windowed));
@@ -7268,9 +8054,12 @@ mod tests {
         let index = change_time_sample();
         let sorted = |time, reverse| {
             let selection = Selection {
-                kinds: vec![EntryKind::File],
+                filter: Filter {
+                    kinds: vec![EntryKind::File],
+                    time,
+                    ..Selection::default().filter
+                },
                 sort: Some(SortKey::Time),
-                time,
                 reverse,
                 ..Selection::default()
             };
@@ -7301,8 +8090,12 @@ mod tests {
     fn rows_without_a_time_keep_size_order_under_a_time_sort_and_say_so() {
         let index = change_time_sample();
         let read = |views: &[ViewSpec], sort, reverse| {
-            let selection =
-                Selection { kinds: vec![EntryKind::File], sort, reverse, ..Selection::default() };
+            let selection = Selection {
+                filter: Filter { kinds: vec![EntryKind::File], ..Selection::default().filter },
+                sort,
+                reverse,
+                ..Selection::default()
+            };
             run(&index, &query(views, selection))
         };
         let extensions = |report: &Report| {
@@ -7362,7 +8155,10 @@ mod tests {
         let directories = |index: &Index| {
             files_of(&run(
                 index,
-                &flat(Selection { kinds: vec![EntryKind::Dir], ..Selection::default() }),
+                &flat(Selection {
+                    filter: Filter { kinds: vec![EntryKind::Dir], ..Selection::default().filter },
+                    ..Selection::default()
+                }),
             ))
         };
         let mut partial = sample();
@@ -7404,7 +8200,13 @@ mod tests {
             .read_with(|index| {
                 files_of(&run(
                     index,
-                    &flat(Selection { kinds: vec![EntryKind::Dir], ..Selection::default() }),
+                    &flat(Selection {
+                        filter: Filter {
+                            kinds: vec![EntryKind::Dir],
+                            ..Selection::default().filter
+                        },
+                        ..Selection::default()
+                    }),
                 ))
                 .into_iter()
                 .map(|row| (row.path.to_string_lossy().into_owned(), row.complete))
@@ -7427,7 +8229,7 @@ mod tests {
             .apply(&Observation::new(vec![upsert("src/empty", EntryKind::Dir, Attrs::default())]))
             .expect("apply");
         let selection = Selection {
-            include: vec![pattern("empty")],
+            filter: Filter { include: vec![pattern("empty")], ..Selection::default().filter },
             depth: Some(Bound::All),
             min_share: Some(ShareThreshold::parse("0%").expect("valid share")),
             ..Selection::default()
@@ -7437,7 +8239,7 @@ mod tests {
         assert_eq!(root.children[0].name, "src");
         assert_eq!(root.children[0].children[0].name, "empty");
         let selection = Selection {
-            include: vec![pattern("notes.txt")],
+            filter: Filter { include: vec![pattern("notes.txt")], ..Selection::default().filter },
             depth: Some(Bound::Limit(0)),
             min_share: Some(ShareThreshold::parse("0%").expect("valid share")),
             ..Selection::default()
@@ -7518,7 +8320,10 @@ mod tests {
         // The list row of each directory carries the same time.
         for row in files_of(&run(
             &index,
-            &flat(Selection { kinds: vec![EntryKind::Dir], ..Selection::default() }),
+            &flat(Selection {
+                filter: Filter { kinds: vec![EntryKind::Dir], ..Selection::default().filter },
+                ..Selection::default()
+            }),
         )) {
             assert_eq!(expected[&row.path].0, Some(alike(row.times)), "{}", row.path.display());
         }
@@ -7541,7 +8346,10 @@ mod tests {
             &index,
             &query(
                 &[ViewSpec::Tree],
-                whole(Selection { kinds: vec![EntryKind::File], ..Selection::default() }),
+                whole(Selection {
+                    filter: Filter { kinds: vec![EntryKind::File], ..Selection::default().filter },
+                    ..Selection::default()
+                }),
             ),
         ));
         let rows = ages_of(&files);
@@ -7555,7 +8363,10 @@ mod tests {
             &query(
                 &[ViewSpec::Tree],
                 whole(Selection {
-                    window: TimeWindow { since: None, before: Some(25) },
+                    filter: Filter {
+                        window: TimeWindow { since: None, before: Some(25) },
+                        ..Selection::default().filter
+                    },
                     ..Selection::default()
                 }),
             ),
@@ -7567,7 +8378,13 @@ mod tests {
             &index,
             &query(
                 &[ViewSpec::Tree],
-                whole(Selection { include: vec![pattern("absent")], ..Selection::default() }),
+                whole(Selection {
+                    filter: Filter {
+                        include: vec![pattern("absent")],
+                        ..Selection::default().filter
+                    },
+                    ..Selection::default()
+                }),
             ),
         ));
         assert_eq!((nothing.time, nothing.complete, nothing.age_ns), (None, Some(true), None));
@@ -7725,7 +8542,7 @@ mod tests {
     /// pruning.
     fn assert_incomplete_rows_are_found(report: &Report, query: &Query) {
         let threshold = query.min_share_for();
-        let size = |bytes: u64, allocated: u64| match query.selection.size {
+        let size = |bytes: u64, allocated: u64| match query.selection.filter.size {
             SizeMetric::Apparent => bytes,
             SizeMetric::Allocated => allocated,
         };
@@ -7826,7 +8643,10 @@ mod tests {
         let fast = summary_of(&run(&index, &query(&[ViewSpec::Summary], Selection::default())));
 
         // A filter that excludes nothing still forces the traversal tier.
-        let admits_everything = Selection { min_size: Some(0), ..Selection::default() };
+        let admits_everything = Selection {
+            filter: Filter { min_size: Some(0), ..Selection::default().filter },
+            ..Selection::default()
+        };
         assert!(!admits_everything.is_unfiltered());
         let slow = summary_of(&run(&index, &query(&[ViewSpec::Summary], admits_everything)));
 
@@ -7858,8 +8678,14 @@ mod tests {
         // forces the traversal to re-aggregate. They are separate code paths.
         for selection in [
             Selection::default(),
-            Selection { min_size: Some(0), ..Selection::default() },
-            Selection { kinds: vec![EntryKind::File], ..Selection::default() },
+            Selection {
+                filter: Filter { min_size: Some(0), ..Selection::default().filter },
+                ..Selection::default()
+            },
+            Selection {
+                filter: Filter { kinds: vec![EntryKind::File], ..Selection::default().filter },
+                ..Selection::default()
+            },
         ] {
             let rows = types_of(&run(&index, &query(&[ViewSpec::Extensions], selection.clone())));
             let summary = summary_of(&run(&index, &query(&[ViewSpec::Summary], selection.clone())));
@@ -7909,17 +8735,35 @@ mod tests {
         // at all.
         let index = sample();
         for selection in [
-            Selection { kinds: vec![EntryKind::File], ..Selection::default() },
-            Selection { kinds: vec![EntryKind::Dir], ..Selection::default() },
-            Selection { include: vec![pattern("*.rs")], ..Selection::default() },
-            Selection { exclude: vec![pattern("docs")], ..Selection::default() },
-            Selection { min_size: Some(1_000_000), ..Selection::default() },
-            Selection { min_size: Some(0), ..Selection::default() },
+            Selection {
+                filter: Filter { kinds: vec![EntryKind::File], ..Selection::default().filter },
+                ..Selection::default()
+            },
+            Selection {
+                filter: Filter { kinds: vec![EntryKind::Dir], ..Selection::default().filter },
+                ..Selection::default()
+            },
+            Selection {
+                filter: Filter { include: vec![pattern("*.rs")], ..Selection::default().filter },
+                ..Selection::default()
+            },
+            Selection {
+                filter: Filter { exclude: vec![pattern("docs")], ..Selection::default().filter },
+                ..Selection::default()
+            },
+            Selection {
+                filter: Filter { min_size: Some(1_000_000), ..Selection::default().filter },
+                ..Selection::default()
+            },
+            Selection {
+                filter: Filter { min_size: Some(0), ..Selection::default().filter },
+                ..Selection::default()
+            },
         ] {
             let summary = summary_of(&run(&index, &query(&[ViewSpec::Summary], selection.clone())));
             let listed = files_of(&run(&index, &query(&[ViewSpec::Files], selection.clone())));
             let dirs = listed.iter().filter(|row| row.kind == EntryKind::Dir).count() as u64;
-            let files = every_entry(&index)
+            let files = every_entry(&index, false)
                 .iter()
                 .filter(|entry| {
                     entry.kind == EntryKind::File
@@ -7939,7 +8783,10 @@ mod tests {
         // Filtering a directory out of the tally must not filter out what is under it:
         // `--kind file` reports no directories and every file, at every depth.
         let index = sample();
-        let selection = Selection { kinds: vec![EntryKind::File], ..Selection::default() };
+        let selection = Selection {
+            filter: Filter { kinds: vec![EntryKind::File], ..Selection::default().filter },
+            ..Selection::default()
+        };
         let row = summary_of(&run(&index, &query(&[ViewSpec::Summary], selection)));
         assert_eq!(row.dirs, 0, "no directory was admitted");
         assert_eq!(row.files, 5, "including src/deep/nested.rs, two levels down");
@@ -7951,7 +8798,10 @@ mod tests {
         // The tally is taken in the pre-order pass and folded in the post-order one, so a
         // directory admitted three levels down has to reach the root through both.
         let index = sample();
-        let selection = Selection { kinds: vec![EntryKind::Dir], ..Selection::default() };
+        let selection = Selection {
+            filter: Filter { kinds: vec![EntryKind::Dir], ..Selection::default().filter },
+            ..Selection::default()
+        };
         let root = tree_of(&run(&index, &query(&[ViewSpec::Tree], selection)));
         assert_eq!(root.dirs, 3, "src, src/deep, and docs");
         assert_eq!(root.files, 4, "matching directories cover their regular files");
@@ -7962,7 +8812,10 @@ mod tests {
     #[test]
     fn selection_narrows_a_summary_to_what_it_admits() {
         let index = sample();
-        let selection = Selection { include: vec![pattern("*.rs")], ..Selection::default() };
+        let selection = Selection {
+            filter: Filter { include: vec![pattern("*.rs")], ..Selection::default().filter },
+            ..Selection::default()
+        };
         let row = summary_of(&run(&index, &query(&[ViewSpec::Summary], selection)));
         assert_eq!(row.files, 3, "three .rs files");
         assert_eq!(row.bytes, 350);
@@ -7971,7 +8824,10 @@ mod tests {
     #[test]
     fn a_files_view_lists_matching_entries_in_name_order_by_default() {
         let index = sample();
-        let selection = Selection { include: vec![pattern("*.rs")], ..Selection::default() };
+        let selection = Selection {
+            filter: Filter { include: vec![pattern("*.rs")], ..Selection::default().filter },
+            ..Selection::default()
+        };
         let rows = files_of(&run(&index, &query(&[ViewSpec::Files], selection)));
         // Built from components so the expectation carries the native separator: a
         // literal "src/main.rs" passes on Unix and fails on Windows for a reason that
@@ -7991,10 +8847,13 @@ mod tests {
         let index = sample();
         // Apparent, because the sample's allocated sizes round to 512-byte blocks and tie.
         let selection = Selection {
-            kinds: vec![EntryKind::File],
+            filter: Filter {
+                kinds: vec![EntryKind::File],
+                size: SizeMetric::Apparent,
+                ..Selection::default().filter
+            },
             sort: Some(SortKey::Size),
             limit: Some(Bound::Limit(2)),
-            size: SizeMetric::Apparent,
             ..Selection::default()
         };
         let rows = files_of(&run(&index, &query(&[ViewSpec::Files], selection)));
@@ -8007,10 +8866,13 @@ mod tests {
     fn reverse_flips_whatever_order_is_in_effect() {
         let index = sample();
         let selection = Selection {
-            kinds: vec![EntryKind::File],
+            filter: Filter {
+                kinds: vec![EntryKind::File],
+                size: SizeMetric::Apparent,
+                ..Selection::default().filter
+            },
             sort: Some(SortKey::Size),
             reverse: true,
-            size: SizeMetric::Apparent,
             ..Selection::default()
         };
         let rows = files_of(&run(&index, &query(&[ViewSpec::Files], selection)));
@@ -8021,8 +8883,11 @@ mod tests {
     fn a_window_selects_by_time() {
         let index = sample();
         let selection = Selection {
-            kinds: vec![EntryKind::File],
-            window: TimeWindow { since: Some(20), before: Some(40) },
+            filter: Filter {
+                kinds: vec![EntryKind::File],
+                window: TimeWindow { since: Some(20), before: Some(40) },
+                ..Selection::default().filter
+            },
             sort: Some(SortKey::Time),
             ..Selection::default()
         };
@@ -8425,14 +9290,17 @@ mod tests {
         }
         ops.push(upsert("filler", EntryKind::File, attrs(780, 1)));
         index.apply(&Observation::new(ops)).expect("apply");
-        let selection = Selection { size: SizeMetric::Apparent, ..Selection::default() };
+        let selection = Selection {
+            filter: Filter { size: SizeMetric::Apparent, ..Selection::default().filter },
+            ..Selection::default()
+        };
         let root = tree_of(&run(&index, &query(&[ViewSpec::Tree], selection)));
         assert_eq!(root.children.len(), 12, "eleven 2% directories plus the large file");
         assert!(root.children.iter().any(|child| child.name == "d10"));
         assert_eq!(root.omissions, Vec::<crate::query::TreeOmission>::new());
 
         let selection = Selection {
-            size: SizeMetric::Apparent,
+            filter: Filter { size: SizeMetric::Apparent, ..Selection::default().filter },
             breadth: Some(Bound::Limit(10)),
             ..Selection::default()
         };
@@ -8457,7 +9325,10 @@ mod tests {
             &index,
             &query(
                 &[ViewSpec::Tree],
-                Selection { size: SizeMetric::Apparent, ..Selection::default() },
+                Selection {
+                    filter: Filter { size: SizeMetric::Apparent, ..Selection::default().filter },
+                    ..Selection::default()
+                },
             ),
         ));
         assert_eq!(root.children.len(), 2);
@@ -8499,7 +9370,7 @@ mod tests {
     fn nested_mixed_omissions_have_one_exact_remainder_golden() {
         let index = mixed_remainder_index();
         let selection = Selection {
-            size: SizeMetric::Apparent,
+            filter: Filter { size: SizeMetric::Apparent, ..Selection::default().filter },
             depth: Some(Bound::Limit(3)),
             breadth: Some(Bound::Limit(2)),
             limit: Some(Bound::Limit(8)),
@@ -8528,7 +9399,7 @@ mod tests {
     fn displayed_directories_represent_their_descendants_even_when_expansion_stops() {
         let index = mixed_remainder_index();
         let selection = Selection {
-            size: SizeMetric::Apparent,
+            filter: Filter { size: SizeMetric::Apparent, ..Selection::default().filter },
             depth: Some(Bound::Limit(1)),
             breadth: Some(Bound::All),
             limit: Some(Bound::All),
@@ -8554,7 +9425,7 @@ mod tests {
             &query(
                 &[ViewSpec::Tree],
                 Selection {
-                    size: SizeMetric::Apparent,
+                    filter: Filter { size: SizeMetric::Apparent, ..Selection::default().filter },
                     depth: Some(Bound::Limit(0)),
                     min_share: Some(ShareThreshold::parse("0%").expect("share")),
                     ..Selection::default()
@@ -8616,10 +9487,13 @@ mod tests {
                                 [Bound::Limit(0), Bound::Limit(1), Bound::Limit(3), Bound::All]
                             {
                                 let selection = Selection {
-                                    ignored: population,
-                                    exclude: excluded
-                                        .map_or_else(Vec::new, |name| vec![pattern(name)]),
-                                    size,
+                                    filter: Filter {
+                                        ignored: population,
+                                        exclude: excluded
+                                            .map_or_else(Vec::new, |name| vec![pattern(name)]),
+                                        size,
+                                        ..Selection::default().filter
+                                    },
                                     min_share: Some(ShareThreshold::parse(share).expect("share")),
                                     depth: Some(depth),
                                     breadth: Some(breadth),
@@ -8804,7 +9678,7 @@ mod tests {
     fn unbounded_tree_expands_every_entry_without_a_remainder_or_diagnostics() {
         let index = mixed_remainder_index();
         let selection = Selection {
-            size: SizeMetric::Apparent,
+            filter: Filter { size: SizeMetric::Apparent, ..Selection::default().filter },
             depth: Some(Bound::All),
             breadth: Some(Bound::All),
             limit: Some(Bound::All),
@@ -8865,7 +9739,7 @@ mod tests {
             std::io::Error::new(std::io::ErrorKind::PermissionDenied, "failed listing"),
         )]);
         let selection = Selection {
-            size: SizeMetric::Apparent,
+            filter: Filter { size: SizeMetric::Apparent, ..Selection::default().filter },
             depth: Some(Bound::Limit(0)),
             min_share: Some(ShareThreshold::parse("0%").expect("share")),
             ..Selection::default()
@@ -8903,7 +9777,10 @@ mod tests {
             Path::new("/root").join("denied"),
             std::io::Error::new(std::io::ErrorKind::PermissionDenied, "failed listing"),
         )]);
-        let selection = Selection { size: SizeMetric::Apparent, ..Selection::default() };
+        let selection = Selection {
+            filter: Filter { size: SizeMetric::Apparent, ..Selection::default().filter },
+            ..Selection::default()
+        };
         // An hour after every time in the tree, as the command-line test that shares this
         // golden stamps its fixture an hour and a half minute back.
         let mut request =
@@ -8920,14 +9797,12 @@ mod tests {
         // observed root (10,000 B), while reusing selection's subtree measurement.
         let filtered = run(
             &index,
-            &query(
-                &[ViewSpec::Tree],
-                Selection {
-                    exclude: vec![pattern("large")],
-                    min_share: Some(ShareThreshold::parse("50%").expect("share")),
-                    ..selection.clone()
-                },
-            ),
+            &query(&[ViewSpec::Tree], {
+                let mut __sel = selection.clone();
+                __sel.filter.exclude = vec![pattern("large")];
+                __sel.min_share = Some(ShareThreshold::parse("50%").expect("share"));
+                __sel
+            }),
         );
         let filtered_root = tree_of(&filtered);
         assert_eq!(filtered_root.children.len(), 2);
@@ -8971,7 +9846,11 @@ mod tests {
         index.set_initial_scan_freshness(&[denied("/root", "half/denied")]);
         // Whether the tree shows the unlisted directory's row, and whether the note is there.
         let shown_and_noted = |selection: Selection| {
-            let selection = Selection { size: SizeMetric::Apparent, ..selection };
+            let selection = {
+                let mut __sel = selection;
+                __sel.filter.size = SizeMetric::Apparent;
+                __sel
+            };
             let report = run(&index, &query(&[ViewSpec::Tree], selection));
             assert!(!report.status.complete, "the tree is partial under every selection");
             let mut shown = false;
@@ -8990,9 +9869,18 @@ mod tests {
 
         assert_eq!(shown_and_noted(Selection::default()), (true, true));
         for selection in [
-            Selection { exclude: vec![pattern("large")], ..Selection::default() },
-            Selection { include: vec![pattern("denied")], ..Selection::default() },
-            Selection { kinds: vec![EntryKind::Dir], ..Selection::default() },
+            Selection {
+                filter: Filter { exclude: vec![pattern("large")], ..Selection::default().filter },
+                ..Selection::default()
+            },
+            Selection {
+                filter: Filter { include: vec![pattern("denied")], ..Selection::default().filter },
+                ..Selection::default()
+            },
+            Selection {
+                filter: Filter { kinds: vec![EntryKind::Dir], ..Selection::default().filter },
+                ..Selection::default()
+            },
         ] {
             assert_eq!(
                 shown_and_noted(selection),
@@ -9003,9 +9891,22 @@ mod tests {
         // A selection of files, or of a time window no unlisted directory can satisfy,
         // gives it no row: it holds no selected entry.
         for selection in [
-            Selection { kinds: files.clone(), window: since, ..Selection::default() },
-            Selection { kinds: files, ..Selection::default() },
-            Selection { window: since, ..Selection::default() },
+            Selection {
+                filter: Filter {
+                    kinds: files.clone(),
+                    window: since,
+                    ..Selection::default().filter
+                },
+                ..Selection::default()
+            },
+            Selection {
+                filter: Filter { kinds: files, ..Selection::default().filter },
+                ..Selection::default()
+            },
+            Selection {
+                filter: Filter { window: since, ..Selection::default().filter },
+                ..Selection::default()
+            },
         ] {
             assert_eq!(shown_and_noted(selection), (false, false));
         }
@@ -9054,7 +9955,7 @@ mod tests {
             index.set_initial_scan_freshness(&[denied("/root", "part/denied")]);
             for size in [SizeMetric::Apparent, SizeMetric::Allocated] {
                 let selection = Selection {
-                    size,
+                    filter: Filter { size, ..Selection::default().filter },
                     depth: Some(Bound::Limit(1)),
                     min_share: share("5%"),
                     ..Selection::default()
@@ -9083,7 +9984,11 @@ mod tests {
         part.set_initial_scan_freshness(&[denied("/part", "denied")]);
         let roots = labelled(&[("docs", "/docs"), ("part", "/part")]);
         let noted = |selection: Selection| {
-            let selection = Selection { size: SizeMetric::Apparent, ..selection };
+            let selection = {
+                let mut __sel = selection;
+                __sel.filter.size = SizeMetric::Apparent;
+                __sel
+            };
             let report = run_roots(&[&docs, &part], &roots, &query(&[ViewSpec::Tree], selection));
             assert!(!report.status.complete);
             report.notes.iter().any(|note| note == NOTE)
@@ -9148,16 +10053,49 @@ mod tests {
         let since = TimeWindow { since: Some(0), before: None };
         let selections = [
             Selection::default(),
-            Selection { size: SizeMetric::Apparent, ..Selection::default() },
-            Selection { kinds: vec![File], ..Selection::default() },
-            Selection { kinds: vec![Dir], ..Selection::default() },
-            Selection { kinds: vec![File], window: since, ..Selection::default() },
-            Selection { window: since, ..Selection::default() },
-            Selection { exclude: vec![pattern("large")], ..Selection::default() },
-            Selection { exclude: vec![pattern("a/denied")], ..Selection::default() },
-            Selection { include: vec![pattern("denied")], ..Selection::default() },
-            Selection { include: vec![pattern("file")], ..Selection::default() },
-            Selection { min_size: Some(150), ..Selection::default() },
+            Selection {
+                filter: Filter { size: SizeMetric::Apparent, ..Selection::default().filter },
+                ..Selection::default()
+            },
+            Selection {
+                filter: Filter { kinds: vec![File], ..Selection::default().filter },
+                ..Selection::default()
+            },
+            Selection {
+                filter: Filter { kinds: vec![Dir], ..Selection::default().filter },
+                ..Selection::default()
+            },
+            Selection {
+                filter: Filter { kinds: vec![File], window: since, ..Selection::default().filter },
+                ..Selection::default()
+            },
+            Selection {
+                filter: Filter { window: since, ..Selection::default().filter },
+                ..Selection::default()
+            },
+            Selection {
+                filter: Filter { exclude: vec![pattern("large")], ..Selection::default().filter },
+                ..Selection::default()
+            },
+            Selection {
+                filter: Filter {
+                    exclude: vec![pattern("a/denied")],
+                    ..Selection::default().filter
+                },
+                ..Selection::default()
+            },
+            Selection {
+                filter: Filter { include: vec![pattern("denied")], ..Selection::default().filter },
+                ..Selection::default()
+            },
+            Selection {
+                filter: Filter { include: vec![pattern("file")], ..Selection::default().filter },
+                ..Selection::default()
+            },
+            Selection {
+                filter: Filter { min_size: Some(150), ..Selection::default().filter },
+                ..Selection::default()
+            },
         ];
         let every_row = |selection: &Selection| Selection {
             depth: Some(Bound::All),
@@ -9220,7 +10158,7 @@ mod tests {
         assert_eq!(omissions[0].entries, 1);
 
         let selection = Selection {
-            size: SizeMetric::Apparent,
+            filter: Filter { size: SizeMetric::Apparent, ..Selection::default().filter },
             depth: Some(Bound::Limit(1)),
             breadth: Some(Bound::Limit(1)),
             limit: Some(Bound::Limit(2)),
@@ -9315,7 +10253,10 @@ mod tests {
             ViewSpec::Tree,
             ViewSpec::Extensions,
         ];
-        let selection = Selection { size: SizeMetric::Apparent, ..Selection::default() };
+        let selection = Selection {
+            filter: Filter { size: SizeMetric::Apparent, ..Selection::default().filter },
+            ..Selection::default()
+        };
         let together = run(&index, &query(&views, selection.clone()));
         for (i, view) in views.iter().enumerate() {
             let alone = run(&index, &query(&[*view], selection.clone()));
@@ -9424,7 +10365,9 @@ mod tests {
             tree_measured: false,
             activity: None,
             tree_views: false,
-            unfiltered_rows: Some(every_entry(&index)),
+            unfiltered_rows: Some(every_entry(&index, false)),
+            scope_anchor: None,
+            include_ignored_from: false,
         };
         let reads = std::slice::from_ref(&read);
         let summaries = metric_summaries(&views, reads, &request, AnalysisSet::ALL);
@@ -9451,7 +10394,7 @@ mod tests {
             for sort in [None, Some(SortKey::Metric("code_lines")), Some(SortKey::Name)] {
                 for min_share in [None, Some(ShareThreshold::parse("50%").expect("share"))] {
                     let selection = Selection {
-                        ignored,
+                        filter: Filter { ignored, ..Selection::default().filter },
                         sort,
                         min_share,
                         limit: Some(Bound::Limit(1)),
@@ -9511,7 +10454,10 @@ mod tests {
                 &index,
                 &query(
                     &[ViewSpec::Code],
-                    Selection { ignored: population, ..Selection::default() },
+                    Selection {
+                        filter: Filter { ignored: population, ..Selection::default().filter },
+                        ..Selection::default()
+                    },
                 ),
             );
             let Section::Code(overview) = &selected.sections[0] else { panic!("population") };
@@ -9562,7 +10508,8 @@ mod tests {
         let Section::Metrics { summary, .. } = &code_and_extensions.sections[0] else {
             panic!("languages")
         };
-        let Section::Extensions { rows, total, share_omitted } = &code_and_extensions.sections[1]
+        let Section::Extensions { rows, total, share_omitted, .. } =
+            &code_and_extensions.sections[1]
         else {
             panic!("extensions")
         };
@@ -9596,8 +10543,8 @@ mod tests {
             &query(
                 &[ViewSpec::Code],
                 Selection {
+                    filter: Filter { size: SizeMetric::Apparent, ..Selection::default().filter },
                     sort: Some(SortKey::Size),
-                    size: SizeMetric::Apparent,
                     ..Selection::default()
                 },
             ),
@@ -9607,7 +10554,7 @@ mod tests {
 
         let files = |reverse| {
             let selection = Selection {
-                kinds: vec![EntryKind::File],
+                filter: Filter { kinds: vec![EntryKind::File], ..Selection::default().filter },
                 sort: Some(SortKey::Metric("code_lines")),
                 reverse,
                 ..Selection::default()
@@ -9632,7 +10579,7 @@ mod tests {
         let mut dir_query = query(
             &[ViewSpec::List],
             Selection {
-                kinds: vec![EntryKind::Dir],
+                filter: Filter { kinds: vec![EntryKind::Dir], ..Selection::default().filter },
                 sort: Some(SortKey::Metric("code_lines")),
                 ..Selection::default()
             },
@@ -10040,7 +10987,7 @@ mod tests {
         let mut listed = query(
             &[ViewSpec::Files],
             Selection {
-                kinds: vec![EntryKind::File],
+                filter: Filter { kinds: vec![EntryKind::File], ..Selection::default().filter },
                 limit: Some(Bound::Limit(2)),
                 ..Selection::default()
             },
@@ -10101,8 +11048,11 @@ mod tests {
             crate::content::AnalysisRequest { profile: AnalysisSet::NONE.with_code(), workers: 1 },
         );
         let selection = Selection {
-            include: vec![pattern("src"), pattern("deep")],
-            exclude: vec![pattern("skip.rs")],
+            filter: Filter {
+                include: vec![pattern("src"), pattern("deep")],
+                exclude: vec![pattern("skip.rs")],
+                ..Selection::default().filter
+            },
             ..Selection::default()
         };
         let answer = run(&index, &query(&[ViewSpec::Code], selection));
@@ -10153,9 +11103,13 @@ mod tests {
         let (index, _) = crate::scan::scan_into_index(root.path(), &config).expect("scan");
         assert_eq!(index.ignored_classification(Path::new("known.rs")), Some(false));
         assert_eq!(index.ignored_classification(Path::new("guarded/uncertain.rs")), None);
-        for selection in
-            [Selection::default(), Selection { min_size: Some(0), ..Selection::default() }]
-        {
+        for selection in [
+            Selection::default(),
+            Selection {
+                filter: Filter { min_size: Some(0), ..Selection::default().filter },
+                ..Selection::default()
+            },
+        ] {
             let report = run(
                 &index,
                 &query(&[ViewSpec::Summary, ViewSpec::Tree, ViewSpec::Extensions], selection),
@@ -10213,8 +11167,11 @@ mod tests {
                 &query(
                     &[ViewSpec::Files],
                     Selection {
-                        kinds: vec![EntryKind::File],
-                        ignored: population,
+                        filter: Filter {
+                            kinds: vec![EntryKind::File],
+                            ignored: population,
+                            ..Selection::default().filter
+                        },
                         ..Selection::default()
                     },
                 ),
@@ -10249,7 +11206,10 @@ mod tests {
     #[test]
     fn metadata_grouping_views_use_the_generic_metric_projection() {
         let index = sample();
-        let apparent = Selection { size: SizeMetric::Apparent, ..Selection::default() };
+        let apparent = Selection {
+            filter: Filter { size: SizeMetric::Apparent, ..Selection::default().filter },
+            ..Selection::default()
+        };
         let report = run(
             &index,
             &query(&[ViewSpec::Types, ViewSpec::Families, ViewSpec::Languages], apparent),
@@ -10326,6 +11286,8 @@ mod tests {
         let measured = |newest_ns, complete| query_subtrees::DirectoryActivity {
             newest: Some(Times { modified: newest_ns, changed: newest_ns }),
             complete,
+            children_complete: complete,
+            incomplete_dirs: u64::from(!complete),
         };
         let activity = query_subtrees::ActivityTable::of(
             &index,
@@ -10339,7 +11301,10 @@ mod tests {
         // allocated blocks', which round every small file up to one.
         let query = query(
             &[ViewSpec::Tree],
-            Selection { size: SizeMetric::Apparent, ..Selection::default() },
+            Selection {
+                filter: Filter { size: SizeMetric::Apparent, ..Selection::default().filter },
+                ..Selection::default()
+            },
         );
         let grand = 1_000 + 5 + 3 + 200 + 2;
 
@@ -10385,10 +11350,15 @@ mod tests {
                 name: String::new(),
                 kind: EntryKind::Dir,
                 entry_ignored: None,
+                ignored_from: None,
                 bytes: grand,
                 allocated: 0,
                 files: 5,
                 dirs: 3,
+                symlinks: 0,
+                others: 0,
+                incomplete_dirs: 0,
+                children_complete: Some(complete),
                 ignored: None,
                 newest_file: None,
                 time: None,
@@ -10432,7 +11402,7 @@ mod tests {
             upsert("mixed/ordinary.rs", EntryKind::File, attrs(7, 7)),
         ]));
         let selection = |ignored| Selection {
-            ignored,
+            filter: Filter { ignored, ..Selection::default().filter },
             depth: Some(Bound::All),
             breadth: Some(Bound::All),
             limit: Some(Bound::All),
@@ -10492,7 +11462,7 @@ mod tests {
                 &query(
                     &[ViewSpec::Summary, ViewSpec::Tree, ViewSpec::Extensions],
                     Selection {
-                        ignored: population,
+                        filter: Filter { ignored: population, ..Selection::default().filter },
                         depth: Some(Bound::All),
                         min_share: Some(ShareThreshold::parse("0%").expect("share")),
                         ..Selection::default()
@@ -10533,7 +11503,7 @@ mod tests {
             TreeRemainder::from_tree(root.as_deref(), omissions).expect("hidden rows")
         };
         let mixed = remainder(Selection {
-            size: SizeMetric::Apparent,
+            filter: Filter { size: SizeMetric::Apparent, ..Selection::default().filter },
             depth: Some(Bound::Limit(1)),
             breadth: Some(Bound::Limit(2)),
             min_share: Some(ShareThreshold::parse("5%").expect("share")),
@@ -10551,14 +11521,14 @@ mod tests {
             assert_eq!((rows.bytes, usage(rows.ignored)), (Some(1_625), Some((1_025, 1_536))));
         }
         let excluded = remainder(Selection {
+            filter: Filter { ignored: IgnoredEntries::Exclude, ..Selection::default().filter },
             depth: Some(Bound::Limit(0)),
-            ignored: IgnoredEntries::Exclude,
             ..Selection::default()
         });
         assert_eq!((excluded.bytes, excluded.ignored), (Some(600), Some(IgnoredSize::default())));
         let only = remainder(Selection {
+            filter: Filter { ignored: IgnoredEntries::Only, ..Selection::default().filter },
             depth: Some(Bound::Limit(0)),
-            ignored: IgnoredEntries::Only,
             ..Selection::default()
         });
         assert_eq!((only.bytes, usage(only.ignored)), (Some(1_025), Some((1_025, 1_536))));
@@ -10592,9 +11562,8 @@ mod tests {
         assert_eq!(refused.ignored_classification(Path::new("guarded/uncertain.rs")), None);
 
         let selection = |ignored| Selection {
-            size: SizeMetric::Apparent,
+            filter: Filter { size: SizeMetric::Apparent, ignored, ..Selection::default().filter },
             depth: Some(Bound::Limit(0)),
-            ignored,
             ..Selection::default()
         };
         let cases = [
@@ -10624,7 +11593,7 @@ mod tests {
             let newest = tree_of(&run(index, &query))
                 .time
                 .expect("every tree has activity")
-                .get(query.selection.time);
+                .get(query.selection.filter.time);
             let mut request = crate::test_support::read_of(index, query);
             request.now = UNIX_EPOCH
                 + Duration::from_nanos(u64::try_from(newest).expect("after the epoch"))
@@ -10672,9 +11641,13 @@ mod tests {
     fn the_two_tiers_agree_on_the_ignored_share() {
         let index = classified_sample();
         let expected = IgnoredTally { files: 2, dirs: 2, bytes: 1_025, allocated: 1_024 + 512 };
-        for selection in
-            [Selection::default(), Selection { min_size: Some(0), ..Selection::default() }]
-        {
+        for selection in [
+            Selection::default(),
+            Selection {
+                filter: Filter { min_size: Some(0), ..Selection::default().filter },
+                ..Selection::default()
+            },
+        ] {
             let unfiltered = selection.is_unfiltered();
             let summary = summary_of(&run(&index, &query(&[ViewSpec::Summary], selection.clone())));
             assert_eq!(ignored_of(&summary), expected, "unfiltered: {unfiltered}");
@@ -10724,8 +11697,15 @@ mod tests {
         let index = classified_sample();
         // Apparent, so the ranking is by the distinct sizes the sample wrote rather than by
         // the 512-byte blocks they round up to.
-        let apparent = Selection { size: SizeMetric::Apparent, ..Selection::default() };
-        let with = |ignored| Selection { ignored, ..apparent.clone() };
+        let apparent = Selection {
+            filter: Filter { size: SizeMetric::Apparent, ..Selection::default().filter },
+            ..Selection::default()
+        };
+        let with = |ignored| {
+            let mut __sel = apparent.clone();
+            __sel.filter.ignored = ignored;
+            __sel
+        };
         let summary = |selection| summary_of(&run(&index, &query(&[ViewSpec::Summary], selection)));
         let total = summary(apparent.clone());
         let kept = summary(with(IgnoredEntries::Exclude));
@@ -10785,12 +11765,18 @@ mod tests {
         assert!(files.iter().all(|row| row.ignored.is_none()));
 
         let exclude = Query {
-            selection: Selection { ignored: IgnoredEntries::Exclude, ..Selection::default() },
+            selection: Selection {
+                filter: Filter { ignored: IgnoredEntries::Exclude, ..Selection::default().filter },
+                ..Selection::default()
+            },
             views: vec![ViewSpec::Summary],
             ..Query::default()
         };
         let only = Query {
-            selection: Selection { ignored: IgnoredEntries::Only, ..Selection::default() },
+            selection: Selection {
+                filter: Filter { ignored: IgnoredEntries::Only, ..Selection::default().filter },
+                ..Selection::default()
+            },
             ..exclude.clone()
         };
         // The request model refuses such a request before it reaches a reader, in each
@@ -11267,7 +12253,7 @@ mod tests {
         let root = tempfile::tempdir().expect("root");
         let index = installed_dependencies(root.path(), 0);
         let selection = |limit| Selection {
-            time: TimeBasis::Modified,
+            filter: Filter { time: TimeBasis::Modified, ..Selection::default().filter },
             limit: Some(limit),
             ..Selection::default()
         };
@@ -11312,15 +12298,20 @@ mod tests {
         }
 
         // Excluding ignored files leaves nothing to rank last.
-        let excluded = Selection { ignored: IgnoredEntries::Exclude, ..selection(Bound::Limit(1)) };
+        let excluded = {
+            let mut __sel = selection(Bound::Limit(1));
+            __sel.filter.ignored = IgnoredEntries::Exclude;
+            __sel
+        };
         let (rows, demoted) = recent_of(&run(&index, &query(&[ViewSpec::Recent], excluded)));
         assert_eq!((names(&rows), demoted), (vec!["keep-new.txt".to_owned()], 0));
 
         // `files` sorted by time is a listing, not ranked recency: time order alone.
-        let timed = Selection {
-            sort: Some(SortKey::Time),
-            kinds: vec![EntryKind::File],
-            ..selection(Bound::Limit(1))
+        let timed = {
+            let mut __sel = selection(Bound::Limit(1));
+            __sel.filter.kinds = vec![EntryKind::File];
+            __sel.sort = Some(SortKey::Time);
+            __sel
         };
         let Section::Files { rows, ignored_demoted, .. } =
             &run(&index, &query(&[ViewSpec::Files], timed)).sections[0]
@@ -11383,8 +12374,11 @@ mod tests {
         for key in keys {
             for reverse in [false, true] {
                 let selection = |limit| Selection {
-                    time: TimeBasis::Modified,
-                    size: SizeMetric::Apparent,
+                    filter: Filter {
+                        time: TimeBasis::Modified,
+                        size: SizeMetric::Apparent,
+                        ..Selection::default().filter
+                    },
                     limit: Some(limit),
                     sort: Some(key),
                     reverse,
@@ -11393,7 +12387,11 @@ mod tests {
                 // `files` over regular files is a listing, which never ranks: the order an
                 // explicit key means.
                 let listed = |limit| {
-                    let files = Selection { kinds: vec![EntryKind::File], ..selection(limit) };
+                    let files = {
+                        let mut __sel = selection(limit);
+                        __sel.filter.kinds = vec![EntryKind::File];
+                        __sel
+                    };
                     match &run(&index, &query(&[ViewSpec::Files], files)).sections[0] {
                         Section::Files { rows, .. } => names(rows),
                         other => panic!("expected a files section, got {other:?}"),
@@ -11447,7 +12445,7 @@ mod tests {
         }
         // With no sort chosen the same page differs: an unignored file comes first.
         let unsorted = Selection {
-            time: TimeBasis::Modified,
+            filter: Filter { time: TimeBasis::Modified, ..Selection::default().filter },
             limit: Some(Bound::Limit(1)),
             ..Selection::default()
         };
@@ -11477,7 +12475,7 @@ mod tests {
         // Under `--reverse` the page reads oldest first, and gitignored files still rank last.
         for reverse in [false, true] {
             let selection = |limit| Selection {
-                time: TimeBasis::Modified,
+                filter: Filter { time: TimeBasis::Modified, ..Selection::default().filter },
                 limit: Some(limit),
                 reverse,
                 ..Selection::default()
@@ -11522,7 +12520,11 @@ mod tests {
         let all = [&big, &other, &empty];
         // Apparent bytes, so each file's size is exactly what the shares above say.
         let tree = |selection: Selection| {
-            let selection = Selection { size: SizeMetric::Apparent, ..selection };
+            let selection = {
+                let mut __sel = selection;
+                __sel.filter.size = SizeMetric::Apparent;
+                __sel
+            };
             run_roots(&all, &roots, &query(&[ViewSpec::Tree], selection))
         };
         let names = |trees: &RootTrees| {
@@ -11996,7 +12998,7 @@ mod tests {
         );
         let roots = labelled(&[("alpha", "/alpha"), ("beta", "/beta"), ("gamma", "/gamma")]);
         let selection = Selection {
-            size: SizeMetric::Apparent,
+            filter: Filter { size: SizeMetric::Apparent, ..Selection::default().filter },
             min_share: Some(ShareThreshold::parse("0%").expect("share")),
             limit: Some(Bound::Limit(6)),
             ..Selection::default()
@@ -12076,7 +13078,7 @@ mod tests {
             let partial_roots =
                 labelled(&[("kept", "/kept"), ("complete", "/complete"), ("partial", "/partial")]);
             let capped = Selection {
-                size: SizeMetric::Apparent,
+                filter: Filter { size: SizeMetric::Apparent, ..Selection::default().filter },
                 min_share: Some(ShareThreshold::parse("0%").expect("share")),
                 limit: Some(Bound::Limit(2)),
                 ..Selection::default()
@@ -12158,7 +13160,7 @@ mod tests {
             (&refused_index, AnalysisSet::NONE),
             (&analyzed_index, AnalysisSet::ALL),
         ] {
-            let members = every_entry(index);
+            let members = every_entry(index, false);
             let held =
                 index.content().and_then(|tier| tier.admit(&index.content_identity(analysis)));
             let measuring =

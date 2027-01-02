@@ -82,7 +82,7 @@ impl TreeStatus {
                 (issue.path.clone().unwrap_or_default(), issue.clone()),
             );
         }
-        let unknown_population = request.query.selection.ignored != IgnoredEntries::Include
+        let unknown_population = request.query.selection.filter.ignored != IgnoredEntries::Include
             && index.control_table().refused_len() > 0;
         if unknown_population {
             for refusal in index.control_table().refusals() {

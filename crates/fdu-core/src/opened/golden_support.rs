@@ -388,7 +388,7 @@ impl SessionModel {
             .read(ReadRequest {
                 projections: vec![
                     ReadProjection::Flat {
-                        selection: crate::query::EntrySelection::default(),
+                        filter: crate::query::Filter::default(),
                         shape: RowShape::Full,
                         page: crate::PageRequest {
                             limit: crate::MAX_PAGE_ROWS,

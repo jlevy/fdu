@@ -2035,8 +2035,8 @@ fn opened_selected_read(arguments: &Arguments, read: SelectedRead) -> ProbeResul
         ));
     }
 
-    let mut selection = fdu_core::query::EntrySelection::default();
-    selection.query.kinds = vec![EntryKind::File];
+    let mut filter = fdu_core::query::Filter::default();
+    filter.kinds = vec![EntryKind::File];
     // This thread's counts, not the process's: the reads run here, and a discovery worker
     // that flushes its counts as it exits after settling would otherwise be charged to
     // them.
@@ -2045,8 +2045,8 @@ fn opened_selected_read(arguments: &Arguments, read: SelectedRead) -> ProbeResul
     let mut observed = 0_u64;
     for _ in 0..arguments.queries {
         let result = match read {
-            SelectedRead::Flat => selected_flat_rows(&opened, &selection),
-            SelectedRead::Aggregate => selected_count(&opened, &selection),
+            SelectedRead::Flat => selected_flat_rows(&opened, &filter),
+            SelectedRead::Aggregate => selected_count(&opened, &filter),
             SelectedRead::Overview => overview_reports(&opened),
         };
         observed = match result {
@@ -2097,8 +2097,8 @@ fn overview_reports(opened: &OpenedIndex) -> ProbeResult<u64> {
     // Each report's selection is the base with `edit` applied.
     let report = |views: Vec<ViewSpec>, edit: &dyn Fn(&mut Selection)| {
         let mut selection = Selection::default();
-        selection.size = fdu_core::query::SizeMetric::Apparent;
-        selection.time = fdu_core::TimeBasis::Modified;
+        selection.filter.size = fdu_core::query::SizeMetric::Apparent;
+        selection.filter.time = fdu_core::TimeBasis::Modified;
         edit(&mut selection);
         let query = Query { views, selection, ..Query::default() };
         ReadProjection::Report(ReportRequest::new(query, now, fdu_core::MAX_PAGE_WORK))
@@ -2111,19 +2111,20 @@ fn overview_reports(opened: &OpenedIndex) -> ProbeResult<u64> {
         report(vec![ViewSpec::Summary, ViewSpec::Extensions, ViewSpec::Types], &ranked),
         report(vec![ViewSpec::Types], &|selection| {
             ranked(selection);
-            selection.ignored = fdu_core::query::IgnoredEntries::Exclude;
+            selection.filter.ignored = fdu_core::query::IgnoredEntries::Exclude;
         }),
         report(vec![ViewSpec::Recent], &|selection| {
             selection.limit = Some(Bound::Limit(1));
             selection.reverse = true;
-            selection.kinds = vec![EntryKind::File];
+            selection.filter.kinds = vec![EntryKind::File];
         }),
     ];
     projections.extend(WINDOWS_SECONDS.map(|seconds| {
         let since = now_ns.saturating_sub(seconds.saturating_mul(1_000_000_000));
         report(vec![ViewSpec::Summary], &|selection| {
-            selection.kinds = vec![EntryKind::File];
-            selection.window = fdu_core::query::TimeWindow { since: Some(since), before: None };
+            selection.filter.kinds = vec![EntryKind::File];
+            selection.filter.window =
+                fdu_core::query::TimeWindow { since: Some(since), before: None };
         })
     }));
     let response = opened.read(ReadRequest { projections, expected: None })?;
@@ -2136,14 +2137,11 @@ fn overview_reports(opened: &OpenedIndex) -> ProbeResult<u64> {
     Ok(response.work.rows_returned)
 }
 
-/// Every full row `selection` admits, page by page; returns how many there were.
-fn selected_flat_rows(
-    opened: &OpenedIndex,
-    selection: &fdu_core::query::EntrySelection,
-) -> ProbeResult<u64> {
+/// Every full row `filter` admits, page by page; returns how many there were.
+fn selected_flat_rows(opened: &OpenedIndex, filter: &fdu_core::query::Filter) -> ProbeResult<u64> {
     let page = PageRequest { limit: fdu_core::MAX_PAGE_ROWS, max_work: fdu_core::MAX_PAGE_WORK };
     let mut projection =
-        ReadProjection::Flat { selection: selection.clone(), shape: RowShape::Full, page };
+        ReadProjection::Flat { filter: filter.clone(), shape: RowShape::Full, page };
     let mut rows = 0_u64;
     loop {
         let response =
@@ -2160,14 +2158,11 @@ fn selected_flat_rows(
     }
 }
 
-/// The exact number of entries `selection` admits.
-fn selected_count(
-    opened: &OpenedIndex,
-    selection: &fdu_core::query::EntrySelection,
-) -> ProbeResult<u64> {
+/// The exact number of entries `filter` admits.
+fn selected_count(opened: &OpenedIndex, filter: &fdu_core::query::Filter) -> ProbeResult<u64> {
     let response = opened.read(ReadRequest {
         projections: vec![ReadProjection::Aggregate {
-            selection: selection.clone(),
+            filter: filter.clone(),
             count_cap: fdu_core::MAX_COUNT_CAP,
             max_work: fdu_core::MAX_PAGE_WORK,
         }],
@@ -2243,7 +2238,7 @@ fn summarize_opened(opened: &OpenedIndex, version: EngineVersion) -> ProbeResult
     // at the terminal version; the bound limits temporary rows, not corpus size.
     let page = PageRequest { limit: fdu_core::MAX_PAGE_ROWS, max_work: fdu_core::MAX_PAGE_WORK };
     let mut projection = ReadProjection::Flat {
-        selection: fdu_core::query::EntrySelection::default(),
+        filter: fdu_core::query::Filter::default(),
         shape: RowShape::Compact,
         page,
     };

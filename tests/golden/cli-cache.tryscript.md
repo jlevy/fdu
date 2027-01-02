@@ -27,7 +27,8 @@ patterns:
 ```console
 $ fdu --cache off --view tree --format json --size apparent --depth 0 --limit 0 project
 {
-  "schema": "fdu.report/14",
+  "schema": "fdu.report/15",
+  "section_versions": {"envelope": 15, "tree": 15},
   "generator": "fdu 0.8.1",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -116,7 +117,8 @@ one.
 ```console
 $ fdu --view tree --format json --size apparent --depth 0 --limit 0 project
 {
-  "schema": "fdu.report/14",
+  "schema": "fdu.report/15",
+  "section_versions": {"envelope": 15, "tree": 15},
   "generator": "fdu 0.8.1",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -211,7 +213,8 @@ fdu: snapshot is not usable: no usable snapshot for this root and scan scope; a 
 ```console
 $ fdu --cache on --view tree --format json --size apparent --depth 0 --limit 0 project
 {
-  "schema": "fdu.report/14",
+  "schema": "fdu.report/15",
+  "section_versions": {"envelope": 15, "tree": 15},
   "generator": "fdu 0.8.1",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -298,7 +301,8 @@ Under `auto` the report scans fresh and leaves the snapshot as it found it.
 ```console
 $ fdu --view tree --format json --size apparent --depth 0 --limit 0 project
 {
-  "schema": "fdu.report/14",
+  "schema": "fdu.report/15",
+  "section_versions": {"envelope": 15, "tree": 15},
   "generator": "fdu 0.8.1",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -385,7 +389,8 @@ fixture expanded
 ```console
 $ fdu --cache on --view tree --format json --size apparent --depth 0 --limit 0 project
 {
-  "schema": "fdu.report/14",
+  "schema": "fdu.report/15",
+  "section_versions": {"envelope": 15, "tree": 15},
   "generator": "fdu 0.8.1",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -463,7 +468,8 @@ answers with the changed total rather than the one the first run recorded.
 ```console
 $ fdu --stale-ok --view tree --format json --size apparent --depth 0 --limit 0 project
 {
-  "schema": "fdu.report/14",
+  "schema": "fdu.report/15",
+  "section_versions": {"envelope": 15, "tree": 15},
   "generator": "fdu 0.8.1",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -551,7 +557,8 @@ $ fdu --watch --stale-ok project
 ```console
 $ fdu --view tree --format json --size apparent --scan-depth 1 --depth 0 --limit 0 project
 {
-  "schema": "fdu.report/14",
+  "schema": "fdu.report/15",
+  "section_versions": {"envelope": 15, "tree": 15},
   "generator": "fdu 0.8.1",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -638,7 +645,8 @@ A run that writes replaces the corrupt file.
 ```console
 $ fdu --cache on --view tree --format json --size apparent --scan-depth 1 --depth 0 --limit 0 project
 {
-  "schema": "fdu.report/14",
+  "schema": "fdu.report/15",
+  "section_versions": {"envelope": 15, "tree": 15},
   "generator": "fdu 0.8.1",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -725,7 +733,8 @@ it reads only the sizes a default scan also recorded; it says it read no rules.
 ```console
 $ fdu --cache on --view tree --format json --size apparent --depth 0 --limit 0 project
 {
-  "schema": "fdu.report/14",
+  "schema": "fdu.report/15",
+  "section_versions": {"envelope": 15, "tree": 15},
   "generator": "fdu 0.8.1",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -798,7 +807,8 @@ $ fdu --cache on --view tree --format json --size apparent --depth 0 --limit 0 p
 ```console
 $ fdu --no-gitignore --stale-ok --view tree --format json --size apparent --depth 0 --limit 0 project
 {
-  "schema": "fdu.report/14",
+  "schema": "fdu.report/15",
+  "section_versions": {"envelope": 15, "tree": 15},
   "generator": "fdu 0.8.1",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -869,7 +879,8 @@ stronger snapshot usable by a subsequent default `--stale-ok` request.
 ```console
 $ fdu --no-gitignore --format json --size apparent --limit 0 project
 {
-  "schema": "fdu.report/14",
+  "schema": "fdu.report/15",
+  "section_versions": {"envelope": 15, "list": 15},
   "generator": "fdu 0.8.1",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -926,7 +937,8 @@ $ fdu --no-gitignore --format json --size apparent --limit 0 project
 ```console
 $ fdu --stale-ok --format json --size apparent --limit 0 project
 {
-  "schema": "fdu.report/14",
+  "schema": "fdu.report/15",
+  "section_versions": {"envelope": 15, "list": 15},
   "generator": "fdu 0.8.1",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -994,7 +1006,8 @@ way out.
 ```console
 $ fdu --no-gitignore --cache on --view tree --format json --size apparent --depth 0 --limit 0 project
 {
-  "schema": "fdu.report/14",
+  "schema": "fdu.report/15",
+  "section_versions": {"envelope": 15, "tree": 15},
   "generator": "fdu 0.8.1",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -1080,7 +1093,8 @@ $ fdu --cache on --quiet --kind file --since 2000-01-01T00:00:00Z --view summary
 ```console
 $ fdu --stale-ok --kind dir --include src --view summary --format json --size apparent project
 {
-  "schema": "fdu.report/14",
+  "schema": "fdu.report/15",
+  "section_versions": {"envelope": 15, "summary": 15},
   "generator": "fdu 0.8.1",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -1133,6 +1147,10 @@ $ fdu --stale-ok --kind dir --include src --view summary --format json --size ap
       "summary": {
         "files": 2,
         "dirs": 1,
+        "symlinks": 0,
+        "others": 0,
+        "incomplete_dirs": 0,
+        "children_complete": true,
         "bytes": 36,
         "allocated": [ALLOCATED],
         "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0},
@@ -1149,7 +1167,8 @@ $ fdu --stale-ok --kind dir --include src --view summary --format json --size ap
 ```console
 $ fdu --stale-ok --kind file --since 2000-01-01T00:00:00Z --before 2200-01-01T00:00:00Z --view summary --format json --size apparent project
 {
-  "schema": "fdu.report/14",
+  "schema": "fdu.report/15",
+  "section_versions": {"envelope": 15, "summary": 15},
   "generator": "fdu 0.8.1",
   "root": "[SCAN_PATH]",
   "age_reference_ns": [AGE_NS],
@@ -1202,6 +1221,10 @@ $ fdu --stale-ok --kind file --since 2000-01-01T00:00:00Z --before 2200-01-01T00
       "summary": {
         "files": 7,
         "dirs": 0,
+        "symlinks": 0,
+        "others": 0,
+        "incomplete_dirs": 0,
+        "children_complete": true,
         "bytes": 294,
         "allocated": [ALLOCATED],
         "ignored": {"files": 1, "dirs": 0, "bytes": 128, "allocated": [ALLOCATED]},

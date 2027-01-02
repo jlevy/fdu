@@ -233,9 +233,9 @@ FAIL [ROOT]/tests/parity/.corpus/cli-axes.tryscript.md
   ✓ JSON Carries the Versioned Envelope
   ✗ JSONL Is One Document per Line
 @@ -1,2 +1,2 @@
--{"schema": "fdu.report/14", "generator": "fdu 0.8.1", "root": "[SCAN_PATH]", "age_reference_ns": [AGE_NS], "age_reference_at": "[RFC3339]", "request": {"scope": {"max_depth": null, "follow_symlinks": false, "one_filesystem": false, "exclude_special": false, "read_controls": true, "population": "include"}, "analyze": [], "size": "apparent", "time": "changed", "sort_metric": null, "views": ["types"], "omitted_views": []}, "status": {"complete": true, "coverage": {"kind": "complete"}, "errors": [], "errors_omitted": 0}, "selected": {"files": 7, "dirs": 3, "bytes": 269, "allocated": [ALLOCATED]}, "scanned": {"files": 7, "dirs": 3, "bytes": 269, "allocated": [ALLOCATED]}, "provenance": {"source": "cold_scan", "freshness": "fresh", "scan_started_at": "[RFC3339]", "generated_at": "[RFC3339]", "tiers": {"entries": {"source": "scanned", "freshness": "fresh", "observed_at_ns": [MTIME_NS]}, "content": null}}, "ignore_rules": {"limits": {"budget": 4194304, "line_limit": 16384}, "applied": 1, "rules": 1, "refused": 0, "refusals": []}, "analysis": null}
+-{"schema": "fdu.report/15", "section_versions": {"envelope": 15, "types": 14}, "generator": "fdu 0.8.1", "root": "[SCAN_PATH]", "age_reference_ns": [AGE_NS], "age_reference_at": "[RFC3339]", "request": {"scope": {"max_depth": null, "follow_symlinks": false, "one_filesystem": false, "exclude_special": false, "read_controls": true, "population": "include"}, "analyze": [], "size": "apparent", "time": "changed", "sort_metric": null, "views": ["types"], "omitted_views": []}, "status": {"complete": true, "coverage": {"kind": "complete"}, "errors": [], "errors_omitted": 0}, "selected": {"files": 7, "dirs": 3, "bytes": 269, "allocated": [ALLOCATED]}, "scanned": {"files": 7, "dirs": 3, "bytes": 269, "allocated": [ALLOCATED]}, "provenance": {"source": "cold_scan", "freshness": "fresh", "scan_started_at": "[RFC3339]", "generated_at": "[RFC3339]", "tiers": {"entries": {"source": "scanned", "freshness": "fresh", "observed_at_ns": [MTIME_NS]}, "content": null}}, "ignore_rules": {"limits": {"budget": 4194304, "line_limit": 16384}, "applied": 1, "rules": 1, "refused": 0, "refusals": []}, "analysis": null}
 -{"view": "types", "metrics": {"group": "type", "share_metric": "apparent_bytes", "bound": {"shown": 1, "total": 5}, "share_omitted": 0, "total": {"id": "total", "family": "unknown", "files": 7, "bytes": 269, "allocated": [ALLOCATED], "share": {"numerator": 269, "denominator": 269}, "metrics": {}, "coverage": {}, "detection": {"sources": {"exact_filename": 1, "compound_extension": 1, "extension": 4, "unknown": 1}, "confidence": {"certain": 6, "heuristic": 1}, "flags": {"generated": 0, "vendored": 0, "documentation": 2}}}, "rows": [{"id": "archive", "family": "binary", "files": 1, "bytes": 128, "allocated": [ALLOCATED], "share": {"numerator": 128, "denominator": 269}, "metrics": {}, "coverage": {}, "detection": {"sources": {"compound_extension": 1}, "confidence": {"certain": 1}, "flags": {"generated": 0, "vendored": 0, "documentation": 0}}}]}}
-+{"schema": "fdu.report/14", "generator": "fdu 0.8.1", "root": "[SANDBOX]/project", "age_reference_ns": [AGE_NS_VALUE], "age_reference_at": "[RFC3339]", "request": {"scope": {"max_depth": null, "follow_symlinks": false, "one_filesystem": false, "exclude_special": false, "read_controls": true, "population": "include"}, "analyze": [], "size": "apparent", "time": "changed", "sort_metric": null, "views": ["types"], "omitted_views": []}, "status": {"complete": true, "coverage": {"kind": "complete"}, "errors": [], "errors_omitted": 0}, "selected": {"files": 7, "dirs": 3, "bytes": 269, "allocated": [ALLOCATED_VALUE]}, "scanned": {"files": 7, "dirs": 3, "bytes": 269, "allocated": [ALLOCATED_VALUE]}, "provenance": {"source": "cold_scan", "freshness": "fresh", "scan_started_at": "[RFC3339]", "generated_at": "[RFC3339]", "tiers": {"entries": {"source": "scanned", "freshness": "fresh", "observed_at_ns": [MTIME_NS_VALUE]}, "content": null}}, "ignore_rules": {"limits": {"budget": 4194304, "line_limit": 16384}, "applied": 1, "rules": 1, "refused": 0, "refusals": []}, "analysis": null}
++{"schema": "fdu.report/15", "section_versions": {"envelope": 15, "types": 14}, "generator": "fdu 0.8.1", "root": "[SANDBOX]/project", "age_reference_ns": [AGE_NS_VALUE], "age_reference_at": "[RFC3339]", "request": {"scope": {"max_depth": null, "follow_symlinks": false, "one_filesystem": false, "exclude_special": false, "read_controls": true, "population": "include"}, "analyze": [], "size": "apparent", "time": "changed", "sort_metric": null, "views": ["types"], "omitted_views": []}, "status": {"complete": true, "coverage": {"kind": "complete"}, "errors": [], "errors_omitted": 0}, "selected": {"files": 7, "dirs": 3, "bytes": 269, "allocated": [ALLOCATED_VALUE]}, "scanned": {"files": 7, "dirs": 3, "bytes": 269, "allocated": [ALLOCATED_VALUE]}, "provenance": {"source": "cold_scan", "freshness": "fresh", "scan_started_at": "[RFC3339]", "generated_at": "[RFC3339]", "tiers": {"entries": {"source": "scanned", "freshness": "fresh", "observed_at_ns": [MTIME_NS_VALUE]}, "content": null}}, "ignore_rules": {"limits": {"budget": 4194304, "line_limit": 16384}, "applied": 1, "rules": 1, "refused": 0, "refusals": []}, "analysis": null}
 +{"view": "types", "metrics": {"group": "type", "share_metric": "apparent_bytes", "bound": {"shown": 1, "total": 5}, "share_omitted": 0, "total": {"id": "total", "family": "unknown", "files": 7, "bytes": 269, "allocated": [ALLOCATED_VALUE], "share": {"numerator": 269, "denominator": 269}, "metrics": {}, "coverage": {}, "detection": {"sources": {"exact_filename": 1, "compound_extension": 1, "extension": 4, "unknown": 1}, "confidence": {"certain": 6, "heuristic": 1}, "flags": {"generated": 0, "vendored": 0, "documentation": 2}}}, "rows": [{"id": "archive", "family": "binary", "files": 1, "bytes": 128, "allocated": [ALLOCATED_VALUE], "share": {"numerator": 128, "denominator": 269}, "metrics": {}, "coverage": {}, "detection": {"sources": {"compound_extension": 1}, "confidence": {"certain": 1}, "flags": {"generated": 0, "vendored": 0, "documentation": 0}}}]}}
     stderr:
 @@ -1,2 +1,2 @@
@@ -280,10 +280,10 @@ FAIL [ROOT]/tests/parity/.corpus/cli-axes.tryscript.md
   ✓ The Next Run Scans Cold Again, Because Reading Cannot Pay
   ✗ `--stale-ok` Answers Without Touching the Tree, and Says It Is Stale
 @@ -1,2 +1,2 @@
--{"schema": "fdu.report/14", "generator": "fdu 0.8.1", "root": "[SCAN_PATH]", "age_reference_ns": [AGE_NS], "age_reference_at": "[RFC3339]", "request": {"scope": {"max_depth": null, "follow_symlinks": false, "one_filesystem": false, "exclude_special": false, "read_controls": true, "population": "include"}, "analyze": [], "size": "apparent", "time": "changed", "sort_metric": null, "views": ["tree"], "omitted_views": []}, "status": {"complete": true, "coverage": {"kind": "complete"}, "errors": [], "errors_omitted": 0}, "selected": {"files": 7, "dirs": 3, "bytes": 269, "allocated": [ALLOCATED]}, "scanned": {"files": 7, "dirs": 3, "bytes": 269, "allocated": [ALLOCATED]}, "provenance": {"source": "cache_only", "freshness": "stale", "scan_started_at": "[RFC3339]", "generated_at": "[RFC3339]", "tiers": {"entries": {"source": "cached", "freshness": "stale", "observed_at_ns": [MTIME_NS]}, "content": null}}, "ignore_rules": {"limits": {"budget": 4194304, "line_limit": 16384}, "applied": 1, "rules": 1, "refused": 0, "refusals": []}, "analysis": null}
--{"view": "tree", "limits": {"depth": 5, "min_share": "1%", "breadth": null, "rows": null}, "tree": {"name": ".", "path": "", "kind": "dir", "entry_ignored": false, "bytes": 269, "allocated": [ALLOCATED], "files": 7, "dirs": 3, "ignored": {"files": 1, "dirs": 1, "bytes": 128, "allocated": [ALLOCATED]}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": true, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": null, "truncated": false, "omissions": [], "children": [{"name": "dist", "path": "dist", "kind": "dir", "entry_ignored": true, "bytes": 128, "allocated": [ALLOCATED], "files": 1, "dirs": 0, "ignored": {"files": 1, "dirs": 0, "bytes": 128, "allocated": [ALLOCATED]}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": true, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": null, "truncated": false, "omissions": [], "children": [{"name": "acorn-0.1.0.tar.gz", "path": "dist[JSON_SEP]acorn-0.1.0.tar.gz", "kind": "file", "entry_ignored": true, "bytes": 128, "allocated": [ALLOCATED], "files": 1, "dirs": 0, "ignored": {"files": 1, "dirs": 0, "bytes": 128, "allocated": [ALLOCATED]}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": {"file_type": "archive", "family": "binary", "source": "compound_extension", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": false}}, "truncated": false, "omissions": [], "children": []}]}, {"name": "README.md", "path": "README.md", "kind": "file", "entry_ignored": false, "bytes": 48, "allocated": [ALLOCATED], "files": 1, "dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": {"file_type": "markdown", "family": "prose", "source": "extension", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": true}}, "truncated": false, "omissions": [], "children": []}, {"name": "src", "path": "src", "kind": "dir", "entry_ignored": false, "bytes": 36, "allocated": [ALLOCATED], "files": 2, "dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": true, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": null, "truncated": false, "omissions": [], "children": [{"name": "alpha.rs", "path": "src[JSON_SEP]alpha.rs", "kind": "file", "entry_ignored": false, "bytes": 18, "allocated": [ALLOCATED], "files": 1, "dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": {"file_type": "rust", "family": "code", "source": "extension", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": false}}, "truncated": false, "omissions": [], "children": []}, {"name": "omega.rs", "path": "src[JSON_SEP]omega.rs", "kind": "file", "entry_ignored": false, "bytes": 18, "allocated": [ALLOCATED], "files": 1, "dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": {"file_type": "rust", "family": "code", "source": "extension", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": false}}, "truncated": false, "omissions": [], "children": []}]}, {"name": "Makefile", "path": "Makefile", "kind": "file", "entry_ignored": false, "bytes": 28, "allocated": [ALLOCATED], "files": 1, "dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": {"file_type": "make", "family": "code", "source": "exact_filename", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": false}}, "truncated": false, "omissions": [], "children": []}, {"name": "docs", "path": "docs", "kind": "dir", "entry_ignored": false, "bytes": 23, "allocated": [ALLOCATED], "files": 1, "dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": true, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": null, "truncated": false, "omissions": [], "children": [{"name": "FAQ.MD", "path": "docs[JSON_SEP]FAQ.MD", "kind": "file", "entry_ignored": false, "bytes": 23, "allocated": [ALLOCATED], "files": 1, "dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": {"file_type": "markdown", "family": "prose", "source": "extension", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": true}}, "truncated": false, "omissions": [], "children": []}]}, {"name": ".gitignore", "path": ".gitignore", "kind": "file", "entry_ignored": false, "bytes": 6, "allocated": [ALLOCATED], "files": 1, "dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": {"file_type": "unknown", "family": "unknown", "source": "unknown", "confidence": "heuristic", "flags": {"generated": false, "vendored": false, "documentation": false}}, "truncated": false, "omissions": [], "children": []}]}, "omissions": [], "remainder": null}
-+{"schema": "fdu.report/14", "generator": "fdu 0.8.1", "root": "[SANDBOX]/project", "age_reference_ns": [AGE_NS_VALUE], "age_reference_at": "[RFC3339]", "request": {"scope": {"max_depth": null, "follow_symlinks": false, "one_filesystem": false, "exclude_special": false, "read_controls": true, "population": "include"}, "analyze": [], "size": "apparent", "time": "changed", "sort_metric": null, "views": ["tree"], "omitted_views": []}, "status": {"complete": true, "coverage": {"kind": "complete"}, "errors": [], "errors_omitted": 0}, "selected": {"files": 7, "dirs": 3, "bytes": 269, "allocated": [ALLOCATED_VALUE]}, "scanned": {"files": 7, "dirs": 3, "bytes": 269, "allocated": [ALLOCATED_VALUE]}, "provenance": {"source": "cache_only", "freshness": "stale", "scan_started_at": "[RFC3339]", "generated_at": "[RFC3339]", "tiers": {"entries": {"source": "cached", "freshness": "stale", "observed_at_ns": [MTIME_NS_VALUE]}, "content": null}}, "ignore_rules": {"limits": {"budget": 4194304, "line_limit": 16384}, "applied": 1, "rules": 1, "refused": 0, "refusals": []}, "analysis": null}
-+{"view": "tree", "limits": {"depth": 5, "min_share": "1%", "breadth": null, "rows": null}, "tree": {"name": ".", "path": "", "kind": "dir", "entry_ignored": false, "bytes": 269, "allocated": [ALLOCATED_VALUE], "files": 7, "dirs": 3, "ignored": {"files": 1, "dirs": 1, "bytes": 128, "allocated": [ALLOCATED_VALUE]}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": true, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": null, "truncated": false, "omissions": [], "children": [{"name": "dist", "path": "dist", "kind": "dir", "entry_ignored": true, "bytes": 128, "allocated": [ALLOCATED_VALUE], "files": 1, "dirs": 0, "ignored": {"files": 1, "dirs": 0, "bytes": 128, "allocated": [ALLOCATED_VALUE]}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": true, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": null, "truncated": false, "omissions": [], "children": [{"name": "acorn-0.1.0.tar.gz", "path": "dist/acorn-0.1.0.tar.gz", "kind": "file", "entry_ignored": true, "bytes": 128, "allocated": [ALLOCATED_VALUE], "files": 1, "dirs": 0, "ignored": {"files": 1, "dirs": 0, "bytes": 128, "allocated": [ALLOCATED_VALUE]}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": {"file_type": "archive", "family": "binary", "source": "compound_extension", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": false}}, "truncated": false, "omissions": [], "children": []}]}, {"name": "README.md", "path": "README.md", "kind": "file", "entry_ignored": false, "bytes": 48, "allocated": [ALLOCATED_VALUE], "files": 1, "dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": {"file_type": "markdown", "family": "prose", "source": "extension", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": true}}, "truncated": false, "omissions": [], "children": []}, {"name": "src", "path": "src", "kind": "dir", "entry_ignored": false, "bytes": 36, "allocated": [ALLOCATED_VALUE], "files": 2, "dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": true, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": null, "truncated": false, "omissions": [], "children": [{"name": "alpha.rs", "path": "src/alpha.rs", "kind": "file", "entry_ignored": false, "bytes": 18, "allocated": [ALLOCATED_VALUE], "files": 1, "dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": {"file_type": "rust", "family": "code", "source": "extension", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": false}}, "truncated": false, "omissions": [], "children": []}, {"name": "omega.rs", "path": "src/omega.rs", "kind": "file", "entry_ignored": false, "bytes": 18, "allocated": [ALLOCATED_VALUE], "files": 1, "dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": {"file_type": "rust", "family": "code", "source": "extension", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": false}}, "truncated": false, "omissions": [], "children": []}]}, {"name": "Makefile", "path": "Makefile", "kind": "file", "entry_ignored": false, "bytes": 28, "allocated": [ALLOCATED_VALUE], "files": 1, "dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": {"file_type": "make", "family": "code", "source": "exact_filename", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": false}}, "truncated": false, "omissions": [], "children": []}, {"name": "docs", "path": "docs", "kind": "dir", "entry_ignored": false, "bytes": 23, "allocated": [ALLOCATED_VALUE], "files": 1, "dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": true, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": null, "truncated": false, "omissions": [], "children": [{"name": "FAQ.MD", "path": "docs/FAQ.MD", "kind": "file", "entry_ignored": false, "bytes": 23, "allocated": [ALLOCATED_VALUE], "files": 1, "dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": {"file_type": "markdown", "family": "prose", "source": "extension", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": true}}, "truncated": false, "omissions": [], "children": []}]}, {"name": ".gitignore", "path": ".gitignore", "kind": "file", "entry_ignored": false, "bytes": 6, "allocated": [ALLOCATED_VALUE], "files": 1, "dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": {"file_type": "unknown", "family": "unknown", "source": "unknown", "confidence": "heuristic", "flags": {"generated": false, "vendored": false, "documentation": false}}, "truncated": false, "omissions": [], "children": []}]}, "omissions": [], "remainder": null}
+-{"schema": "fdu.report/15", "section_versions": {"envelope": 15, "tree": 15}, "generator": "fdu 0.8.1", "root": "[SCAN_PATH]", "age_reference_ns": [AGE_NS], "age_reference_at": "[RFC3339]", "request": {"scope": {"max_depth": null, "follow_symlinks": false, "one_filesystem": false, "exclude_special": false, "read_controls": true, "population": "include"}, "analyze": [], "size": "apparent", "time": "changed", "sort_metric": null, "views": ["tree"], "omitted_views": []}, "status": {"complete": true, "coverage": {"kind": "complete"}, "errors": [], "errors_omitted": 0}, "selected": {"files": 7, "dirs": 3, "bytes": 269, "allocated": [ALLOCATED]}, "scanned": {"files": 7, "dirs": 3, "bytes": 269, "allocated": [ALLOCATED]}, "provenance": {"source": "cache_only", "freshness": "stale", "scan_started_at": "[RFC3339]", "generated_at": "[RFC3339]", "tiers": {"entries": {"source": "cached", "freshness": "stale", "observed_at_ns": [MTIME_NS]}, "content": null}}, "ignore_rules": {"limits": {"budget": 4194304, "line_limit": 16384}, "applied": 1, "rules": 1, "refused": 0, "refusals": []}, "analysis": null}
+-{"view": "tree", "limits": {"depth": 5, "min_share": "1%", "breadth": null, "rows": null}, "tree": {"name": ".", "path": "", "portable_path": "", "kind": "dir", "entry_ignored": false, "bytes": 269, "allocated": [ALLOCATED], "files": 7, "dirs": 3, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 1, "dirs": 1, "bytes": 128, "allocated": [ALLOCATED]}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": true, "children_complete": true, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": null, "truncated": false, "omissions": [], "children": [{"name": "dist", "path": "dist", "portable_path": "dist", "kind": "dir", "entry_ignored": true, "bytes": 128, "allocated": [ALLOCATED], "files": 1, "dirs": 0, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 1, "dirs": 0, "bytes": 128, "allocated": [ALLOCATED]}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": true, "children_complete": true, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": null, "truncated": false, "omissions": [], "children": [{"name": "acorn-0.1.0.tar.gz", "path": "dist[JSON_SEP]acorn-0.1.0.tar.gz", "portable_path": "dist/acorn-0.1.0.tar.gz", "kind": "file", "entry_ignored": true, "bytes": 128, "allocated": [ALLOCATED], "files": 1, "dirs": 0, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 1, "dirs": 0, "bytes": 128, "allocated": [ALLOCATED]}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "children_complete": null, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": {"file_type": "archive", "family": "binary", "source": "compound_extension", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": false}}, "truncated": false, "omissions": [], "children": []}]}, {"name": "README.md", "path": "README.md", "portable_path": "README.md", "kind": "file", "entry_ignored": false, "bytes": 48, "allocated": [ALLOCATED], "files": 1, "dirs": 0, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "children_complete": null, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": {"file_type": "markdown", "family": "prose", "source": "extension", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": true}}, "truncated": false, "omissions": [], "children": []}, {"name": "src", "path": "src", "portable_path": "src", "kind": "dir", "entry_ignored": false, "bytes": 36, "allocated": [ALLOCATED], "files": 2, "dirs": 0, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": true, "children_complete": true, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": null, "truncated": false, "omissions": [], "children": [{"name": "alpha.rs", "path": "src[JSON_SEP]alpha.rs", "portable_path": "src/alpha.rs", "kind": "file", "entry_ignored": false, "bytes": 18, "allocated": [ALLOCATED], "files": 1, "dirs": 0, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "children_complete": null, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": {"file_type": "rust", "family": "code", "source": "extension", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": false}}, "truncated": false, "omissions": [], "children": []}, {"name": "omega.rs", "path": "src[JSON_SEP]omega.rs", "portable_path": "src/omega.rs", "kind": "file", "entry_ignored": false, "bytes": 18, "allocated": [ALLOCATED], "files": 1, "dirs": 0, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "children_complete": null, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": {"file_type": "rust", "family": "code", "source": "extension", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": false}}, "truncated": false, "omissions": [], "children": []}]}, {"name": "Makefile", "path": "Makefile", "portable_path": "Makefile", "kind": "file", "entry_ignored": false, "bytes": 28, "allocated": [ALLOCATED], "files": 1, "dirs": 0, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "children_complete": null, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": {"file_type": "make", "family": "code", "source": "exact_filename", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": false}}, "truncated": false, "omissions": [], "children": []}, {"name": "docs", "path": "docs", "portable_path": "docs", "kind": "dir", "entry_ignored": false, "bytes": 23, "allocated": [ALLOCATED], "files": 1, "dirs": 0, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": true, "children_complete": true, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": null, "truncated": false, "omissions": [], "children": [{"name": "FAQ.MD", "path": "docs[JSON_SEP]FAQ.MD", "portable_path": "docs/FAQ.MD", "kind": "file", "entry_ignored": false, "bytes": 23, "allocated": [ALLOCATED], "files": 1, "dirs": 0, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "children_complete": null, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": {"file_type": "markdown", "family": "prose", "source": "extension", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": true}}, "truncated": false, "omissions": [], "children": []}]}, {"name": ".gitignore", "path": ".gitignore", "portable_path": ".gitignore", "kind": "file", "entry_ignored": false, "bytes": 6, "allocated": [ALLOCATED], "files": 1, "dirs": 0, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "children_complete": null, "age_ns": [AGE_NS], "time_at": "[RFC3339]", "classification": {"file_type": "unknown", "family": "unknown", "source": "unknown", "confidence": "heuristic", "flags": {"generated": false, "vendored": false, "documentation": false}}, "truncated": false, "omissions": [], "children": []}]}, "omissions": [], "remainder": null}
++{"schema": "fdu.report/15", "section_versions": {"envelope": 15, "tree": 15}, "generator": "fdu 0.8.1", "root": "[SANDBOX]/project", "age_reference_ns": [AGE_NS_VALUE], "age_reference_at": "[RFC3339]", "request": {"scope": {"max_depth": null, "follow_symlinks": false, "one_filesystem": false, "exclude_special": false, "read_controls": true, "population": "include"}, "analyze": [], "size": "apparent", "time": "changed", "sort_metric": null, "views": ["tree"], "omitted_views": []}, "status": {"complete": true, "coverage": {"kind": "complete"}, "errors": [], "errors_omitted": 0}, "selected": {"files": 7, "dirs": 3, "bytes": 269, "allocated": [ALLOCATED_VALUE]}, "scanned": {"files": 7, "dirs": 3, "bytes": 269, "allocated": [ALLOCATED_VALUE]}, "provenance": {"source": "cache_only", "freshness": "stale", "scan_started_at": "[RFC3339]", "generated_at": "[RFC3339]", "tiers": {"entries": {"source": "cached", "freshness": "stale", "observed_at_ns": [MTIME_NS_VALUE]}, "content": null}}, "ignore_rules": {"limits": {"budget": 4194304, "line_limit": 16384}, "applied": 1, "rules": 1, "refused": 0, "refusals": []}, "analysis": null}
++{"view": "tree", "limits": {"depth": 5, "min_share": "1%", "breadth": null, "rows": null}, "tree": {"name": ".", "path": "", "portable_path": "", "kind": "dir", "entry_ignored": false, "bytes": 269, "allocated": [ALLOCATED_VALUE], "files": 7, "dirs": 3, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 1, "dirs": 1, "bytes": 128, "allocated": [ALLOCATED_VALUE]}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": true, "children_complete": true, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": null, "truncated": false, "omissions": [], "children": [{"name": "dist", "path": "dist", "portable_path": "dist", "kind": "dir", "entry_ignored": true, "bytes": 128, "allocated": [ALLOCATED_VALUE], "files": 1, "dirs": 0, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 1, "dirs": 0, "bytes": 128, "allocated": [ALLOCATED_VALUE]}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": true, "children_complete": true, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": null, "truncated": false, "omissions": [], "children": [{"name": "acorn-0.1.0.tar.gz", "path": "dist/acorn-0.1.0.tar.gz", "portable_path": "dist/acorn-0.1.0.tar.gz", "kind": "file", "entry_ignored": true, "bytes": 128, "allocated": [ALLOCATED_VALUE], "files": 1, "dirs": 0, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 1, "dirs": 0, "bytes": 128, "allocated": [ALLOCATED_VALUE]}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "children_complete": null, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": {"file_type": "archive", "family": "binary", "source": "compound_extension", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": false}}, "truncated": false, "omissions": [], "children": []}]}, {"name": "README.md", "path": "README.md", "portable_path": "README.md", "kind": "file", "entry_ignored": false, "bytes": 48, "allocated": [ALLOCATED_VALUE], "files": 1, "dirs": 0, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "children_complete": null, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": {"file_type": "markdown", "family": "prose", "source": "extension", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": true}}, "truncated": false, "omissions": [], "children": []}, {"name": "src", "path": "src", "portable_path": "src", "kind": "dir", "entry_ignored": false, "bytes": 36, "allocated": [ALLOCATED_VALUE], "files": 2, "dirs": 0, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": true, "children_complete": true, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": null, "truncated": false, "omissions": [], "children": [{"name": "alpha.rs", "path": "src/alpha.rs", "portable_path": "src/alpha.rs", "kind": "file", "entry_ignored": false, "bytes": 18, "allocated": [ALLOCATED_VALUE], "files": 1, "dirs": 0, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "children_complete": null, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": {"file_type": "rust", "family": "code", "source": "extension", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": false}}, "truncated": false, "omissions": [], "children": []}, {"name": "omega.rs", "path": "src/omega.rs", "portable_path": "src/omega.rs", "kind": "file", "entry_ignored": false, "bytes": 18, "allocated": [ALLOCATED_VALUE], "files": 1, "dirs": 0, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "children_complete": null, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": {"file_type": "rust", "family": "code", "source": "extension", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": false}}, "truncated": false, "omissions": [], "children": []}]}, {"name": "Makefile", "path": "Makefile", "portable_path": "Makefile", "kind": "file", "entry_ignored": false, "bytes": 28, "allocated": [ALLOCATED_VALUE], "files": 1, "dirs": 0, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "children_complete": null, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": {"file_type": "make", "family": "code", "source": "exact_filename", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": false}}, "truncated": false, "omissions": [], "children": []}, {"name": "docs", "path": "docs", "portable_path": "docs", "kind": "dir", "entry_ignored": false, "bytes": 23, "allocated": [ALLOCATED_VALUE], "files": 1, "dirs": 0, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": true, "children_complete": true, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": null, "truncated": false, "omissions": [], "children": [{"name": "FAQ.MD", "path": "docs/FAQ.MD", "portable_path": "docs/FAQ.MD", "kind": "file", "entry_ignored": false, "bytes": 23, "allocated": [ALLOCATED_VALUE], "files": 1, "dirs": 0, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "children_complete": null, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": {"file_type": "markdown", "family": "prose", "source": "extension", "confidence": "certain", "flags": {"generated": false, "vendored": false, "documentation": true}}, "truncated": false, "omissions": [], "children": []}]}, {"name": ".gitignore", "path": ".gitignore", "portable_path": ".gitignore", "kind": "file", "entry_ignored": false, "bytes": 6, "allocated": [ALLOCATED_VALUE], "files": 1, "dirs": 0, "symlinks": 0, "others": 0, "incomplete_dirs": 0, "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS], "time_ns": [MTIME_NS], "complete": null, "children_complete": null, "age_ns": [AGE_NS_VALUE], "time_at": "[RFC3339]", "classification": {"file_type": "unknown", "family": "unknown", "source": "unknown", "confidence": "heuristic", "flags": {"generated": false, "vendored": false, "documentation": false}}, "truncated": false, "omissions": [], "children": []}]}, "omissions": [], "remainder": null}
     stderr:
 @@ -1,2 +1,2 @@
  note: totals include gitignored sizes
@@ -411,9 +411,10 @@ FAIL [ROOT]/tests/parity/.corpus/cli-axes.tryscript.md
   ✓ Several Roots Report as One
 FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
   ✗ Scan Without a Cache
-@@ -1,10 +1,10 @@
+@@ -1,11 +1,11 @@
  {
-   "schema": "fdu.report/14",
+   "schema": "fdu.report/15",
+   "section_versions": {"envelope": 15, "tree": 15},
    "generator": "fdu 0.8.1",
 -  "root": "[SCAN_PATH]",
 -  "age_reference_ns": [AGE_NS],
@@ -425,7 +426,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      "scope": {
        "max_depth": null,
        "follow_symlinks": false,
-@@ -25,17 +25,17 @@
+@@ -26,17 +26,17 @@
      "coverage": {"kind": "complete"},
      "errors": [],
      "errors_omitted": 0
@@ -448,7 +449,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      }
    },
    "ignore_rules": {
-@@ -51,14 +51,14 @@
+@@ -52,14 +52,14 @@
        "view": "tree",
        "limits": {"depth": 0, "min_share": "1%", "breadth": null, "rows": 0},
        "tree": null,
@@ -473,9 +474,10 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
 +tip: show more: limit=all
   ✓ Verify No Cache Was Created
   ✗ Report Under the Default Policy
-@@ -1,10 +1,10 @@
+@@ -1,11 +1,11 @@
  {
-   "schema": "fdu.report/14",
+   "schema": "fdu.report/15",
+   "section_versions": {"envelope": 15, "tree": 15},
    "generator": "fdu 0.8.1",
 -  "root": "[SCAN_PATH]",
 -  "age_reference_ns": [AGE_NS],
@@ -487,7 +489,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      "scope": {
        "max_depth": null,
        "follow_symlinks": false,
-@@ -25,17 +25,17 @@
+@@ -26,17 +26,17 @@
      "coverage": {"kind": "complete"},
      "errors": [],
      "errors_omitted": 0
@@ -510,7 +512,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      }
    },
    "ignore_rules": {
-@@ -51,14 +51,14 @@
+@@ -52,14 +52,14 @@
        "view": "tree",
        "limits": {"depth": 0, "min_share": "1%", "breadth": null, "rows": 0},
        "tree": null,
@@ -536,9 +538,10 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
   ✓ Verify the Default Created No Cache
   ✓ A Stale Answer Has Nothing to Read
   ✗ Create the Snapshot
-@@ -1,10 +1,10 @@
+@@ -1,11 +1,11 @@
  {
-   "schema": "fdu.report/14",
+   "schema": "fdu.report/15",
+   "section_versions": {"envelope": 15, "tree": 15},
    "generator": "fdu 0.8.1",
 -  "root": "[SCAN_PATH]",
 -  "age_reference_ns": [AGE_NS],
@@ -550,7 +553,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      "scope": {
        "max_depth": null,
        "follow_symlinks": false,
-@@ -25,17 +25,17 @@
+@@ -26,17 +26,17 @@
      "coverage": {"kind": "complete"},
      "errors": [],
      "errors_omitted": 0
@@ -573,7 +576,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      }
    },
    "ignore_rules": {
-@@ -51,14 +51,14 @@
+@@ -52,14 +52,14 @@
        "view": "tree",
        "limits": {"depth": 0, "min_share": "1%", "breadth": null, "rows": 0},
        "tree": null,
@@ -598,9 +601,10 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
 +tip: show more: limit=all
   ✓ Verify Exactly One Snapshot Exists
   ✗ A Second One-Shot Report Scans Cold Again
-@@ -1,10 +1,10 @@
+@@ -1,11 +1,11 @@
  {
-   "schema": "fdu.report/14",
+   "schema": "fdu.report/15",
+   "section_versions": {"envelope": 15, "tree": 15},
    "generator": "fdu 0.8.1",
 -  "root": "[SCAN_PATH]",
 -  "age_reference_ns": [AGE_NS],
@@ -612,7 +616,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      "scope": {
        "max_depth": null,
        "follow_symlinks": false,
-@@ -25,17 +25,17 @@
+@@ -26,17 +26,17 @@
      "coverage": {"kind": "complete"},
      "errors": [],
      "errors_omitted": 0
@@ -635,7 +639,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      }
    },
    "ignore_rules": {
-@@ -51,14 +51,14 @@
+@@ -52,14 +52,14 @@
        "view": "tree",
        "limits": {"depth": 0, "min_share": "1%", "breadth": null, "rows": 0},
        "tree": null,
@@ -660,9 +664,10 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
 +tip: show more: limit=all
   ✓ Expand the Fixture
   ✗ Report the Changed Tree
-@@ -1,10 +1,10 @@
+@@ -1,11 +1,11 @@
  {
-   "schema": "fdu.report/14",
+   "schema": "fdu.report/15",
+   "section_versions": {"envelope": 15, "tree": 15},
    "generator": "fdu 0.8.1",
 -  "root": "[SCAN_PATH]",
 -  "age_reference_ns": [AGE_NS],
@@ -674,7 +679,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      "scope": {
        "max_depth": null,
        "follow_symlinks": false,
-@@ -25,17 +25,17 @@
+@@ -26,17 +26,17 @@
      "coverage": {"kind": "complete"},
      "errors": [],
      "errors_omitted": 0
@@ -697,7 +702,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      }
    },
    "ignore_rules": {
-@@ -51,14 +51,14 @@
+@@ -52,14 +52,14 @@
        "view": "tree",
        "limits": {"depth": 0, "min_share": "1%", "breadth": null, "rows": 0},
        "tree": null,
@@ -721,9 +726,10 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
 -tip: show more: --limit=all
 +tip: show more: limit=all
   ✗ The Rewrite Kept the Snapshot Current for a Stale Answer
-@@ -1,10 +1,10 @@
+@@ -1,11 +1,11 @@
  {
-   "schema": "fdu.report/14",
+   "schema": "fdu.report/15",
+   "section_versions": {"envelope": 15, "tree": 15},
    "generator": "fdu 0.8.1",
 -  "root": "[SCAN_PATH]",
 -  "age_reference_ns": [AGE_NS],
@@ -735,7 +741,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      "scope": {
        "max_depth": null,
        "follow_symlinks": false,
-@@ -25,17 +25,17 @@
+@@ -26,17 +26,17 @@
      "coverage": {"kind": "complete"},
      "errors": [],
      "errors_omitted": 0
@@ -758,7 +764,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      }
    },
    "ignore_rules": {
-@@ -51,14 +51,14 @@
+@@ -52,14 +52,14 @@
        "view": "tree",
        "limits": {"depth": 0, "min_share": "1%", "breadth": null, "rows": 0},
        "tree": null,
@@ -789,9 +795,10 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
 -fdu: --watch cannot start from a --stale-ok answer: nothing verifies what changed between the snapshot and the start of the watch; drop --stale-ok
 +fdu: watch cannot start from a stale_ok answer: nothing verifies what changed between the snapshot and the start of the watch; drop stale_ok
   ✗ A Different Semantic Scan Scope Misses the Snapshot
-@@ -1,10 +1,10 @@
+@@ -1,11 +1,11 @@
  {
-   "schema": "fdu.report/14",
+   "schema": "fdu.report/15",
+   "section_versions": {"envelope": 15, "tree": 15},
    "generator": "fdu 0.8.1",
 -  "root": "[SCAN_PATH]",
 -  "age_reference_ns": [AGE_NS],
@@ -803,7 +810,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      "scope": {
        "max_depth": 1,
        "follow_symlinks": false,
-@@ -25,17 +25,17 @@
+@@ -26,17 +26,17 @@
      "coverage": {"kind": "complete"},
      "errors": [],
      "errors_omitted": 0
@@ -826,7 +833,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      }
    },
    "ignore_rules": {
-@@ -51,14 +51,14 @@
+@@ -52,14 +52,14 @@
        "view": "tree",
        "limits": {"depth": 0, "min_share": "1%", "breadth": null, "rows": 0},
        "tree": null,
@@ -851,9 +858,10 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
 +tip: show more: limit=all
   ✓ Corrupt the Snapshot
   ✗ Recover with a Cold Scan
-@@ -1,10 +1,10 @@
+@@ -1,11 +1,11 @@
  {
-   "schema": "fdu.report/14",
+   "schema": "fdu.report/15",
+   "section_versions": {"envelope": 15, "tree": 15},
    "generator": "fdu 0.8.1",
 -  "root": "[SCAN_PATH]",
 -  "age_reference_ns": [AGE_NS],
@@ -865,7 +873,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      "scope": {
        "max_depth": 1,
        "follow_symlinks": false,
-@@ -25,17 +25,17 @@
+@@ -26,17 +26,17 @@
      "coverage": {"kind": "complete"},
      "errors": [],
      "errors_omitted": 0
@@ -888,7 +896,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      }
    },
    "ignore_rules": {
-@@ -51,14 +51,14 @@
+@@ -52,14 +52,14 @@
        "view": "tree",
        "limits": {"depth": 0, "min_share": "1%", "breadth": null, "rows": 0},
        "tree": null,
@@ -913,9 +921,10 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
 +tip: show more: limit=all
   ✓ Verify the Corrupt File Was Replaced
   ✗ Reading No .gitignore Is a Separate Scope
-@@ -1,10 +1,10 @@
+@@ -1,11 +1,11 @@
  {
-   "schema": "fdu.report/14",
+   "schema": "fdu.report/15",
+   "section_versions": {"envelope": 15, "tree": 15},
    "generator": "fdu 0.8.1",
 -  "root": "[SCAN_PATH]",
 -  "age_reference_ns": [AGE_NS],
@@ -927,7 +936,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      "scope": {
        "max_depth": null,
        "follow_symlinks": false,
-@@ -25,17 +25,17 @@
+@@ -26,17 +26,17 @@
      "coverage": {"kind": "complete"},
      "errors": [],
      "errors_omitted": 0
@@ -950,7 +959,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      }
    },
    "ignore_rules": {
-@@ -51,14 +51,14 @@
+@@ -52,14 +52,14 @@
        "view": "tree",
        "limits": {"depth": 0, "min_share": "1%", "breadth": null, "rows": 0},
        "tree": null,
@@ -974,9 +983,10 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
 -tip: show more: --limit=all
 +tip: show more: limit=all
   ✗ Reading No .gitignore Is a Separate Scope
-@@ -1,10 +1,10 @@
+@@ -1,11 +1,11 @@
  {
-   "schema": "fdu.report/14",
+   "schema": "fdu.report/15",
+   "section_versions": {"envelope": 15, "tree": 15},
    "generator": "fdu 0.8.1",
 -  "root": "[SCAN_PATH]",
 -  "age_reference_ns": [AGE_NS],
@@ -988,7 +998,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      "scope": {
        "max_depth": null,
        "follow_symlinks": false,
-@@ -25,17 +25,17 @@
+@@ -26,17 +26,17 @@
      "coverage": {"kind": "complete"},
      "errors": [],
      "errors_omitted": 0
@@ -1011,7 +1021,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      }
    },
    "ignore_rules": null,
-@@ -45,14 +45,14 @@
+@@ -46,14 +46,14 @@
        "view": "tree",
        "limits": {"depth": 0, "min_share": "1%", "breadth": null, "rows": 0},
        "tree": null,
@@ -1037,9 +1047,10 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
 +warn: stale answer: served from the snapshot without filesystem verification; drop stale_ok for a fresh answer
 +tip: show more: limit=all
   ✗ Reading No .gitignore Is a Separate Scope
-@@ -1,10 +1,10 @@
+@@ -1,11 +1,11 @@
  {
-   "schema": "fdu.report/14",
+   "schema": "fdu.report/15",
+   "section_versions": {"envelope": 15, "list": 15},
    "generator": "fdu 0.8.1",
 -  "root": "[SCAN_PATH]",
 -  "age_reference_ns": [AGE_NS],
@@ -1051,7 +1062,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      "scope": {
        "max_depth": null,
        "follow_symlinks": false,
-@@ -25,17 +25,17 @@
+@@ -26,17 +26,17 @@
      "coverage": {"kind": "complete"},
      "errors": [],
      "errors_omitted": 0
@@ -1080,9 +1091,10 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
 -tip: show more: --limit=all
 +tip: show more: limit=all
   ✗ Reading No .gitignore Is a Separate Scope
-@@ -1,10 +1,10 @@
+@@ -1,11 +1,11 @@
  {
-   "schema": "fdu.report/14",
+   "schema": "fdu.report/15",
+   "section_versions": {"envelope": 15, "list": 15},
    "generator": "fdu 0.8.1",
 -  "root": "[SCAN_PATH]",
 -  "age_reference_ns": [AGE_NS],
@@ -1094,7 +1106,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      "scope": {
        "max_depth": null,
        "follow_symlinks": false,
-@@ -25,17 +25,17 @@
+@@ -26,17 +26,17 @@
      "coverage": {"kind": "complete"},
      "errors": [],
      "errors_omitted": 0
@@ -1125,9 +1137,10 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
 +warn: stale answer: served from the snapshot without filesystem verification; drop stale_ok for a fresh answer
 +tip: show more: limit=all
   ✗ Reading No .gitignore Is a Separate Scope
-@@ -1,10 +1,10 @@
+@@ -1,11 +1,11 @@
  {
-   "schema": "fdu.report/14",
+   "schema": "fdu.report/15",
+   "section_versions": {"envelope": 15, "tree": 15},
    "generator": "fdu 0.8.1",
 -  "root": "[SCAN_PATH]",
 -  "age_reference_ns": [AGE_NS],
@@ -1139,7 +1152,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      "scope": {
        "max_depth": null,
        "follow_symlinks": false,
-@@ -25,17 +25,17 @@
+@@ -26,17 +26,17 @@
      "coverage": {"kind": "complete"},
      "errors": [],
      "errors_omitted": 0
@@ -1162,7 +1175,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      }
    },
    "ignore_rules": null,
-@@ -45,14 +45,14 @@
+@@ -46,14 +46,14 @@
        "view": "tree",
        "limits": {"depth": 0, "min_share": "1%", "breadth": null, "rows": 0},
        "tree": null,
@@ -1188,9 +1201,10 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
   ✓ Reading No .gitignore Is a Separate Scope
   ✓ One Walk Answers Later Questions of Any Kind or Window
   ✗ One Walk Answers Later Questions of Any Kind or Window
-@@ -1,10 +1,10 @@
+@@ -1,11 +1,11 @@
  {
-   "schema": "fdu.report/14",
+   "schema": "fdu.report/15",
+   "section_versions": {"envelope": 15, "summary": 15},
    "generator": "fdu 0.8.1",
 -  "root": "[SCAN_PATH]",
 -  "age_reference_ns": [AGE_NS],
@@ -1202,7 +1216,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      "scope": {
        "max_depth": null,
        "follow_symlinks": false,
-@@ -25,17 +25,17 @@
+@@ -26,17 +26,17 @@
      "coverage": {"kind": "complete"},
      "errors": [],
      "errors_omitted": 0
@@ -1225,10 +1239,10 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      }
    },
    "ignore_rules": {
-@@ -52,11 +52,11 @@
-       "summary": {
-         "files": 2,
-         "dirs": 1,
+@@ -57,11 +57,11 @@
+         "others": 0,
+         "incomplete_dirs": 0,
+         "children_complete": true,
          "bytes": 36,
 -        "allocated": [ALLOCATED],
 +        "allocated": [ALLOCATED_VALUE],
@@ -1245,9 +1259,10 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
 -warn: stale answer: served from the snapshot without filesystem verification; drop --stale-ok for a fresh answer
 +warn: stale answer: served from the snapshot without filesystem verification; drop stale_ok for a fresh answer
   ✗ One Walk Answers Later Questions of Any Kind or Window
-@@ -1,10 +1,10 @@
+@@ -1,11 +1,11 @@
  {
-   "schema": "fdu.report/14",
+   "schema": "fdu.report/15",
+   "section_versions": {"envelope": 15, "summary": 15},
    "generator": "fdu 0.8.1",
 -  "root": "[SCAN_PATH]",
 -  "age_reference_ns": [AGE_NS],
@@ -1259,7 +1274,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      "scope": {
        "max_depth": null,
        "follow_symlinks": false,
-@@ -25,17 +25,17 @@
+@@ -26,17 +26,17 @@
      "coverage": {"kind": "complete"},
      "errors": [],
      "errors_omitted": 0
@@ -1282,10 +1297,10 @@ FAIL [ROOT]/tests/parity/.corpus/cli-cache.tryscript.md
      }
    },
    "ignore_rules": {
-@@ -52,11 +52,11 @@
-       "summary": {
-         "files": 7,
-         "dirs": 0,
+@@ -57,11 +57,11 @@
+         "others": 0,
+         "incomplete_dirs": 0,
+         "children_complete": true,
          "bytes": 294,
 -        "allocated": [ALLOCATED],
 -        "ignored": {"files": 1, "dirs": 0, "bytes": 128, "allocated": [ALLOCATED]},
@@ -1321,9 +1336,9 @@ FAIL [ROOT]/tests/parity/.corpus/cli-content.tryscript.md
   ✓ JSON Exposes Provenance, Exact Shares, Metrics, and Coverage
   ✗ JSONL Keeps the Envelope and Section Independently Parseable
 @@ -1,2 +1,2 @@
--{"schema": "fdu.report/14", "generator": "fdu 0.8.1", "root": "[SCAN_PATH]", "age_reference_ns": [AGE_NS], "age_reference_at": "[RFC3339]", "request": {"scope": {"max_depth": null, "follow_symlinks": false, "one_filesystem": false, "exclude_special": false, "read_controls": true, "population": "include"}, "analyze": ["lines", "words"], "size": "apparent", "time": "changed", "sort_metric": null, "views": ["documents"], "omitted_views": []}, "status": {"complete": true, "coverage": {"kind": "complete"}, "errors": [], "errors_omitted": 0}, "selected": {"files": 7, "dirs": 4, "bytes": 256, "allocated": [ALLOCATED]}, "scanned": {"files": 7, "dirs": 4, "bytes": 256, "allocated": [ALLOCATED]}, "provenance": {"source": "cold_scan", "freshness": "fresh", "scan_started_at": "[RFC3339]", "generated_at": "[RFC3339]", "tiers": {"entries": {"source": "scanned", "freshness": "fresh", "observed_at_ns": [MTIME_NS]}, "content": {"source": "scanned", "freshness": "fresh", "observed_at_ns": [MTIME_NS]}}}, "ignore_rules": {"limits": {"budget": 4194304, "line_limit": 16384}, "applied": 0, "rules": 0, "refused": 0, "refusals": []}, "analysis": {"analyze": ["lines", "words"], "type_rules_fingerprint": 13905742316352078227, "options_fingerprint": 12638147618137026400, "analyzers": [{"id": "content-basic-v1", "version": 1}, {"id": "text-logical-v1", "version": 1}, {"id": "markdown-prose-v1", "version": 2}]}}
+-{"schema": "fdu.report/15", "section_versions": {"envelope": 15, "documents": 14}, "generator": "fdu 0.8.1", "root": "[SCAN_PATH]", "age_reference_ns": [AGE_NS], "age_reference_at": "[RFC3339]", "request": {"scope": {"max_depth": null, "follow_symlinks": false, "one_filesystem": false, "exclude_special": false, "read_controls": true, "population": "include"}, "analyze": ["lines", "words"], "size": "apparent", "time": "changed", "sort_metric": null, "views": ["documents"], "omitted_views": []}, "status": {"complete": true, "coverage": {"kind": "complete"}, "errors": [], "errors_omitted": 0}, "selected": {"files": 7, "dirs": 4, "bytes": 256, "allocated": [ALLOCATED]}, "scanned": {"files": 7, "dirs": 4, "bytes": 256, "allocated": [ALLOCATED]}, "provenance": {"source": "cold_scan", "freshness": "fresh", "scan_started_at": "[RFC3339]", "generated_at": "[RFC3339]", "tiers": {"entries": {"source": "scanned", "freshness": "fresh", "observed_at_ns": [MTIME_NS]}, "content": {"source": "scanned", "freshness": "fresh", "observed_at_ns": [MTIME_NS]}}}, "ignore_rules": {"limits": {"budget": 4194304, "line_limit": 16384}, "applied": 0, "rules": 0, "refused": 0, "refusals": []}, "analysis": {"analyze": ["lines", "words"], "type_rules_fingerprint": 13905742316352078227, "options_fingerprint": 12638147618137026400, "analyzers": [{"id": "content-basic-v1", "version": 1}, {"id": "text-logical-v1", "version": 1}, {"id": "markdown-prose-v1", "version": 2}]}}
 -{"view": "documents", "metrics": {"group": "type", "share_metric": "document_words", "bound": {"shown": 1, "total": 2}, "share_omitted": 0, "total": {"id": "total", "family": "unknown", "files": 3, "bytes": 77, "allocated": [ALLOCATED], "share": {"numerator": 9, "denominator": 9}, "metrics": {"physical_lines": 8, "blank_lines": 3, "nonblank_lines": 5, "raw_words": 11, "logical_words": 10, "paragraphs": 5, "visible_words": 6, "visible_logical_words": 6, "document_words": 9}, "coverage": {"lines": {"analyzed": 2, "binary": 1}, "words": {"analyzed": 2, "binary": 1}}, "detection": {"sources": {"extension": 3}, "confidence": {"certain": 3}, "flags": {"generated": 0, "vendored": 0, "documentation": 2}}, "pages": {"words": 9, "words_per_page": 250}}, "rows": [{"id": "markdown", "family": "prose", "files": 1, "bytes": 42, "allocated": [ALLOCATED], "share": {"numerator": 6, "denominator": 9}, "metrics": {"physical_lines": 5, "blank_lines": 2, "nonblank_lines": 3, "raw_words": 7, "logical_words": 7, "paragraphs": 3, "visible_words": 6, "visible_logical_words": 6, "document_words": 6}, "coverage": {"lines": {"analyzed": 1}, "words": {"analyzed": 1}}, "detection": {"sources": {"extension": 1}, "confidence": {"certain": 1}, "flags": {"generated": 0, "vendored": 0, "documentation": 1}}, "pages": {"words": 6, "words_per_page": 250}}]}}
-+{"schema": "fdu.report/14", "generator": "fdu 0.8.1", "root": "[SANDBOX]/content-project", "age_reference_ns": [AGE_NS_VALUE], "age_reference_at": "[RFC3339]", "request": {"scope": {"max_depth": null, "follow_symlinks": false, "one_filesystem": false, "exclude_special": false, "read_controls": true, "population": "include"}, "analyze": ["lines", "words"], "size": "apparent", "time": "changed", "sort_metric": null, "views": ["documents"], "omitted_views": []}, "status": {"complete": true, "coverage": {"kind": "complete"}, "errors": [], "errors_omitted": 0}, "selected": {"files": 7, "dirs": 4, "bytes": 256, "allocated": [ALLOCATED_VALUE]}, "scanned": {"files": 7, "dirs": 4, "bytes": 256, "allocated": [ALLOCATED_VALUE]}, "provenance": {"source": "cold_scan", "freshness": "fresh", "scan_started_at": "[RFC3339]", "generated_at": "[RFC3339]", "tiers": {"entries": {"source": "scanned", "freshness": "fresh", "observed_at_ns": [MTIME_NS_VALUE]}, "content": {"source": "scanned", "freshness": "fresh", "observed_at_ns": [MTIME_NS_VALUE]}}}, "ignore_rules": {"limits": {"budget": 4194304, "line_limit": 16384}, "applied": 0, "rules": 0, "refused": 0, "refusals": []}, "analysis": {"analyze": ["lines", "words"], "type_rules_fingerprint": 13905742316352078227, "options_fingerprint": 12638147618137026400, "analyzers": [{"id": "content-basic-v1", "version": 1}, {"id": "text-logical-v1", "version": 1}, {"id": "markdown-prose-v1", "version": 2}]}}
++{"schema": "fdu.report/15", "section_versions": {"envelope": 15, "documents": 14}, "generator": "fdu 0.8.1", "root": "[SANDBOX]/content-project", "age_reference_ns": [AGE_NS_VALUE], "age_reference_at": "[RFC3339]", "request": {"scope": {"max_depth": null, "follow_symlinks": false, "one_filesystem": false, "exclude_special": false, "read_controls": true, "population": "include"}, "analyze": ["lines", "words"], "size": "apparent", "time": "changed", "sort_metric": null, "views": ["documents"], "omitted_views": []}, "status": {"complete": true, "coverage": {"kind": "complete"}, "errors": [], "errors_omitted": 0}, "selected": {"files": 7, "dirs": 4, "bytes": 256, "allocated": [ALLOCATED_VALUE]}, "scanned": {"files": 7, "dirs": 4, "bytes": 256, "allocated": [ALLOCATED_VALUE]}, "provenance": {"source": "cold_scan", "freshness": "fresh", "scan_started_at": "[RFC3339]", "generated_at": "[RFC3339]", "tiers": {"entries": {"source": "scanned", "freshness": "fresh", "observed_at_ns": [MTIME_NS_VALUE]}, "content": {"source": "scanned", "freshness": "fresh", "observed_at_ns": [MTIME_NS_VALUE]}}}, "ignore_rules": {"limits": {"budget": 4194304, "line_limit": 16384}, "applied": 0, "rules": 0, "refused": 0, "refusals": []}, "analysis": {"analyze": ["lines", "words"], "type_rules_fingerprint": 13905742316352078227, "options_fingerprint": 12638147618137026400, "analyzers": [{"id": "content-basic-v1", "version": 1}, {"id": "text-logical-v1", "version": 1}, {"id": "markdown-prose-v1", "version": 2}]}}
 +{"view": "documents", "metrics": {"group": "type", "share_metric": "document_words", "bound": {"shown": 1, "total": 2}, "share_omitted": 0, "total": {"id": "total", "family": "unknown", "files": 3, "bytes": 77, "allocated": [ALLOCATED_VALUE], "share": {"numerator": 9, "denominator": 9}, "metrics": {"physical_lines": 8, "blank_lines": 3, "nonblank_lines": 5, "raw_words": 11, "logical_words": 10, "paragraphs": 5, "visible_words": 6, "visible_logical_words": 6, "document_words": 9}, "coverage": {"lines": {"analyzed": 2, "binary": 1}, "words": {"analyzed": 2, "binary": 1}}, "detection": {"sources": {"extension": 3}, "confidence": {"certain": 3}, "flags": {"generated": 0, "vendored": 0, "documentation": 2}}, "pages": {"words": 9, "words_per_page": 250}}, "rows": [{"id": "markdown", "family": "prose", "files": 1, "bytes": 42, "allocated": [ALLOCATED_VALUE], "share": {"numerator": 6, "denominator": 9}, "metrics": {"physical_lines": 5, "blank_lines": 2, "nonblank_lines": 3, "raw_words": 7, "logical_words": 7, "paragraphs": 3, "visible_words": 6, "visible_logical_words": 6, "document_words": 6}, "coverage": {"lines": {"analyzed": 1}, "words": {"analyzed": 1}}, "detection": {"sources": {"extension": 1}, "confidence": {"certain": 1}, "flags": {"generated": 0, "vendored": 0, "documentation": 1}}, "pages": {"words": 6, "words_per_page": 250}}]}}
     stderr:
 @@ -1,3 +1,3 @@
@@ -1353,9 +1368,9 @@ FAIL [ROOT]/tests/parity/.corpus/cli-content.tryscript.md
 +tip: show it: view documents
   ✗ Content Cache Hits Preserve the Same Tallies
 @@ -1,2 +1,2 @@
--{"schema": "fdu.report/14", "generator": "fdu 0.8.1", "root": "[SCAN_PATH]", "age_reference_ns": [AGE_NS], "age_reference_at": "[RFC3339]", "request": {"scope": {"max_depth": null, "follow_symlinks": false, "one_filesystem": false, "exclude_special": false, "read_controls": true, "population": "include"}, "analyze": ["lines", "words"], "size": "apparent", "time": "changed", "sort_metric": null, "views": ["documents"], "omitted_views": []}, "status": {"complete": true, "coverage": {"kind": "complete"}, "errors": [], "errors_omitted": 0}, "selected": {"files": 7, "dirs": 4, "bytes": 256, "allocated": [ALLOCATED]}, "scanned": {"files": 7, "dirs": 4, "bytes": 256, "allocated": [ALLOCATED]}, "provenance": {"source": "cache_only", "freshness": "stale", "scan_started_at": "[RFC3339]", "generated_at": "[RFC3339]", "tiers": {"entries": {"source": "cached", "freshness": "stale", "observed_at_ns": [MTIME_NS]}, "content": {"source": "cached", "freshness": "stale", "observed_at_ns": null}}}, "ignore_rules": {"limits": {"budget": 4194304, "line_limit": 16384}, "applied": 0, "rules": 0, "refused": 0, "refusals": []}, "analysis": {"analyze": ["lines", "words"], "type_rules_fingerprint": 13905742316352078227, "options_fingerprint": 12638147618137026400, "analyzers": [{"id": "content-basic-v1", "version": 1}, {"id": "text-logical-v1", "version": 1}, {"id": "markdown-prose-v1", "version": 2}]}}
+-{"schema": "fdu.report/15", "section_versions": {"envelope": 15, "documents": 14}, "generator": "fdu 0.8.1", "root": "[SCAN_PATH]", "age_reference_ns": [AGE_NS], "age_reference_at": "[RFC3339]", "request": {"scope": {"max_depth": null, "follow_symlinks": false, "one_filesystem": false, "exclude_special": false, "read_controls": true, "population": "include"}, "analyze": ["lines", "words"], "size": "apparent", "time": "changed", "sort_metric": null, "views": ["documents"], "omitted_views": []}, "status": {"complete": true, "coverage": {"kind": "complete"}, "errors": [], "errors_omitted": 0}, "selected": {"files": 7, "dirs": 4, "bytes": 256, "allocated": [ALLOCATED]}, "scanned": {"files": 7, "dirs": 4, "bytes": 256, "allocated": [ALLOCATED]}, "provenance": {"source": "cache_only", "freshness": "stale", "scan_started_at": "[RFC3339]", "generated_at": "[RFC3339]", "tiers": {"entries": {"source": "cached", "freshness": "stale", "observed_at_ns": [MTIME_NS]}, "content": {"source": "cached", "freshness": "stale", "observed_at_ns": null}}}, "ignore_rules": {"limits": {"budget": 4194304, "line_limit": 16384}, "applied": 0, "rules": 0, "refused": 0, "refusals": []}, "analysis": {"analyze": ["lines", "words"], "type_rules_fingerprint": 13905742316352078227, "options_fingerprint": 12638147618137026400, "analyzers": [{"id": "content-basic-v1", "version": 1}, {"id": "text-logical-v1", "version": 1}, {"id": "markdown-prose-v1", "version": 2}]}}
 -{"view": "documents", "metrics": {"group": "type", "share_metric": "document_words", "bound": null, "share_omitted": 0, "total": {"id": "total", "family": "unknown", "files": 3, "bytes": 77, "allocated": [ALLOCATED], "share": {"numerator": 9, "denominator": 9}, "metrics": {"physical_lines": 8, "blank_lines": 3, "nonblank_lines": 5, "raw_words": 11, "logical_words": 10, "paragraphs": 5, "visible_words": 6, "visible_logical_words": 6, "document_words": 9}, "coverage": {"lines": {"analyzed": 2, "binary": 1}, "words": {"analyzed": 2, "binary": 1}}, "detection": {"sources": {"extension": 3}, "confidence": {"certain": 3}, "flags": {"generated": 0, "vendored": 0, "documentation": 2}}, "pages": {"words": 9, "words_per_page": 250}}, "rows": [{"id": "markdown", "family": "prose", "files": 1, "bytes": 42, "allocated": [ALLOCATED], "share": {"numerator": 6, "denominator": 9}, "metrics": {"physical_lines": 5, "blank_lines": 2, "nonblank_lines": 3, "raw_words": 7, "logical_words": 7, "paragraphs": 3, "visible_words": 6, "visible_logical_words": 6, "document_words": 6}, "coverage": {"lines": {"analyzed": 1}, "words": {"analyzed": 1}}, "detection": {"sources": {"extension": 1}, "confidence": {"certain": 1}, "flags": {"generated": 0, "vendored": 0, "documentation": 1}}, "pages": {"words": 6, "words_per_page": 250}}, {"id": "text", "family": "prose", "files": 2, "bytes": 35, "allocated": [ALLOCATED], "share": {"numerator": 3, "denominator": 9}, "metrics": {"physical_lines": 3, "blank_lines": 1, "nonblank_lines": 2, "raw_words": 4, "logical_words": 3, "paragraphs": 2, "visible_words": 0, "visible_logical_words": 0, "document_words": 3}, "coverage": {"lines": {"analyzed": 1, "binary": 1}, "words": {"analyzed": 1, "binary": 1}}, "detection": {"sources": {"extension": 2}, "confidence": {"certain": 2}, "flags": {"generated": 0, "vendored": 0, "documentation": 1}}, "pages": {"words": 3, "words_per_page": 250}}]}}
-+{"schema": "fdu.report/14", "generator": "fdu 0.8.1", "root": "[SANDBOX]/content-project", "age_reference_ns": [AGE_NS_VALUE], "age_reference_at": "[RFC3339]", "request": {"scope": {"max_depth": null, "follow_symlinks": false, "one_filesystem": false, "exclude_special": false, "read_controls": true, "population": "include"}, "analyze": ["lines", "words"], "size": "apparent", "time": "changed", "sort_metric": null, "views": ["documents"], "omitted_views": []}, "status": {"complete": true, "coverage": {"kind": "complete"}, "errors": [], "errors_omitted": 0}, "selected": {"files": 7, "dirs": 4, "bytes": 256, "allocated": [ALLOCATED_VALUE]}, "scanned": {"files": 7, "dirs": 4, "bytes": 256, "allocated": [ALLOCATED_VALUE]}, "provenance": {"source": "cache_only", "freshness": "stale", "scan_started_at": "[RFC3339]", "generated_at": "[RFC3339]", "tiers": {"entries": {"source": "cached", "freshness": "stale", "observed_at_ns": [MTIME_NS_VALUE]}, "content": {"source": "cached", "freshness": "stale", "observed_at_ns": null}}}, "ignore_rules": {"limits": {"budget": 4194304, "line_limit": 16384}, "applied": 0, "rules": 0, "refused": 0, "refusals": []}, "analysis": {"analyze": ["lines", "words"], "type_rules_fingerprint": 13905742316352078227, "options_fingerprint": 12638147618137026400, "analyzers": [{"id": "content-basic-v1", "version": 1}, {"id": "text-logical-v1", "version": 1}, {"id": "markdown-prose-v1", "version": 2}]}}
++{"schema": "fdu.report/15", "section_versions": {"envelope": 15, "documents": 14}, "generator": "fdu 0.8.1", "root": "[SANDBOX]/content-project", "age_reference_ns": [AGE_NS_VALUE], "age_reference_at": "[RFC3339]", "request": {"scope": {"max_depth": null, "follow_symlinks": false, "one_filesystem": false, "exclude_special": false, "read_controls": true, "population": "include"}, "analyze": ["lines", "words"], "size": "apparent", "time": "changed", "sort_metric": null, "views": ["documents"], "omitted_views": []}, "status": {"complete": true, "coverage": {"kind": "complete"}, "errors": [], "errors_omitted": 0}, "selected": {"files": 7, "dirs": 4, "bytes": 256, "allocated": [ALLOCATED_VALUE]}, "scanned": {"files": 7, "dirs": 4, "bytes": 256, "allocated": [ALLOCATED_VALUE]}, "provenance": {"source": "cache_only", "freshness": "stale", "scan_started_at": "[RFC3339]", "generated_at": "[RFC3339]", "tiers": {"entries": {"source": "cached", "freshness": "stale", "observed_at_ns": [MTIME_NS_VALUE]}, "content": {"source": "cached", "freshness": "stale", "observed_at_ns": null}}}, "ignore_rules": {"limits": {"budget": 4194304, "line_limit": 16384}, "applied": 0, "rules": 0, "refused": 0, "refusals": []}, "analysis": {"analyze": ["lines", "words"], "type_rules_fingerprint": 13905742316352078227, "options_fingerprint": 12638147618137026400, "analyzers": [{"id": "content-basic-v1", "version": 1}, {"id": "text-logical-v1", "version": 1}, {"id": "markdown-prose-v1", "version": 2}]}}
 +{"view": "documents", "metrics": {"group": "type", "share_metric": "document_words", "bound": null, "share_omitted": 0, "total": {"id": "total", "family": "unknown", "files": 3, "bytes": 77, "allocated": [ALLOCATED_VALUE], "share": {"numerator": 9, "denominator": 9}, "metrics": {"physical_lines": 8, "blank_lines": 3, "nonblank_lines": 5, "raw_words": 11, "logical_words": 10, "paragraphs": 5, "visible_words": 6, "visible_logical_words": 6, "document_words": 9}, "coverage": {"lines": {"analyzed": 2, "binary": 1}, "words": {"analyzed": 2, "binary": 1}}, "detection": {"sources": {"extension": 3}, "confidence": {"certain": 3}, "flags": {"generated": 0, "vendored": 0, "documentation": 2}}, "pages": {"words": 9, "words_per_page": 250}}, "rows": [{"id": "markdown", "family": "prose", "files": 1, "bytes": 42, "allocated": [ALLOCATED_VALUE], "share": {"numerator": 6, "denominator": 9}, "metrics": {"physical_lines": 5, "blank_lines": 2, "nonblank_lines": 3, "raw_words": 7, "logical_words": 7, "paragraphs": 3, "visible_words": 6, "visible_logical_words": 6, "document_words": 6}, "coverage": {"lines": {"analyzed": 1}, "words": {"analyzed": 1}}, "detection": {"sources": {"extension": 1}, "confidence": {"certain": 1}, "flags": {"generated": 0, "vendored": 0, "documentation": 1}}, "pages": {"words": 6, "words_per_page": 250}}, {"id": "text", "family": "prose", "files": 2, "bytes": 35, "allocated": [ALLOCATED_VALUE], "share": {"numerator": 3, "denominator": 9}, "metrics": {"physical_lines": 3, "blank_lines": 1, "nonblank_lines": 2, "raw_words": 4, "logical_words": 3, "paragraphs": 2, "visible_words": 0, "visible_logical_words": 0, "document_words": 3}, "coverage": {"lines": {"analyzed": 1, "binary": 1}, "words": {"analyzed": 1, "binary": 1}}, "detection": {"sources": {"extension": 2}, "confidence": {"certain": 2}, "flags": {"generated": 0, "vendored": 0, "documentation": 1}}, "pages": {"words": 3, "words_per_page": 250}}]}}
     stderr:
 @@ -1,2 +1,2 @@
@@ -1719,9 +1734,10 @@ FAIL [ROOT]/tests/parity/.corpus/cli-human.tryscript.md
 FAIL [ROOT]/tests/parity/.corpus/cli-json.tryscript.md
   ✓ Full Output Exposes Scan and Projection Completeness Separately
   ✗ Render Limits Mark the Projection as Truncated
-@@ -1,10 +1,10 @@
+@@ -1,11 +1,11 @@
  {
-   "schema": "fdu.report/14",
+   "schema": "fdu.report/15",
+   "section_versions": {"envelope": 15, "tree": 15},
    "generator": "fdu 0.8.1",
 -  "root": "[SCAN_PATH]",
 -  "age_reference_ns": [AGE_NS],
@@ -1733,7 +1749,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-json.tryscript.md
      "scope": {
        "max_depth": null,
        "follow_symlinks": false,
-@@ -25,17 +25,17 @@
+@@ -26,17 +26,17 @@
      "coverage": {"kind": "complete"},
      "errors": [],
      "errors_omitted": 0
@@ -1756,8 +1772,8 @@ FAIL [ROOT]/tests/parity/.corpus/cli-json.tryscript.md
      }
    },
    "ignore_rules": {
-@@ -55,42 +55,42 @@
-         "path": "",
+@@ -57,25 +57,25 @@
+         "portable_path": "",
          "kind": "dir",
          "entry_ignored": false,
          "bytes": 269,
@@ -1765,6 +1781,9 @@ FAIL [ROOT]/tests/parity/.corpus/cli-json.tryscript.md
 +        "allocated": [ALLOCATED_VALUE],
          "files": 7,
          "dirs": 3,
+         "symlinks": 0,
+         "others": 0,
+         "incomplete_dirs": 0,
 -        "ignored": {"files": 1, "dirs": 1, "bytes": 128, "allocated": [ALLOCATED]},
 -        "newest_file_time_ns": [MTIME_NS],
 -        "time_ns": [MTIME_NS],
@@ -1772,6 +1791,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-json.tryscript.md
 +        "newest_file_time_ns": [MTIME_NS],
 +        "time_ns": [MTIME_NS],
          "complete": true,
+         "children_complete": true,
 -        "age_ns": [AGE_NS],
 -        "time_at": "[RFC3339]",
 +        "age_ns": [AGE_NS_VALUE],
@@ -1785,7 +1805,8 @@ FAIL [ROOT]/tests/parity/.corpus/cli-json.tryscript.md
          "children": [
            {
              "name": "dist",
-             "path": "dist",
+@@ -83,25 +83,25 @@
+             "portable_path": "dist",
              "kind": "dir",
              "entry_ignored": true,
              "bytes": 128,
@@ -1793,6 +1814,9 @@ FAIL [ROOT]/tests/parity/.corpus/cli-json.tryscript.md
 +            "allocated": [ALLOCATED_VALUE],
              "files": 1,
              "dirs": 0,
+             "symlinks": 0,
+             "others": 0,
+             "incomplete_dirs": 0,
 -            "ignored": {"files": 1, "dirs": 0, "bytes": 128, "allocated": [ALLOCATED]},
 -            "newest_file_time_ns": [MTIME_NS],
 -            "time_ns": [MTIME_NS],
@@ -1800,6 +1824,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-json.tryscript.md
 +            "newest_file_time_ns": [MTIME_NS],
 +            "time_ns": [MTIME_NS],
              "complete": true,
+             "children_complete": true,
 -            "age_ns": [AGE_NS],
 -            "time_at": "[RFC3339]",
 +            "age_ns": [AGE_NS_VALUE],
@@ -1813,7 +1838,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-json.tryscript.md
              "children": []
            }
          ]
-@@ -98,9 +98,9 @@
+@@ -109,9 +109,9 @@
        "omissions": [],
        "remainder": {
          "files": 6,
@@ -1923,7 +1948,7 @@ PASS [ROOT]/tests/parity/.corpus/cli-row-measures.tryscript.md
 FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
   ✗ The Guide Is Reachable Without a Root
     Expected exit code 0, got 2
-@@ -1,361 +1,1 @@
+@@ -1,362 +1,1 @@
 -fdu — a fast du replacement, with .gitignore-aware sizes and code and
 -document counts, for the command line, Python, and Rust.
 -
@@ -2153,9 +2178,9 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -             --gitignore-budget, --gitignore-line-limit, --no-gitignore, --ignored
 -  Content    --analyze none|lines|code|words|all|metrics
 -             which file bodies are read beyond what the views imply
--  Selection  --include, --exclude, --min-size, --kind   which entries are considered
--             --since, --before, --time, --sort, --reverse
--             --depth, --limit, --breadth, --min-share, --full
+-  Selection  --include, --exclude, --min-size, --max-size, --kind
+-             --since, --before, --time, --subtree, --extension-level
+-             --sort, --reverse, --depth, --limit, --breadth, --min-share, --full
 -             --size, --type-mix
 -  View       list,summary,volumes,ages,tree,families,types,extensions,languages,code,
 -             documents,largest,recent,files,full
@@ -2245,7 +2270,8 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -  sizes stay exact, gitignored shares under that directory do not.
 -
 -OUTPUT AND AUTOMATION
--  Every machine report uses fdu.report/14; watch changes use fdu.stream/3;
+-  Every machine report uses fdu.report/15 (with a per-section `section_versions`
+-  map alongside `schema`); watch changes use fdu.stream/3;
 -  graph exports use fdu.graph/1.
 -  A Files watch emits an initial ordinary report, then change records;
 -  aggregate views repaint reports. An invalidate change requires rebuilding

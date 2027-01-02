@@ -288,10 +288,22 @@ Useful selections include:
 ```shell
 fdu . --include='*.{rs,toml}'
 fdu . --exclude='target/**'
-fdu . --min-size=10MiB
+fdu . --min-size=10MiB --max-size=1GiB
+fdu . --subtree=crates/fdu-core --view=summary
+fdu . --view=extensions --extension-level=logical
 fdu . --kind=file --since=1h --view=files --sort=time
 fdu . --kind=file --view=largest
 ```
+
+`--max-size` caps apparent or allocated size symmetrically with `--min-size`.
+`--subtree PATH` restricts selection to descendants of a root-relative directory while
+keeping the root’s `.gitignore` scope intact (`src` never matches `src-old`).
+`--extension-level raw|logical|canonical` selects how `--view extensions` groups
+extensions (raw final suffix, multi-part logical extension such as `.tar.gz` or
+`.v2.zip`, or registry canonical extension).
+Embedded Rust and Python callers also compose `Filter` directly with ancestor-name,
+basename/extension, registry `kind_ids`/`family_ids`/`group_ids`, `directory_metrics`,
+and opt-in `include_ignored_from` provenance.
 
 Quote glob patterns so the shell does not expand them before fdu sees them.
 `--since` is inclusive and `--before` exclusive.

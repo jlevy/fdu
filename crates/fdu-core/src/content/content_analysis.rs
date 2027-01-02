@@ -1406,10 +1406,13 @@ mod tests {
         // views of one selection count it once.
         let notes_for = |views: Vec<crate::query::ViewSpec>, include: &[&str]| {
             let selection = crate::query::Selection {
-                include: include
-                    .iter()
-                    .map(|source| crate::query::Pattern::parse(source).expect("pattern"))
-                    .collect(),
+                filter: crate::query::Filter {
+                    include: include
+                        .iter()
+                        .map(|source| crate::query::Pattern::parse(source).expect("pattern"))
+                        .collect(),
+                    ..crate::query::Filter::default()
+                },
                 ..crate::query::Selection::default()
             };
             let query = crate::query::Query { selection, views, ..crate::query::Query::default() };
@@ -2220,7 +2223,7 @@ mod tests {
         let json =
             crate::report_format::render(&summary, crate::report_format::Format::Json, false)
                 .expect("compatible report format");
-        assert!(json.contains("\"schema\": \"fdu.report/14\""), "{json}");
+        assert!(json.contains("\"schema\": \"fdu.report/15\""), "{json}");
         assert!(json.contains("\"analyze\": [\"lines\"]"), "{json}");
 
         let unsupported = tempfile::tempdir().expect("unsupported tempdir");

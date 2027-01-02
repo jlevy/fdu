@@ -39,7 +39,7 @@ use crate::engine_contract::{Error, Result};
 const MAX_ALTERNATIVES: usize = 1_024;
 
 /// A compiled glob pattern.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pattern {
     /// Brace-free alternatives; the pattern matches when any of them does.
     alternatives: Vec<Alternative>,
@@ -50,13 +50,13 @@ pub struct Pattern {
 }
 
 /// One brace-free alternative, split into path components.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Alternative {
     components: Vec<Component>,
 }
 
 /// One path component of a pattern.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Component {
     /// `**`: zero or more whole components.
     AnyComponents,
@@ -65,7 +65,7 @@ enum Component {
 }
 
 /// One matching unit inside a component.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Token {
     /// A literal character.
     Literal(char),
@@ -373,23 +373,32 @@ fn match_components(pattern: &[Component], parts: &[&str]) -> bool {
     }
 }
 
-/// Match one component's tokens against one path component.
-fn match_tokens(tokens: &[Token], part: &str) -> bool {
-    let chars: Vec<char> = part.chars().collect();
-    match_tokens_at(tokens, &chars)
-}
-
-/// Backtracking matcher over one component.
-fn match_tokens_at(tokens: &[Token], text: &[char]) -> bool {
+/// Match one component's tokens directly over a `&str` without allocating.
+fn match_tokens(tokens: &[Token], text: &str) -> bool {
     match tokens.split_first() {
         None => text.is_empty(),
         Some((Token::AnyRun, rest)) => {
-            (0..=text.len()).any(|skip| match_tokens_at(rest, &text[skip..]))
+            if rest.is_empty() {
+                return true;
+            }
+            if match_tokens(rest, text) {
+                return true;
+            }
+            let mut chars = text.chars();
+            while chars.next().is_some() {
+                if match_tokens(rest, chars.as_str()) {
+                    return true;
+                }
+            }
+            false
         }
-        Some((token, rest)) => match text.split_first() {
-            Some((ch, remaining)) => match_one(token, *ch) && match_tokens_at(rest, remaining),
-            None => false,
-        },
+        Some((token, rest)) => {
+            let mut chars = text.chars();
+            match chars.next() {
+                Some(ch) => match_one(token, ch) && match_tokens(rest, chars.as_str()),
+                None => false,
+            }
+        }
     }
 }
 

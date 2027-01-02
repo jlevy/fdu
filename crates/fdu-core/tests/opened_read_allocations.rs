@@ -16,7 +16,7 @@
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use fdu_core::query::EntrySelection;
+use fdu_core::query::Filter;
 use fdu_core::{
     CountResult, EntryKind, LifecyclePhase, OpenOptions, OpenedIndex, PageRequest,
     ProjectionResult, ReadProjection, ReadRequest, RowShape,
@@ -75,10 +75,10 @@ fn open_settled(root: &Path) -> OpenedIndex {
     }
 }
 
-fn files_only() -> EntrySelection {
-    let mut selection = EntrySelection::default();
-    selection.query.kinds = vec![EntryKind::File];
-    selection
+fn files_only() -> Filter {
+    let mut filter = Filter::default();
+    filter.kinds = vec![EntryKind::File];
+    filter
 }
 
 /// Allocations and reallocations one read makes on this thread, beside what it returned.
@@ -123,7 +123,7 @@ fn small_and_large(projection: &ReadProjection) -> [(u64, ProjectionResult); 2] 
 
 fn full_page_of_files() -> ReadProjection {
     ReadProjection::Flat {
-        selection: files_only(),
+        filter: files_only(),
         shape: RowShape::Full,
         page: PageRequest { limit: fdu_core::MAX_PAGE_ROWS, max_work: fdu_core::MAX_PAGE_WORK },
     }
@@ -132,7 +132,7 @@ fn full_page_of_files() -> ReadProjection {
 #[test]
 fn a_selected_count_allocates_nothing_per_entry() {
     let projection = ReadProjection::Aggregate {
-        selection: files_only(),
+        filter: files_only(),
         count_cap: fdu_core::MAX_COUNT_CAP,
         max_work: fdu_core::MAX_PAGE_WORK,
     };
@@ -200,4 +200,126 @@ fn a_returned_file_row_allocates_its_two_paths_and_nothing_else() {
         large - small,
         large_reallocs - small_reallocs
     );
+}
+
+#[test]
+fn logical_extension_kind_id_and_exclude_counts_allocate_nothing_per_entry() {
+    use fdu_core::query::{NamePredicate, Pattern};
+
+    // Fixture with undeclared compound extensions and nested subdirectories to exercise
+    // LogicalExtension (K=20), kind_ids (undeclared fallback), and exclude traversal.
+    let build = |extra_files: usize, extra_excluded_dirs: usize| {
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(root.path().join("src")).expect("src");
+        for i in 0..FILES {
+            std::fs::write(root.path().join(format!("src/item-{i:03}.rs")), b"fn f() {}")
+                .expect("rs");
+        }
+        for i in 0..extra_files {
+            std::fs::write(root.path().join(format!("src/undecl-{i:03}.v2.foo")), b"data")
+                .expect("undecl");
+        }
+        for d in 0..extra_excluded_dirs {
+            let dir = root.path().join(format!("skip/dir-{d:03}"));
+            std::fs::create_dir_all(&dir).expect("skip dir");
+            for f in 0..4 {
+                std::fs::write(dir.join(format!("ignored-{f}.rs")), b"x").expect("skip file");
+            }
+        }
+        let opened = open_settled(root.path());
+        (root, opened)
+    };
+
+    let (_small_root, small_opened) = build(32, 0);
+    let (_large_root, large_opened) = build(160, 0);
+
+    // C2: K=20 LogicalExtension predicates allocate 0 per file.
+    let mut logical_filter = Filter::default();
+    logical_filter.names = (0..20)
+        .map(|i| NamePredicate::LogicalExtension(format!(".ext{i:02}")))
+        .chain(std::iter::once(NamePredicate::LogicalExtension(".rs".to_owned())))
+        .collect();
+    let logical_proj = ReadProjection::Aggregate {
+        filter: logical_filter,
+        count_cap: fdu_core::MAX_COUNT_CAP,
+        max_work: fdu_core::MAX_PAGE_WORK,
+    };
+    let ((small_logical, _), small_logical_res) =
+        allocations_of(&small_opened, logical_proj.clone());
+    let ((large_logical, _), large_logical_res) = allocations_of(&large_opened, logical_proj);
+    assert!(
+        matches!(small_logical_res, ProjectionResult::Aggregate(CountResult::Exact(n)) if n == FILES as u64)
+    );
+    assert!(
+        matches!(large_logical_res, ProjectionResult::Aggregate(CountResult::Exact(n)) if n == FILES as u64)
+    );
+    assert_eq!(
+        large_logical, small_logical,
+        "LogicalExtension leaked per-entry allocs: {small_logical} -> {large_logical}"
+    );
+
+    // C4: kind_ids over undeclared files allocate 0 per file.
+    let mut kind_filter = Filter::default();
+    kind_filter.kind_ids = vec!["rust".to_owned()];
+    let kind_proj = ReadProjection::Aggregate {
+        filter: kind_filter,
+        count_cap: fdu_core::MAX_COUNT_CAP,
+        max_work: fdu_core::MAX_PAGE_WORK,
+    };
+    let ((small_kind, _), small_kind_res) = allocations_of(&small_opened, kind_proj.clone());
+    let ((large_kind, _), large_kind_res) = allocations_of(&large_opened, kind_proj);
+    assert!(
+        matches!(small_kind_res, ProjectionResult::Aggregate(CountResult::Exact(n)) if n == FILES as u64)
+    );
+    assert!(
+        matches!(large_kind_res, ProjectionResult::Aggregate(CountResult::Exact(n)) if n == FILES as u64)
+    );
+    assert_eq!(
+        large_kind, small_kind,
+        "kind_ids leaked per-entry allocs: {small_kind} -> {large_kind}"
+    );
+
+    // C3: exclude *.tmp allocates 0 per directory/file.
+    let mut tmp_excl = Filter::default();
+    tmp_excl.kinds = vec![EntryKind::File];
+    tmp_excl.exclude = vec![Pattern::parse("*.tmp").expect("glob")];
+    let tmp_proj = ReadProjection::Aggregate {
+        filter: tmp_excl,
+        count_cap: fdu_core::MAX_COUNT_CAP,
+        max_work: fdu_core::MAX_PAGE_WORK,
+    };
+    let ((small_excl, _), _) = allocations_of(&small_opened, tmp_proj.clone());
+    let ((large_excl, _), _) = allocations_of(&large_opened, tmp_proj);
+    assert_eq!(
+        large_excl, small_excl,
+        "exclude *.tmp leaked per-entry allocs: {small_excl} -> {large_excl}"
+    );
+
+    // C3: excluding a large directory skips [skip/, skip0) in BTreeMap without exhausting max_work.
+    let (_skip_root, skip_opened) = build(0, 60);
+    let mut dir_excl = Filter::default();
+    dir_excl.kinds = vec![EntryKind::File];
+    dir_excl.exclude = vec![Pattern::parse("skip").expect("glob")];
+    let skip_resp = skip_opened
+        .read(ReadRequest {
+            projections: vec![ReadProjection::Aggregate {
+                filter: dir_excl,
+                count_cap: fdu_core::MAX_COUNT_CAP,
+                max_work: (FILES as u64) + 20,
+            }],
+            expected: None,
+        })
+        .expect("read");
+    assert!(
+        matches!(
+            skip_resp.results[0],
+            ProjectionResult::Aggregate(CountResult::Exact(n)) if n == FILES as u64
+        ),
+        "excluded directory skip should answer Exact({FILES}) within tight max_work, got {:?}",
+        skip_resp.results[0]
+    );
+
+    small_opened.close().expect("close");
+    large_opened.close().expect("close");
+    skip_opened.close().expect("close");
 }

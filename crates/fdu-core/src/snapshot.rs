@@ -2125,6 +2125,7 @@ mod tests {
                 attrs: attrs(7, 30),
             },
         ]));
+        index.set_initial_freshness(true);
         index
     }
 
@@ -2813,6 +2814,7 @@ mod tests {
                 source: b"y\n".repeat(crate::control::DEFAULT_CONTROL_BUDGET / 2),
             },
         ]));
+        index.set_initial_freshness(true);
         index
     }
 
@@ -2966,6 +2968,7 @@ mod tests {
             attrs: attrs(sequence + 1, 2),
         }));
         original.apply_baseline_ok(&Observation::new(ops));
+        original.set_initial_freshness(true);
         let plain = dir.path().join("plain.fdu");
         save(&original, &plain).expect("save");
 

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use crate::engine_contract::{Commit, EffectiveChange, EntryKind, Error, Result};
 use crate::index::IndexHandle;
-use crate::query::{Basis, Delivery, Query, Report, Request, Selection, WatchDelivery};
+use crate::query::{Basis, Delivery, Query, Report, Request, WatchDelivery};
 use crate::scan::ScanConfig;
 use crate::watch::{WatchConfig, Watcher};
 
@@ -251,6 +251,8 @@ pub struct Session {
     watcher: Watcher,
     scan: ScanConfig,
     request: Request,
+    compiled_filter: crate::query::CompiledFilter,
+    types: std::sync::Arc<crate::classify::TypeRegistry>,
     plan: crate::Plan,
     persistence: Persistence,
     startup_save_error: Option<Error>,
@@ -493,6 +495,14 @@ impl Session {
         {
             return Err(Error::ObservationHandoffIncomplete);
         }
+        let (types, observes_controls) =
+            index.read_with(|idx| (idx.types_shared(), idx.observes_controls()))?;
+        let compiled_filter = request.query.selection.filter.compile(
+            crate::query::FilterEvaluationMode::Report,
+            observes_controls,
+            &types,
+            crate::query::NameIdentity::Native,
+        )?;
         let plan =
             crate::plan(&request, delivery, crate::Route::Watch).map_err(Error::InvalidRequest)?;
         Ok(Self {
@@ -500,6 +510,8 @@ impl Session {
             watcher,
             scan,
             request,
+            compiled_filter,
+            types,
             plan,
             persistence: Persistence { pending: dirty, last_attempt: Instant::now() },
             startup_save_error: None,
@@ -782,7 +794,8 @@ impl Session {
     ) -> Option<Change> {
         match effective {
             EffectiveChange::Inserted { path, kind, attrs } => {
-                let name = path.file_name()?.to_string_lossy().into_owned();
+                let raw_name = path.file_name()?;
+                let name = raw_name.to_string_lossy();
                 let candidate = crate::query::Candidate {
                     relative: path,
                     name: &name,
@@ -792,7 +805,7 @@ impl Session {
                     times: attrs.times(),
                     ignored: facts.is_ignored(path).unwrap_or(false),
                 };
-                self.selection().admits(&candidate).then(|| Change {
+                self.admits_candidate(&candidate, Some(raw_name)).then(|| Change {
                     path: path.clone(),
                     kind: ChangeKind::Upsert,
                     entry_kind: Some(*kind),
@@ -805,7 +818,8 @@ impl Session {
                 })
             }
             EffectiveChange::Updated { path, kind, previous: _, current } => {
-                let name = path.file_name()?.to_string_lossy().into_owned();
+                let raw_name = path.file_name()?;
+                let name = raw_name.to_string_lossy();
                 let ignored = facts.is_ignored(path).unwrap_or(false);
                 let candidate = crate::query::Candidate {
                     relative: path,
@@ -816,7 +830,7 @@ impl Session {
                     times: current.times(),
                     ignored,
                 };
-                if self.selection().admits(&candidate) {
+                if self.admits_candidate(&candidate, Some(raw_name)) {
                     Some(Change {
                         path: path.clone(),
                         kind: ChangeKind::Upsert,
@@ -828,7 +842,7 @@ impl Session {
                         ignored: facts.is_ignored(path),
                         clock,
                     })
-                } else if self.admits_by_path(path, &name) {
+                } else if self.admits_by_path(path, &name, Some(*kind), Some(raw_name)) {
                     Some(Change {
                         path: path.clone(),
                         kind: ChangeKind::Remove,
@@ -849,9 +863,10 @@ impl Session {
             // ignored-state bound would hide the disappearance of something the caller was
             // watching. Its last known kind lets current control state classify it
             // when the governing rules are known.
-            EffectiveChange::Removed { path, .. } => {
-                let name = path.file_name()?.to_string_lossy().into_owned();
-                self.admits_by_path(path, &name).then(|| Change {
+            EffectiveChange::Removed { path, kind, .. } => {
+                let raw_name = path.file_name()?;
+                let name = raw_name.to_string_lossy();
+                self.admits_by_path(path, &name, Some(*kind), Some(raw_name)).then(|| Change {
                     path: path.clone(),
                     kind: ChangeKind::Remove,
                     entry_kind: None,
@@ -881,22 +896,26 @@ impl Session {
             // is maintained here rather than left to the aggregates: a row that left is
             // removed and a row that arrived is upserted with the facts to draw it.
             EffectiveChange::Reclassified { path, previous_ignored, current_ignored } => {
-                let name = path.file_name()?.to_string_lossy().into_owned();
+                let raw_name = path.file_name()?;
+                let name = raw_name.to_string_lossy();
                 // Absent in two cases, each meaning there is nothing to emit: a selection
                 // that admits both partitions, whose membership no edit can change, and an
                 // entry that left the index after the commit, whose removal is already in
                 // this batch.
                 let entry = facts.reclassified.get(path)?;
                 let admits = |ignored: bool| {
-                    self.selection().admits(&crate::query::Candidate {
-                        relative: path,
-                        name: &name,
-                        kind: entry.kind,
-                        bytes: entry.bytes,
-                        allocated: entry.allocated,
-                        times: entry.times,
-                        ignored,
-                    })
+                    self.admits_candidate(
+                        &crate::query::Candidate {
+                            relative: path,
+                            name: &name,
+                            kind: entry.kind,
+                            bytes: entry.bytes,
+                            allocated: entry.allocated,
+                            times: entry.times,
+                            ignored,
+                        },
+                        Some(raw_name),
+                    )
                 };
                 match (admits(*previous_ignored), admits(*current_ignored)) {
                     (true, false) => Some(Change {
@@ -932,18 +951,24 @@ impl Session {
         }
     }
 
-    /// Whether the path-shaped parts of the selection admit a path.
-    fn admits_by_path(&self, path: &std::path::Path, name: &str) -> bool {
-        let selection = self.selection();
-        if selection.exclude.iter().any(|pattern| pattern.matches(path, name)) {
-            return false;
-        }
-        selection.include.is_empty()
-            || selection.include.iter().any(|pattern| pattern.matches(path, name))
+    fn admits_candidate(
+        &self,
+        candidate: &crate::query::Candidate<'_>,
+        native_name: Option<&std::ffi::OsStr>,
+    ) -> bool {
+        !self.compiled_filter.has_excluded_ancestor(candidate.relative)
+            && self.compiled_filter.admits_with_native_name(candidate, native_name, &self.types)
     }
 
-    fn selection(&self) -> &Selection {
-        &self.request.query.selection
+    /// Whether the path-shaped parts of the selection admit a path.
+    fn admits_by_path(
+        &self,
+        path: &std::path::Path,
+        name: &str,
+        kind: Option<EntryKind>,
+        native_name: Option<&std::ffi::OsStr>,
+    ) -> bool {
+        self.compiled_filter.admits_by_path(path, name, kind, native_name, &self.types)
     }
 }
 
@@ -977,6 +1002,7 @@ fn drain_initial_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::query::Selection;
 
     /// The watch loop's save throttle, as a table over every state that reaches it.
     ///
@@ -1266,7 +1292,13 @@ mod tests {
                 content: crate::content::AnalysisSet::NONE,
             },
             Query {
-                selection: Selection { min_size: Some(4), ..Selection::default() },
+                selection: Selection {
+                    filter: crate::query::Filter {
+                        min_size: Some(4),
+                        ..crate::query::Filter::default()
+                    },
+                    ..Selection::default()
+                },
                 ..Query::default()
             },
             std::time::SystemTime::now(),
@@ -1791,8 +1823,11 @@ mod tests {
         let query = Query {
             views: vec![crate::query::ViewSpec::Summary],
             selection: Selection {
-                size: crate::query::SizeMetric::Apparent,
-                min_size: Some(4096),
+                filter: crate::query::Filter {
+                    size: crate::query::SizeMetric::Apparent,
+                    min_size: Some(4096),
+                    ..crate::query::Filter::default()
+                },
                 ..Selection::default()
             },
             ..Query::default()
@@ -1941,7 +1976,7 @@ mod tests {
         // which the fixture stamps; its status changes are its writes, made just now.
         let built = written + Duration::from_hours(25);
         let mut query = tree_query();
-        query.selection.time = crate::TimeBasis::Modified;
+        query.selection.filter.time = crate::TimeBasis::Modified;
         let (mut session, sender) =
             scripted_session_built(root.path(), query, ScanConfig::default(), built);
         let at = |session: &mut Session, instant| {

@@ -126,6 +126,15 @@ def parse_time(value: str) -> fdu.TimeBasis:
         raise UsageError(f'invalid --time "{value}": expected one of changed, modified') from None
 
 
+def parse_extension_level(value: str) -> fdu.ExtensionLevel:
+    try:
+        return fdu.ExtensionLevel(value)
+    except ValueError:
+        raise UsageError(
+            f'invalid --extension-level "{value}": expected one of raw, logical, canonical'
+        ) from None
+
+
 def parse_sort(value: str) -> fdu.SortKey:
     """Hand the token to the library's sort grammar and print what it says.
 
@@ -172,10 +181,13 @@ class Args:
         self.include: list[str] = []
         self.exclude: list[str] = []
         self.min_size: str | None = None
+        self.max_size: str | None = None
         self.since: str | None = None
         self.before: str | None = None
         self.time: fdu.TimeBasis | None = None
         self.kinds: list[fdu.EntryKind] = []
+        self.subtree: str | None = None
+        self.extension_level = fdu.ExtensionLevel.RAW
         self.depth: fdu.Bound | int | None = None
         self.limit: fdu.Bound | int | None = None
         self.breadth: fdu.Bound | int | None = None
@@ -256,6 +268,12 @@ def parse_args(argv: list[str]) -> Args:
             args.exclude.append(take())
         elif flag == "--min-size":
             args.min_size = take()
+        elif flag == "--max-size":
+            args.max_size = take()
+        elif flag == "--subtree":
+            args.subtree = take()
+        elif flag == "--extension-level":
+            args.extension_level = parse_extension_level(take())
         elif flag == "--since":
             args.since = take()
         elif flag == "--before":
@@ -369,14 +387,23 @@ def scan_options(args: Args) -> fdu.ScanOptions:
 
 
 def build_query(args: Args) -> fdu.Query:
-    selection = fdu.Selection(
+    filt = fdu.Filter(
         include=tuple(args.include),
         exclude=tuple(args.exclude),
         min_size=args.min_size,
+        max_size=args.max_size,
+        size=args.size,
         since=args.since,
         before=args.before,
         time=args.time,
         kinds=tuple(args.kinds),
+        ignored=args.ignored,
+        subtree=(fdu.SubtreeScope.native(args.subtree) if args.subtree is not None else None),
+        directory_metrics=fdu.DirectoryMetricBasis.SUBTREE,
+    )
+    selection = fdu.Selection(
+        filter=filt,
+        extension_level=args.extension_level,
         depth=args.depth if args.depth is not None else (fdu.Bound.ALL if args.full else None),
         limit=args.limit if args.limit is not None else (fdu.Bound.ALL if args.full else None),
         breadth=args.breadth
@@ -386,8 +413,6 @@ def build_query(args: Args) -> fdu.Query:
         min_share=args.min_share if args.min_share is not None else ("0%" if args.full else None),
         sort=args.sort,
         reverse=args.reverse,
-        size=args.size,
-        ignored=args.ignored,
     )
     # An empty view tuple means "let the requested analyzers choose", which is the
     # library's own default derivation rather than a default spelled out here.

@@ -360,12 +360,16 @@ def _total_of(nodes: list[dict[str, Any]]) -> dict[str, Any]:
         "allocated": sum(int(node["allocated"]) for node in nodes),
         "files": sum(int(node["files"]) for node in nodes),
         "dirs": sum(int(node["dirs"]) for node in nodes),
+        "symlinks": sum(int(node.get("symlinks", 0)) for node in nodes),
+        "others": sum(int(node.get("others", 0)) for node in nodes),
+        "incomplete_dirs": sum(int(node.get("incomplete_dirs", 0)) for node in nodes),
         "ignored": _sum_ignored(
             [node["ignored"] for node in nodes], ("files", "dirs", "bytes", "allocated")
         ),
         "newest_file_time_ns": _newest([node["newest_file_time_ns"] for node in nodes]),
         "time_ns": _newest([node["time_ns"] for node in nodes]),
         "complete": all(node["complete"] is True for node in nodes),
+        "children_complete": all(node.get("children_complete", True) is True for node in nodes),
     }
 
 
@@ -380,9 +384,20 @@ def merged_facts(request_id: str, singles: list[dict[str, Any]]) -> Any:
     sections = [answer["reports"][0] for answer in singles]
     if request_id == "r_summary":
         rows = [section["summary"] for section in sections]
+        children_complete_values = [
+            row["children_complete"] for row in rows if row.get("children_complete") is not None
+        ]
         return {
             "files": sum(int(row["files"]) for row in rows),
             "dirs": sum(int(row["dirs"]) for row in rows),
+            "symlinks": sum(int(row.get("symlinks", 0)) for row in rows),
+            "others": sum(int(row.get("others", 0)) for row in rows),
+            "incomplete_dirs": sum(int(row.get("incomplete_dirs", 0)) for row in rows),
+            "children_complete": (
+                all(value is True for value in children_complete_values)
+                if children_complete_values
+                else None
+            ),
             "bytes": sum(int(row["bytes"]) for row in rows),
             "allocated": sum(int(row["allocated"]) for row in rows),
             "ignored": _sum_ignored(

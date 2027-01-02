@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::index::{EntryId, Index};
-use crate::query::query_selection::NameIdentity;
-use crate::query::{Candidate, IgnoredEntries, Selection};
+use crate::query::query_selection::{CompiledFilter, NameIdentity};
+use crate::query::{Candidate, IgnoredEntries};
 use crate::{Attrs, Coverage, EntryKind, Times};
 
 /// The later of two optional times, on each clock.
@@ -26,15 +26,14 @@ pub(super) struct SubtreeValues {
     pub times: Times,
     pub files: u64,
     pub dirs: u64,
+    pub symlinks: u64,
+    pub others: u64,
+    pub incomplete_dirs: u64,
+    /// Whether this directory's own in-scope child listing was complete (and not truncated
+    /// by a scan-depth boundary).
+    pub children_complete: bool,
     /// Whether every eligible directory in the subtree, this one included, was listed in
     /// full, so the values above are exact rather than lower bounds.
-    ///
-    /// False at the scan-depth boundary, where a directory was retained but never
-    /// listed; in an opened root, for a directory discovery has not listed yet; and
-    /// under a failed cold-walk boundary. Verified siblings retain their completeness.
-    /// An unscoped walk failure leaves the whole tree incomplete. A lower-bound maximum
-    /// is not an age, so the reader turns the time into an unknown age rather than
-    /// reporting a directory as old because its newest activity was never seen.
     pub complete: bool,
 }
 
@@ -79,39 +78,28 @@ pub(super) fn with_spelled_candidate<T>(
 
 /// Excluded directories prune their descendants. `Only` still traverses unignored
 /// ancestors so ignored descendants remain discoverable.
-pub(super) fn pruned(selection: &Selection, candidate: &Candidate<'_>) -> bool {
-    (selection.ignored == IgnoredEntries::Exclude && candidate.ignored)
-        || selection
-            .exclude
-            .iter()
-            .any(|pattern| pattern.matches(candidate.relative, candidate.name))
+pub(super) fn pruned(filter: &CompiledFilter, candidate: &Candidate<'_>) -> bool {
+    filter.prunes(candidate)
 }
 
-/// One iterative post-order traversal computes all directory candidates. Sizes count
-/// regular files; recency also observes empty directories, symlinks, and other entries.
-/// The scan root is a traversal boundary, not a selectable entry, so its own timestamp
-/// never counts: no list row shows the root, and the root's value is read only by a
-/// tree, whose root row counts what lies beneath it.
-///
-/// This is the one owner of the directory-metric definition, and it runs once per
-/// report: the selection walk looks these values up by id and never measures a subtree
-/// itself, which is what keeps a report at one pass here plus one pass there however
-/// many directories match. [`activity`] is the same recency and completeness for an
-/// unfiltered selection, computed without paths, and a test holds the two equal.
+/// One iterative post-order traversal computes all directory candidates starting at
+/// `(start_id, start_path)`. Sizes count regular files; recency also observes empty
+/// directories, symlinks, and other entries. The scan root is a traversal boundary, not
+/// a selectable entry, so its own timestamp never counts.
 pub(super) fn measure(
     index: &Index,
-    selection: &Selection,
+    filter: &CompiledFilter,
     identity: NameIdentity,
+    start: (EntryId, PathBuf),
 ) -> BTreeMap<EntryId, SubtreeValues> {
-    // A directory is listed in full when the index marks it so, or when the whole index
-    // is complete. Cold walks mark successful listings outside their failure boundaries,
-    // so a partial index can still prove a healthy sibling complete. An index assembled
-    // from observations alone has no per-listing marks, so whole-index coverage remains
-    // a sufficient fallback; scan-depth boundaries below still withdraw completeness.
+    if start.0 != EntryId::ROOT && filter.has_excluded_ancestor_or_self_native(&start.1) {
+        return BTreeMap::new();
+    }
     let coverage_complete = index.state().coverage == Coverage::Complete;
     let boundary = index.scope().max_depth;
+    let ignored_mode = filter.filter().ignored;
     let mut values: BTreeMap<EntryId, SubtreeValues> = BTreeMap::new();
-    let mut stack = vec![(EntryId::ROOT, PathBuf::new(), false)];
+    let mut stack = vec![(start.0, start.1, false)];
     while let Some((id, path, expanded)) = stack.pop() {
         if expanded {
             let mut total = values[&id];
@@ -120,6 +108,12 @@ pub(super) fn measure(
                     if let Some(subtree) = values.get(&child) {
                         total.files += subtree.files;
                         total.dirs += subtree.dirs;
+                        total.symlinks += subtree.symlinks;
+                        total.others += subtree.others;
+                        total.incomplete_dirs += subtree.incomplete_dirs;
+                        if !subtree.children_complete {
+                            total.incomplete_dirs += 1;
+                        }
                         total.bytes += subtree.bytes;
                         total.allocated += subtree.allocated;
                         total.times = total.times.max(subtree.times);
@@ -130,31 +124,26 @@ pub(super) fn measure(
             values.insert(id, total);
             continue;
         }
-        // The directory's own timestamp counts only when the selection admits the
-        // directory itself, which it never does for the root, the traversal boundary.
-        // Under `--only-ignored` an unignored ancestor is traversed for
-        // the ignored matches beneath it, and its own activity is not theirs. Every
-        // descendant of an ignored directory is ignored today, so no admitted directory
-        // sits under a rejected one and this changes no answer; it is here so a change
-        // to negation handling cannot make the seed silently wrong.
         let own_ignored = index.ignored_classification(&path);
         let own_admitted = id != EntryId::ROOT
-            && (own_ignored.is_some()
-                || selection.ignored == crate::query::IgnoredEntries::Include)
-            && selection.ignored.admits(own_ignored.unwrap_or(false));
+            && (own_ignored.is_some() || ignored_mode == IgnoredEntries::Include)
+            && ignored_mode.admits(own_ignored.unwrap_or(false));
         let own_attrs = if own_admitted { index.attrs_of(id) } else { None };
         let own_time = own_attrs.map_or(Times::NONE, Attrs::times);
-        // A directory at the scan-depth boundary was retained but never listed, so its
-        // children are unknown whatever the index says about coverage.
         let listed = coverage_complete || index.directory_complete_of(id).unwrap_or(false);
         let at_boundary = boundary.is_some_and(|depth| path.components().count() >= depth);
+        let own_complete = listed && !at_boundary;
         let mut total = SubtreeValues {
             bytes: 0,
             allocated: 0,
             times: own_time,
             files: 0,
             dirs: 0,
-            complete: listed && !at_boundary,
+            symlinks: 0,
+            others: 0,
+            incomplete_dirs: 0,
+            children_complete: own_complete,
+            complete: own_complete,
         };
         stack.push((id, path.clone(), true));
         if let Some(children) = index.children_of(id) {
@@ -167,8 +156,8 @@ pub(super) fn measure(
                 let classification = index.ignored_classification(&child_path);
                 let ignored = classification.unwrap_or(false);
                 let admitted = (classification.is_some()
-                    || selection.ignored == crate::query::IgnoredEntries::Include)
-                    && selection.ignored.admits(ignored);
+                    || ignored_mode == IgnoredEntries::Include)
+                    && ignored_mode.admits(ignored);
                 if with_candidate(
                     &child_path,
                     kind,
@@ -176,7 +165,7 @@ pub(super) fn measure(
                     attrs.times(),
                     ignored,
                     identity,
-                    |candidate| pruned(selection, &candidate),
+                    |candidate| pruned(filter, &candidate),
                 ) {
                     continue;
                 }
@@ -187,10 +176,15 @@ pub(super) fn measure(
                     stack.push((child, child_path, false));
                 } else if admitted {
                     total.times = total.times.max(attrs.times());
-                    if kind == EntryKind::File {
-                        total.files += 1;
-                        total.bytes += attrs.size;
-                        total.allocated += attrs.allocated;
+                    match kind {
+                        EntryKind::File => {
+                            total.files += 1;
+                            total.bytes += attrs.size;
+                            total.allocated += attrs.allocated;
+                        }
+                        EntryKind::Symlink => total.symlinks += 1,
+                        EntryKind::Other => total.others += 1,
+                        EntryKind::Dir => {}
                     }
                 }
             }
@@ -208,6 +202,11 @@ pub(super) struct DirectoryActivity {
     /// directory's own included unless it is the report root; `None` when the subtree
     /// holds no entry at all.
     pub newest: Option<Times>,
+    /// Whether this directory's own listing was complete (and not truncated by `max_depth`).
+    pub children_complete: bool,
+    /// Descendant directories whose listing was not complete (including `max_depth`
+    /// boundary directories).
+    pub incomplete_dirs: u64,
     /// Whether every directory in the subtree, this one included, was listed in full, by
     /// [`SubtreeValues::complete`]'s rule.
     pub complete: bool,
@@ -281,6 +280,7 @@ pub(super) fn activity(index: &Index) -> ActivityTable {
             let done = slots[id.slot()].expect("a finished directory has its value");
             let into = slots[parent.slot()].as_mut().expect("a parent finishes after its children");
             into.newest = newer_times(into.newest, done.newest);
+            into.incomplete_dirs += done.incomplete_dirs + u64::from(!done.children_complete);
             into.complete &= done.complete;
             continue;
         }
@@ -288,6 +288,7 @@ pub(super) fn activity(index: &Index) -> ActivityTable {
         let mut newest = newer_times(own.flatten(), index.newest_file_of(id));
         let listed = coverage_complete || index.directory_complete_of(id).unwrap_or(false);
         let at_boundary = boundary.is_some_and(|limit| depth >= limit);
+        let own_complete = listed && !at_boundary;
         stack.push((id, parent, depth, true));
         if let Some(children) = index.children_of(id) {
             for (_, child) in children {
@@ -300,7 +301,12 @@ pub(super) fn activity(index: &Index) -> ActivityTable {
                 }
             }
         }
-        slots[id.slot()] = Some(DirectoryActivity { newest, complete: listed && !at_boundary });
+        slots[id.slot()] = Some(DirectoryActivity {
+            newest,
+            children_complete: own_complete,
+            incomplete_dirs: 0,
+            complete: own_complete,
+        });
     }
     ActivityTable { slots }
 }
@@ -335,8 +341,17 @@ pub(super) fn maintained_activity(index: &Index, id: EntryId) -> Option<Times> {
 #[cfg(test)]
 pub(crate) fn assert_maintained_activity(index: &Index, label: &str) {
     let table = activity(index);
-    let measured =
-        (!index.is_folded()).then(|| measure(index, &Selection::default(), NameIdentity::Native));
+    let default_filter = crate::query::Filter::default()
+        .compile(
+            crate::query::FilterEvaluationMode::Report,
+            index.observes_controls(),
+            index.types(),
+            NameIdentity::Native,
+        )
+        .expect("default filter compiles");
+    let measured = (!index.is_folded()).then(|| {
+        measure(index, &default_filter, NameIdentity::Native, (EntryId::ROOT, PathBuf::new()))
+    });
     let mut stack = vec![(PathBuf::new(), EntryId::ROOT)];
     while let Some((path, id)) = stack.pop() {
         let maintained = maintained_activity(index, id);
@@ -472,13 +487,29 @@ mod tests {
     /// [`measure`]'s recency and completeness of every directory under the admit-all
     /// selection, by path, with its "nothing" sentinel read as `None`.
     fn measured(index: &Index) -> BTreeMap<PathBuf, DirectoryActivity> {
-        let values = measure(index, &Selection::default(), NameIdentity::Native);
+        let filter = crate::query::Filter::default()
+            .compile(
+                crate::query::FilterEvaluationMode::Report,
+                index.observes_controls(),
+                index.types(),
+                NameIdentity::Native,
+            )
+            .expect("default filter compiles");
+        let values = measure(index, &filter, NameIdentity::Native, (EntryId::ROOT, PathBuf::new()));
         directories(index)
             .into_iter()
             .map(|(path, id)| {
                 let value = values[&id];
                 let newest = (value.times != Times::NONE).then_some(value.times);
-                (path, DirectoryActivity { newest, complete: value.complete })
+                (
+                    path,
+                    DirectoryActivity {
+                        newest,
+                        children_complete: value.children_complete,
+                        incomplete_dirs: value.incomplete_dirs,
+                        complete: value.complete,
+                    },
+                )
             })
             .collect()
     }
@@ -505,6 +536,8 @@ mod tests {
     fn at(newest_ns: i64, complete: bool) -> DirectoryActivity {
         DirectoryActivity {
             newest: Some(Times { modified: newest_ns, changed: newest_ns }),
+            children_complete: complete,
+            incomplete_dirs: 0,
             complete,
         }
     }
@@ -554,8 +587,15 @@ mod tests {
         // A root holding nothing has no activity: its own time is not one.
         let mut empty = Index::new("/empty");
         empty.set_initial_freshness(true);
-        let root =
-            BTreeMap::from([(PathBuf::new(), DirectoryActivity { newest: None, complete: true })]);
+        let root = BTreeMap::from([(
+            PathBuf::new(),
+            DirectoryActivity {
+                newest: None,
+                children_complete: true,
+                incomplete_dirs: 0,
+                complete: true,
+            },
+        )]);
         assert_eq!(fast(&empty), root);
         assert_eq!(measured(&empty), root);
     }

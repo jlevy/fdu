@@ -998,7 +998,13 @@ def main() -> None:
         fdu.View.FILES,
     ]
     wire = report.as_dict()
-    assert wire["schema"] == "fdu.report/14"
+    assert wire["schema"] == "fdu.report/15"
+    assert wire["section_versions"] == {
+        "envelope": 15,
+        "summary": 15,
+        "extensions": 15,
+        "files": 15,
+    }, wire["section_versions"]
     assert wire["generator"] == f"fdu {fdu.__version__}"
     assert json.loads(json.dumps(wire)) == wire
 
@@ -1033,6 +1039,8 @@ def main() -> None:
     assert contract["entry_kinds"] == [value.value for value in fdu.EntryKind]
     assert contract["size_metrics"] == [value.value for value in fdu.SizeMetric]
     assert contract["time_bases"] == [value.value for value in fdu.TimeBasis]
+    assert contract["extension_levels"] == [value.value for value in fdu.ExtensionLevel]
+    assert contract["directory_metric_bases"] == [value.value for value in fdu.DirectoryMetricBasis]
     # Imported only now: importing a submodule binds it on the package, which the
     # public-surface check above would count as an export.
     from fdu import opened

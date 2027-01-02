@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyAny, PyBool, PyDict, PyList};
 
 use fdu_core::content::AnalysisSet;
 use fdu_core::query::{
@@ -79,6 +79,9 @@ fn rollup_dict<'py>(py: Python<'py>, roll: &RollUp) -> PyResult<Bound<'py, PyDic
     let dict = PyDict::new(py);
     dict.set_item("files", roll.files)?;
     dict.set_item("dirs", roll.dirs)?;
+    dict.set_item("symlinks", roll.symlinks)?;
+    dict.set_item("others", roll.others)?;
+    dict.set_item("incomplete_dirs", roll.incomplete_dirs)?;
     dict.set_item("bytes", roll.bytes)?;
     dict.set_item("allocated", roll.allocated)?;
     dict.set_item("newest_mtime_ns", roll.newest_mtime_ns)?;
@@ -181,70 +184,19 @@ impl PyIndex {
         *,
         views = None,
         format = None,
-        include = None,
-        exclude = None,
-        min_size = None,
-        since = None,
-        before = None,
-        time = None,
-        kind = None,
-        ignored = None,
-        depth = None,
-        limit = None,
-        breadth = None,
-        type_mix = None,
-        min_share = None,
-        sort = None,
-        reverse = false,
-        size = None,
+        selection = None,
         words_per_page = fdu_core::query::Request::DEFAULTS.words_per_page
     ))]
-    #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
     fn report_handle(
         &self,
         py: Python<'_>,
         views: Option<Vec<String>>,
         format: Option<&str>,
-        include: Option<Vec<String>>,
-        exclude: Option<Vec<String>>,
-        min_size: Option<&str>,
-        since: Option<&str>,
-        before: Option<&str>,
-        time: Option<&str>,
-        kind: Option<Vec<String>>,
-        ignored: Option<&str>,
-        depth: Option<&str>,
-        limit: Option<&str>,
-        breadth: Option<&str>,
-        type_mix: Option<&str>,
-        min_share: Option<&str>,
-        sort: Option<&str>,
-        reverse: bool,
-        size: Option<&str>,
+        selection: Option<&Bound<'_, PyDict>>,
         words_per_page: u64,
     ) -> PyResult<PyOneShot> {
-        let report = self.build_report(
-            py,
-            views,
-            format,
-            include,
-            exclude,
-            min_size,
-            since,
-            before,
-            time,
-            kind,
-            ignored,
-            depth,
-            limit,
-            breadth,
-            type_mix,
-            min_share,
-            sort,
-            reverse,
-            size,
-            words_per_page,
-        )?;
+        let values = opened_binding::SelectionValues::read(selection)?;
+        let report = self.build_report(py, views, format, words_per_page, values)?;
         Ok(PyOneShot { report })
     }
 
@@ -257,48 +209,18 @@ impl PyIndex {
         interval = WatchDelivery::DEFAULT_INTERVAL.as_secs_f64(),
         views = None,
         format = None,
-        include = None,
-        exclude = None,
-        min_size = None,
-        since = None,
-        before = None,
-        time = None,
-        kind = None,
-        ignored = None,
-        depth = None,
-        limit = None,
-        breadth = None,
-        type_mix = None,
-        min_share = None,
-        sort = None,
-        reverse = false,
-        size = None,
+        selection = None,
         words_per_page = fdu_core::query::Request::DEFAULTS.words_per_page
     ))]
-    #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
     fn watch(
         &self,
         interval: f64,
         views: Option<Vec<String>>,
         format: Option<&str>,
-        include: Option<Vec<String>>,
-        exclude: Option<Vec<String>>,
-        min_size: Option<&str>,
-        since: Option<&str>,
-        before: Option<&str>,
-        time: Option<&str>,
-        kind: Option<Vec<String>>,
-        ignored: Option<&str>,
-        depth: Option<&str>,
-        limit: Option<&str>,
-        breadth: Option<&str>,
-        type_mix: Option<&str>,
-        min_share: Option<&str>,
-        sort: Option<&str>,
-        reverse: bool,
-        size: Option<&str>,
+        selection: Option<&Bound<'_, PyDict>>,
         words_per_page: u64,
     ) -> PyResult<PyWatch> {
+        let values = opened_binding::SelectionValues::read(selection)?;
         // No default view of its own: a watch serves what a report of the same basis serves,
         // which for an index with no analyzers is the tree. Passing `files` here was the
         // last place a request meant one thing at this door and another at the next.
@@ -307,23 +229,8 @@ impl PyIndex {
             RequestBasis::Held(&self.basis),
             views,
             format,
-            include,
-            exclude,
-            min_size,
-            since,
-            before,
-            time,
-            kind,
-            ignored,
-            depth,
-            limit,
-            breadth,
-            type_mix,
-            min_share,
-            sort,
-            reverse,
-            size,
             words_per_page,
+            values,
         )?;
 
         // Refused here, in this API's own names, rather than as the session's typed error:
@@ -524,29 +431,13 @@ impl PyIndex {
         TreeStatus::of(&self.inner, &request)
     }
 
-    #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
     fn build_report(
         &self,
         py: Python<'_>,
         views: Option<Vec<String>>,
         format: Option<&str>,
-        include: Option<Vec<String>>,
-        exclude: Option<Vec<String>>,
-        min_size: Option<&str>,
-        since: Option<&str>,
-        before: Option<&str>,
-        time: Option<&str>,
-        kind: Option<Vec<String>>,
-        ignored: Option<&str>,
-        depth: Option<&str>,
-        limit: Option<&str>,
-        breadth: Option<&str>,
-        type_mix: Option<&str>,
-        min_share: Option<&str>,
-        sort: Option<&str>,
-        reverse: bool,
-        size: Option<&str>,
         words_per_page: u64,
+        values: opened_binding::SelectionValues,
     ) -> PyResult<Report> {
         // `now` is the report's own generated_at as well as the clock the time bounds are
         // resolved against, so both come from one reading rather than two.
@@ -556,23 +447,8 @@ impl PyIndex {
             RequestBasis::Held(&self.basis),
             views,
             format,
-            include,
-            exclude,
-            min_size,
-            since,
-            before,
-            time,
-            kind,
-            ignored,
-            depth,
-            limit,
-            breadth,
-            type_mix,
-            min_share,
-            sort,
-            reverse,
-            size,
             words_per_page,
+            values,
         )?;
         // A serving route: capacity is observed here, inside the native call, and passed to
         // the pure reader; `observe_volumes` makes no call for a request without `volumes`.
@@ -875,56 +751,73 @@ impl PyWatch {
     }
 }
 
+/// Extract an optional epoch-nanosecond `i64` bound, rejecting `bool` instances and
+/// values outside signed 64-bit integer range.
+pub(crate) fn extract_optional_i64_ns(
+    value: Option<&Bound<'_, PyAny>>,
+    name: &str,
+) -> PyResult<Option<i64>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value.is_none() {
+        return Ok(None);
+    }
+    if value.is_instance_of::<PyBool>() {
+        return Err(PyValueError::new_err(format!(
+            "invalid {name}: bool is not a valid nanosecond timestamp; pass an int, datetime, or str"
+        )));
+    }
+    value.extract::<i64>().map(Some).map_err(|_| {
+        PyValueError::new_err(format!(
+            "invalid {name}: nanosecond timestamp must fit in signed 64-bit integer range"
+        ))
+    })
+}
+
 /// A new scan derives its population from the request; a retained read uses held scope.
 enum RequestBasis<'a> {
     Held(&'a Basis),
-    /// An opened root's basis, which the model states, so a refusal says that an opened
-    /// root runs no analyzer rather than naming one to open it with.
-    Opened,
+    /// An opened root's basis (carrying its active type registry, if customized), so a
+    /// refusal says that an opened root runs no analyzer and registry IDs validate
+    /// against the root's own registry.
+    Opened(Option<std::sync::Arc<fdu_core::classify::TypeRegistry>>),
     Fresh(Box<RequestSpec<'a>>),
 }
 
-/// Build one request from the keyword arguments every report path accepts.
+/// Build one request from the unified selection mapping every report path accepts.
 ///
-/// `basis` is what the index or the one-shot holds -- root, scope, and analyzers -- and the
-/// arguments are what this read names; the model owns every grammar, every default, and
-/// every rule that relates one axis to another. Extracted so the session path, the index
-/// path, and the one-shot cannot disagree about what a request means, which they did when
-/// each parsed its own.
-#[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
+/// `basis` is what the index or the one-shot holds -- root, scope, and analyzers -- and
+/// `values` carries what this read names; the model owns every grammar, every default, and
+/// every rule that relates one axis to another.
+#[allow(clippy::needless_pass_by_value)]
 fn build_request(
     now: SystemTime,
     basis: RequestBasis<'_>,
     views: Option<Vec<String>>,
     format: Option<&str>,
-    include: Option<Vec<String>>,
-    exclude: Option<Vec<String>>,
-    min_size: Option<&str>,
-    since: Option<&str>,
-    before: Option<&str>,
-    time: Option<&str>,
-    kind: Option<Vec<String>>,
-    ignored: Option<&str>,
-    depth: Option<&str>,
-    limit: Option<&str>,
-    breadth: Option<&str>,
-    type_mix: Option<&str>,
-    min_share: Option<&str>,
-    sort: Option<&str>,
-    reverse: bool,
-    size: Option<&str>,
     words_per_page: u64,
+    values: opened_binding::SelectionValues,
 ) -> PyResult<Request> {
+    if values.since.is_some() && values.since_ns.is_some() {
+        return Err(PyValueError::new_err("since and since_ns cannot both be specified"));
+    }
+    if values.before.is_some() && values.before_ns.is_some() {
+        return Err(PyValueError::new_err("before and before_ns cannot both be specified"));
+    }
+    if values.subtree_include_self && values.subtree.is_none() {
+        return Err(PyValueError::new_err("subtree_include_self requires subtree"));
+    }
     // A closed vocabulary is a comma list to the model, as it is on the command line; this
     // API takes a sequence and joins it, so ["tree", "tree"] is the typo the one grammar
     // calls it rather than a silent no-op. A raw spec arrives as a single element and
     // survives the join intact.
-    let views = views.map(|values| values.join(","));
+    let views = views.map(|items| items.join(","));
     // An empty sequence names no kind at all, as it always has here; only a list with an
     // entry in it is a list the grammar reads.
-    let kinds = kind.filter(|values| !values.is_empty()).map(|values| values.join(","));
-    let include = include.unwrap_or_default();
-    let exclude = exclude.unwrap_or_default();
+    let kinds = values.kind.filter(|items| !items.is_empty()).map(|items| items.join(","));
+    let include = values.include.unwrap_or_default();
+    let exclude = values.exclude.unwrap_or_default();
     // Typed by this API and read back through `Display`, exactly as the command line's
     // typed flags are, so both doors hand the model the same words.
     let words_per_page = words_per_page.to_string();
@@ -934,23 +827,36 @@ fn build_request(
     spec.words_per_page = Some(&words_per_page);
     spec.include = &include;
     spec.exclude = &exclude;
-    spec.min_size = min_size;
-    spec.since = since;
-    spec.before = before;
-    spec.time = time;
+    spec.min_size = values.min_size.as_deref();
+    spec.max_size = values.max_size.as_deref();
+    spec.since = values.since.as_deref();
+    spec.before = values.before.as_deref();
+    spec.time = values.time.as_deref();
     spec.kinds = kinds.as_deref();
-    spec.ignored = ignored;
-    spec.depth = depth;
-    spec.limit = limit;
-    spec.breadth = breadth;
-    spec.type_mix = type_mix;
-    spec.min_share = min_share;
-    spec.sort = sort;
-    spec.reverse = reverse;
-    spec.size = size;
-    match basis {
+    spec.ignored = values.ignored.as_deref();
+    spec.depth = values.depth.as_deref();
+    spec.limit = values.limit.as_deref();
+    spec.breadth = values.breadth.as_deref();
+    spec.type_mix = values.type_mix.as_deref();
+    spec.min_share = values.min_share.as_deref();
+    spec.sort = values.sort.as_deref();
+    spec.reverse = values.reverse;
+    spec.size = values.size.as_deref();
+    spec.extension_level = values.extension_level.as_deref();
+    spec.include_ignored_from = values.include_ignored_from;
+    spec.directory_metrics = values.directory_metrics.as_deref();
+    spec.ancestor_names = &values.ancestor_names;
+    spec.logical_extensions = &values.logical_extensions;
+    spec.terminal_extensions = &values.terminal_extensions;
+    spec.exact_names = &values.exact_names;
+    spec.kind_ids = &values.kind_ids;
+    spec.family_ids = &values.family_ids;
+    spec.group_ids = &values.group_ids;
+    let mut request = match basis {
         RequestBasis::Held(basis) => Request::read(basis.clone(), &spec, now, &AxisNames::FIELDS),
-        RequestBasis::Opened => Request::read_opened(&spec, now, &AxisNames::FIELDS),
+        RequestBasis::Opened(types) => {
+            Request::read_opened_with_types(&spec, types, now, &AxisNames::FIELDS)
+        }
         RequestBasis::Fresh(mut fresh) => {
             fresh.read = spec;
             Request::build(&fresh, now, &AxisNames::FIELDS).and_then(|request| {
@@ -959,7 +865,26 @@ fn build_request(
             })
         }
     }
-    .map_err(|error| value_error(&error))
+    .map_err(|error| value_error(&error))?;
+    let mut recheck = false;
+    if let Some(ns) = values.since_ns {
+        request.query.selection.filter.window.since = Some(ns);
+        recheck = true;
+    }
+    if let Some(ns) = values.before_ns {
+        request.query.selection.filter.window.before = Some(ns);
+        recheck = true;
+    }
+    if let Some(path) = values.subtree {
+        request.query.selection.filter.subtree = Some(
+            fdu_core::query::SubtreeScope::new(path).with_include_self(values.subtree_include_self),
+        );
+        recheck = true;
+    }
+    if recheck {
+        request.validate().map_err(|error| value_error(&error))?;
+    }
+    Ok(request)
 }
 
 /// One report, holding only what the request needed.
@@ -1040,29 +965,10 @@ impl PyOneShot {
     analysis_workers = 0,
     views = None,
     format = None,
-    include = None,
-    exclude = None,
-    min_size = None,
-    since = None,
-    before = None,
-    time = None,
-    kind = None,
-    ignored = None,
-    depth = None,
-    limit = None,
-    breadth = None,
-    type_mix = None,
-    min_share = None,
-    sort = None,
-    reverse = false,
-    size = None,
+    selection = None,
     words_per_page = fdu_core::query::Request::DEFAULTS.words_per_page,
 ))]
-#[allow(
-    clippy::too_many_arguments,
-    clippy::needless_pass_by_value,
-    clippy::fn_params_excessive_bools
-)]
+#[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
 fn report_once(
     py: Python<'_>,
     roots: Vec<PathBuf>,
@@ -1078,24 +984,10 @@ fn report_once(
     analysis_workers: usize,
     views: Option<Vec<String>>,
     format: Option<&str>,
-    include: Option<Vec<String>>,
-    exclude: Option<Vec<String>>,
-    min_size: Option<&str>,
-    since: Option<&str>,
-    before: Option<&str>,
-    time: Option<&str>,
-    kind: Option<Vec<String>>,
-    ignored: Option<&str>,
-    depth: Option<&str>,
-    limit: Option<&str>,
-    breadth: Option<&str>,
-    type_mix: Option<&str>,
-    min_share: Option<&str>,
-    sort: Option<&str>,
-    reverse: bool,
-    size: Option<&str>,
+    selection: Option<&Bound<'_, PyDict>>,
     words_per_page: u64,
 ) -> PyResult<PyOneShot> {
+    let values = opened_binding::SelectionValues::read(selection)?;
     // One instant for the whole request: the report's `generated_at` and the clock its time
     // bounds resolve against come from one reading rather than two.
     let now = SystemTime::now();
@@ -1117,23 +1009,8 @@ fn report_once(
         RequestBasis::Fresh(Box::new(fresh)),
         views,
         format,
-        include,
-        exclude,
-        min_size,
-        since,
-        before,
-        time,
-        kind,
-        ignored,
-        depth,
-        limit,
-        breadth,
-        type_mix,
-        min_share,
-        sort,
-        reverse,
-        size,
         words_per_page,
+        values,
     )?;
 
     let delivery = Delivery {
@@ -1599,6 +1476,17 @@ fn contract(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     contract.set_item("content_units", content_units)?;
     contract.set_item("stale_reasons", fdu_core::StaleReason::LABELS)?;
     contract.set_item("leftover_kinds", fdu_core::LeftoverKind::LABELS)?;
+    contract.set_item(
+        "extension_levels",
+        fdu_core::query::ExtensionLevel::ALL.iter().map(|level| level.label()).collect::<Vec<_>>(),
+    )?;
+    contract.set_item(
+        "directory_metric_bases",
+        fdu_core::query::DirectoryMetricBasis::ALL
+            .iter()
+            .map(|basis| basis.label())
+            .collect::<Vec<_>>(),
+    )?;
     Ok(contract)
 }
 

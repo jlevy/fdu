@@ -334,6 +334,7 @@ mod tests {
             complete: None,
             age_ns: None,
             ignored,
+            ignored_from: crate::query::query_report::CompactIgnoredFrom::NONE,
             sort_value: None,
             classification: None,
             measures: None,

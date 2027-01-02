@@ -128,7 +128,39 @@ const TEXT_TYPE_LABEL_WIDTH: usize = 12;
 /// beside it under words, and a directory's `type_mix`, each present only when
 /// requested; every tree node its file `classification`; and the request its
 /// `type_mix` when set.
-pub const REPORT_SCHEMA: &str = "fdu.report/14";
+/// `fdu.report/15` batches the post-v0.8.1 report additions with per-section schema
+/// versioning (`section_versions` in the envelope and JSONL header): canonical
+/// `portable_path` on list rows and tree nodes; `symlinks`, `others`, `incomplete_dirs`,
+/// and owner `children_complete` on summary rows and tree nodes; `level` on `extensions`;
+/// and opt-in 0-based `ignored_from` when requested.
+pub const REPORT_SCHEMA: &str = "fdu.report/15";
+/// Schema revision of the report envelope (`status`, `provenance`, `request`, `selected`,
+/// `scanned`, `ignore_rules`, `analysis`, and shared row-measure contract).
+pub const REPORT_ENVELOPE_VERSION: u32 = 15;
+
+/// Schema revision in which `view`'s machine section contract last changed (`#251`).
+///
+/// Emitted in `section_versions` beside `"envelope"` so strict consumers validate only
+/// the envelope and the sections they consume instead of breaking when an unrelated
+/// section evolves.
+pub const fn report_section_version(view: ViewSpec) -> u32 {
+    match view {
+        ViewSpec::List
+        | ViewSpec::Tree
+        | ViewSpec::Extensions
+        | ViewSpec::Files
+        | ViewSpec::Largest
+        | ViewSpec::Recent
+        | ViewSpec::Summary => 15,
+        ViewSpec::Types
+        | ViewSpec::Families
+        | ViewSpec::Languages
+        | ViewSpec::Code
+        | ViewSpec::Documents
+        | ViewSpec::Ages
+        | ViewSpec::Volumes => 14,
+    }
+}
 /// Machine-output schema identity for cache status.
 ///
 /// Its own identity because cache status is its own document: a fact about the cache
@@ -712,6 +744,20 @@ fn emit_report(sink: &mut impl Sink, report: &Report, with_sections: bool) {
     emit_field(sink, REPORT_FIELDS.schema, true, |sink| {
         emit_scalar(sink, Scalar::Str(REPORT_SCHEMA));
     });
+    emit_field(sink, REPORT_FIELDS.section_versions, true, |sink| {
+        sink.event(Event::BeginMap(Shape::Inline));
+        emit_u64_field(sink, "envelope", u64::from(REPORT_ENVELOPE_VERSION));
+        let mut seen = Vec::with_capacity(report.sections.len());
+        for section in &report.sections {
+            let view = section.view();
+            if seen.contains(&view) {
+                continue;
+            }
+            seen.push(view);
+            emit_u64_field(sink, view.label(), u64::from(report_section_version(view)));
+        }
+        sink.event(Event::EndMap);
+    });
     let generator = generator();
     emit_field(sink, REPORT_FIELDS.generator, true, |sink| {
         emit_scalar(sink, Scalar::Str(&generator));
@@ -807,6 +853,12 @@ fn emit_request(sink: &mut impl Sink, report: &Report) {
     // tree's unbounded limits are.
     if let Some(bound) = report.type_mix {
         emit_bound_value(sink, "type_mix", bound);
+    }
+    if report.extension_level != crate::query::ExtensionLevel::Raw {
+        emit_str_field(sink, "extension_level", report.extension_level.label());
+    }
+    if report.include_ignored_from {
+        emit_bool_field(sink, "include_ignored_from", true);
     }
     emit_field(sink, Field::always("views"), true, |sink| {
         sink.event(Event::BeginSeq(Shape::Inline));
@@ -1106,7 +1158,8 @@ fn emit_section(sink: &mut impl Sink, section: &Section, context: RowContext) {
                 crate::query::TreeRemainder::from_tree(root.as_deref(), omissions),
             );
         }
-        Section::Extensions { rows, total, share_omitted } => {
+        Section::Extensions { level, rows, total, share_omitted } => {
+            emit_str_field(sink, "level", level.label());
             emit_bound_field(sink, rows.len(), *total);
             emit_u64_field(sink, "share_omitted", *share_omitted as u64);
             emit_field(sink, Field::always("extensions"), true, |sink| {
@@ -1298,11 +1351,21 @@ fn emit_bound_field(sink: &mut impl Sink, shown: usize, total: usize) {
     });
 }
 
+fn emit_ignored_from(sink: &mut impl Sink, value: Option<crate::IgnoredFrom>) {
+    match value.unwrap_or(crate::IgnoredFrom::Unknown) {
+        crate::IgnoredFrom::Unknown => emit_scalar(sink, Scalar::Str("unknown")),
+        crate::IgnoredFrom::NotIgnored => emit_scalar(sink, Scalar::Str("not_ignored")),
+        crate::IgnoredFrom::Depth(depth) => emit_scalar(sink, Scalar::U64(u64::from(depth))),
+    }
+}
+
 fn emit_file_row(sink: &mut impl Sink, row: &FileRow, context: RowContext) {
     let (several, time) = (context.several, context.time);
     sink.event(Event::BeginMap(Shape::Block));
     emit_root_field(sink, row.root, several);
     emit_path_fields(sink, &row.path);
+    let portable = crate::path_identity::portable_path_cow(&row.path);
+    emit_str_field(sink, "portable_path", portable.as_ref());
     emit_str_field(sink, "kind", kind_label(row.kind));
     emit_u64_field(sink, "bytes", row.bytes);
     emit_u64_field(sink, "allocated", row.allocated);
@@ -1337,6 +1400,9 @@ fn emit_file_row(sink: &mut impl Sink, row: &FileRow, context: RowContext) {
         Some(value) => emit_scalar(sink, Scalar::Bool(value)),
         None => emit_scalar(sink, Scalar::Null),
     });
+    emit_field(sink, Field::when_set("ignored_from"), context.include_ignored_from, |sink| {
+        emit_ignored_from(sink, row.ignored_from());
+    });
     emit_field(sink, Field::nullable("sort_value"), true, |sink| match row.sort_value {
         Some(value) => emit_scalar(sink, Scalar::U64(value)),
         None => emit_scalar(sink, Scalar::Null),
@@ -1358,6 +1424,8 @@ struct RowContext {
     analysis: crate::content::AnalysisSet,
     /// Whether the request asked for a type mix: every row then has `type_mix`.
     type_mix: bool,
+    /// Whether the request asked for opt-in `ignored_from` provenance.
+    include_ignored_from: bool,
 }
 
 impl RowContext {
@@ -1367,13 +1435,20 @@ impl RowContext {
             time: report.time,
             analysis: report.requested_analysis,
             type_mix: report.type_mix.is_some(),
+            include_ignored_from: report.include_ignored_from,
         }
     }
 
     /// A report's rows with no measure requested.
     #[cfg(test)]
     const fn plain(several: bool, time: TimeBasis) -> Self {
-        Self { several, time, analysis: crate::content::AnalysisSet::NONE, type_mix: false }
+        Self {
+            several,
+            time,
+            analysis: crate::content::AnalysisSet::NONE,
+            type_mix: false,
+            include_ignored_from: false,
+        }
     }
 }
 
@@ -1545,6 +1620,12 @@ fn emit_summary_row(sink: &mut impl Sink, row: &SummaryRow, time: TimeBasis) {
     sink.event(Event::BeginMap(Shape::Block));
     emit_u64_field(sink, "files", row.files);
     emit_u64_field(sink, "dirs", row.dirs);
+    emit_u64_field(sink, "symlinks", row.symlinks);
+    emit_u64_field(sink, "others", row.others);
+    emit_u64_field(sink, "incomplete_dirs", row.incomplete_dirs);
+    emit_field(sink, Field::nullable("children_complete"), true, |sink| {
+        emit_scalar(sink, row.children_complete.map_or(Scalar::Null, Scalar::Bool));
+    });
     emit_u64_field(sink, "bytes", row.bytes);
     emit_u64_field(sink, "allocated", row.allocated);
     emit_field(sink, Field::nullable("ignored"), true, |sink| {
@@ -1790,14 +1871,27 @@ fn emit_tree(sink: &mut impl Sink, root: &TreeNode, context: RowContext) {
                 sink.event(Event::BeginMap(Shape::Block));
                 emit_str_field(sink, "name", &node.name);
                 emit_path_fields(sink, &node.path);
+                let portable = crate::path_identity::portable_path_cow(&node.path);
+                emit_str_field(sink, "portable_path", portable.as_ref());
                 emit_str_field(sink, "kind", kind_label(node.kind));
                 emit_field(sink, Field::nullable("entry_ignored"), true, |sink| {
                     emit_scalar(sink, node.entry_ignored.map_or(Scalar::Null, Scalar::Bool));
                 });
+                emit_field(
+                    sink,
+                    Field::when_set("ignored_from"),
+                    context.include_ignored_from,
+                    |sink| {
+                        emit_ignored_from(sink, node.ignored_from);
+                    },
+                );
                 emit_u64_field(sink, "bytes", node.bytes);
                 emit_u64_field(sink, "allocated", node.allocated);
                 emit_u64_field(sink, "files", node.files);
                 emit_u64_field(sink, "dirs", node.dirs);
+                emit_u64_field(sink, "symlinks", node.symlinks);
+                emit_u64_field(sink, "others", node.others);
+                emit_u64_field(sink, "incomplete_dirs", node.incomplete_dirs);
                 emit_field(sink, Field::nullable("ignored"), true, |sink| {
                     emit_ignored(sink, node.ignored, true);
                 });
@@ -1810,6 +1904,9 @@ fn emit_tree(sink: &mut impl Sink, root: &TreeNode, context: RowContext) {
                 });
                 emit_field(sink, Field::nullable("complete"), true, |sink| {
                     emit_scalar(sink, node.complete.map_or(Scalar::Null, Scalar::Bool));
+                });
+                emit_field(sink, Field::nullable("children_complete"), true, |sink| {
+                    emit_scalar(sink, node.children_complete.map_or(Scalar::Null, Scalar::Bool));
                 });
                 emit_field(sink, Field::nullable("age_ns"), true, |sink| {
                     emit_scalar(sink, node.age_ns.map_or(Scalar::Null, Scalar::I128));
@@ -1871,6 +1968,9 @@ fn emit_tree_total(sink: &mut impl Sink, total: &crate::query::TreeTotal, time: 
     emit_u64_field(sink, "allocated", total.allocated);
     emit_u64_field(sink, "files", total.files);
     emit_u64_field(sink, "dirs", total.dirs);
+    emit_u64_field(sink, "symlinks", total.symlinks);
+    emit_u64_field(sink, "others", total.others);
+    emit_u64_field(sink, "incomplete_dirs", total.incomplete_dirs);
     emit_field(sink, Field::nullable("ignored"), true, |sink| {
         emit_ignored(sink, total.ignored, true);
     });
@@ -1882,6 +1982,7 @@ fn emit_tree_total(sink: &mut impl Sink, total: &crate::query::TreeTotal, time: 
         emit_scalar(sink, at(total.time).map_or(Scalar::Null, Scalar::I64));
     });
     emit_bool_field(sink, "complete", total.complete);
+    emit_bool_field(sink, "children_complete", total.children_complete);
     emit_field(sink, Field::nullable("age_ns"), true, |sink| {
         emit_scalar(sink, total.age_ns.map_or(Scalar::Null, Scalar::I128));
     });
@@ -1918,6 +2019,7 @@ fn emit_tree_omissions(sink: &mut impl Sink, omissions: &[crate::query::TreeOmis
 /// The report envelope's ordered field and presence contract.
 struct ReportFields {
     schema: Field,
+    section_versions: Field,
     generator: Field,
     root: Field,
     root_raw: Field,
@@ -1936,6 +2038,7 @@ struct ReportFields {
 
 const REPORT_FIELDS: ReportFields = ReportFields {
     schema: Field::always("schema"),
+    section_versions: Field::always("section_versions"),
     generator: Field::always("generator"),
     // Null for a report over several roots, which `roots` names instead.
     root: Field::nullable("root"),
@@ -2715,6 +2818,7 @@ impl TextTree {
             let name = paint("(total)", STYLE_NAME, self.options.color);
             let line = TextRow {
                 bytes: grand,
+                shares_grand: true,
                 ignored: total.ignored,
                 age: ages.next(),
                 name,
@@ -2750,10 +2854,11 @@ impl TextTree {
         while let Some((node, depth)) = stack.pop() {
             let line = TextRow {
                 bytes: pick(self.size, node.bytes, node.allocated),
+                shares_grand: matches!(node.kind, EntryKind::Dir | EntryKind::File),
                 ignored: node.ignored,
                 age: ages.next(),
                 name: human_name(&node.name, node.kind, node.entry_ignored, color),
-                files: (node.kind != EntryKind::File).then_some(node.files),
+                files: (node.kind == EntryKind::Dir).then_some(node.files),
             };
             self.render_row(out, &line, grand, depth, ages.width);
             stack.extend(node.children.iter().rev().map(|child| (child, depth + 1)));
@@ -2775,6 +2880,7 @@ impl TextTree {
         let count = row.files.map_or_else(String::new, |files| {
             format!(" {} {}", human_count(files), plural(files, "file", "files"))
         });
+        let share_total = if row.shares_grand { grand } else { 0 };
         let bar_prefix = if bar_size == 0 {
             String::new()
         } else {
@@ -2782,7 +2888,7 @@ impl TextTree {
                 "{}  ",
                 usage_bar(
                     row.bytes,
-                    grand,
+                    share_total,
                     row.ignored.map(|value| pick(size, value.bytes, value.allocated)),
                     color,
                     bar_size,
@@ -2793,7 +2899,7 @@ impl TextTree {
         let _ = writeln!(
             out,
             "{bar_prefix}{}  {}  {}  {indent}{}{}{}",
-            percentage_cell(row.bytes, grand, 0, 5, color),
+            percentage_cell(row.bytes, share_total, 0, 5, color),
             tree_size_cell(row.bytes, 10, color),
             right_cell(age, age_width, *style, color),
             row.name,
@@ -2818,6 +2924,8 @@ impl TextTree {
 struct TextRow {
     /// The row's size in the section's metric.
     bytes: u64,
+    /// Whether this row's bytes participate in the regular-file `grand` denominator.
+    shares_grand: bool,
     /// Its ignored part, for the bar and the suffix.
     ignored: Option<IgnoredTally>,
     /// Its age cell and style.
@@ -4497,6 +4605,7 @@ mod tests {
             let fields = &REPORT_FIELDS;
             let ordered = [
                 fields.schema,
+                fields.section_versions,
                 fields.generator,
                 fields.root,
                 fields.root_raw,
@@ -4608,8 +4717,11 @@ mod tests {
             views: vec![ViewSpec::List],
             format: Format::Paths,
             selection: Selection {
-                kinds: vec![EntryKind::Dir],
-                size: SizeMetric::Apparent,
+                filter: crate::query::Filter {
+                    kinds: vec![EntryKind::Dir],
+                    size: SizeMetric::Apparent,
+                    ..Selection::default().filter
+                },
                 ..Selection::default()
             },
             ..Query::default()
@@ -4859,7 +4971,10 @@ mod tests {
         let apparent = Query {
             views: vec![ViewSpec::Tree],
             selection: crate::query::Selection {
-                size: crate::query::SizeMetric::Apparent,
+                filter: crate::query::Filter {
+                    size: crate::query::SizeMetric::Apparent,
+                    ..Selection::default().filter
+                },
                 ..crate::query::Selection::default()
             },
             ..Query::default()
@@ -4924,7 +5039,13 @@ mod tests {
         index.set_initial_freshness(true);
         let query = Query {
             views: vec![ViewSpec::Tree],
-            selection: Selection { size: SizeMetric::Apparent, ..Selection::default() },
+            selection: Selection {
+                filter: crate::query::Filter {
+                    size: SizeMetric::Apparent,
+                    ..Selection::default().filter
+                },
+                ..Selection::default()
+            },
             ..Query::default()
         };
         let mut request = crate::test_support::read_of(&index, query);
@@ -4960,15 +5081,15 @@ mod tests {
         for expected in [
             "\"age_reference_ns\": 3456000000000000, \
              \"age_reference_at\": \"1970-02-10T00:00:00.000000000Z\"",
-            "\"name\": \".\", \"path\": \"\", \"kind\": \"dir\"",
+            "\"name\": \".\", \"path\": \"\", \"portable_path\": \"\", \"kind\": \"dir\"",
             "\"newest_file_time_ns\": 3455970000000000, \"time_ns\": 3455970000000000, \
-             \"complete\": false, \"age_ns\": null, \"time_at\": null, \
+             \"complete\": false, \"children_complete\": true, \"age_ns\": null, \"time_at\": null, \
              \"classification\": null, \"truncated\": true",
-            "\"name\": \"old\", \"path\": \"old\", \"kind\": \"dir\"",
+            "\"name\": \"old\", \"path\": \"old\", \"portable_path\": \"old\", \"kind\": \"dir\"",
             "\"newest_file_time_ns\": 1000000000, \"time_ns\": 1000000000, \"complete\": true, \
-             \"age_ns\": 3455999000000000, \"time_at\": \"1970-01-01T00:00:01.000000000Z\"",
+             \"children_complete\": true, \"age_ns\": 3455999000000000, \"time_at\": \"1970-01-01T00:00:01.000000000Z\"",
             "\"newest_file_time_ns\": 3455970000000000, \"time_ns\": 3455970000000000, \
-             \"complete\": null, \"age_ns\": 30000000000, \
+             \"complete\": null, \"children_complete\": null, \"age_ns\": 30000000000, \
              \"time_at\": \"1970-02-09T23:59:30.000000000Z\"",
         ] {
             assert!(json.contains(&compact_json(expected)), "missing {expected}\nin {json}");
@@ -5342,7 +5463,8 @@ mod tests {
     #[test]
     fn machine_output_carries_the_schema_and_provenance() {
         let json = render(&fixture(&[ViewSpec::Summary]), Format::Json, false);
-        assert!(json.contains("\"schema\": \"fdu.report/14\""));
+        assert!(json.contains("\"schema\": \"fdu.report/15\""));
+        assert!(json.contains("\"section_versions\": {\"envelope\": 15, \"summary\": 15}"));
         assert!(json.contains("\"request\": {"));
         assert!(json.contains("\"status\": {"));
         assert!(json.contains("\"provenance\": {"));
@@ -5357,7 +5479,8 @@ mod tests {
     fn the_schema_constant_is_the_versioning_promise() {
         // Fails loudly when the schema string moves, so a field rename cannot ship
         // without a deliberate version bump and a golden update.
-        assert_eq!(REPORT_SCHEMA, "fdu.report/14");
+        assert_eq!(REPORT_SCHEMA, "fdu.report/15");
+        assert_eq!(REPORT_ENVELOPE_VERSION, 15);
     }
 
     /// Every format says whether ignore rules were read and which files were refused, and
@@ -5498,7 +5621,10 @@ mod tests {
         for (time, copy) in [(TimeBasis::Changed, 70), (TimeBasis::Modified, 30)] {
             let query = Query {
                 views: vec![ViewSpec::Files],
-                selection: Selection { time, ..Selection::default() },
+                selection: Selection {
+                    filter: crate::query::Filter { time, ..Selection::default().filter },
+                    ..Selection::default()
+                },
                 ..Query::default()
             };
             let mut request = crate::test_support::read_of(&index, query);
@@ -5509,7 +5635,7 @@ mod tests {
             let json = compact_json(&render(&answer, Format::Json, false));
             let row = |path: &str, at: i64, mtime: i64, changed: &str| {
                 compact_json(&format!(
-                    "\"path\": \"{path}\", \"kind\": \"file\", \"bytes\": {bytes}, \
+                    "\"path\": \"{path}\", \"portable_path\": \"{path}\", \"kind\": \"file\", \"bytes\": {bytes}, \
                      \"allocated\": 512, \"time_ns\": {at}, \"files\": null, \"dirs\": null, \
                      \"complete\": null, \"age_ns\": {age}, \
                      \"time_at\": \"1970-01-01T00:00:00.0000000{at}Z\", \"mtime_ns\": {mtime}, \
@@ -5580,8 +5706,11 @@ mod tests {
         let query = |ignored| Query {
             views: views.clone(),
             selection: Selection {
-                ignored,
-                size: SizeMetric::Apparent,
+                filter: crate::query::Filter {
+                    ignored,
+                    size: SizeMetric::Apparent,
+                    ..Selection::default().filter
+                },
                 limit: Some(Bound::All),
                 ..Selection::default()
             },
@@ -5666,10 +5795,11 @@ mod tests {
         assert!(is_valid_json(&json), "{json}");
         let compact = compact_json(&json);
         for expected in [
-            "\"summary\": {\"files\": 2, \"dirs\": 2, \"bytes\": 164, \"allocated\": 1024, \
+            "\"summary\": {\"files\": 2, \"dirs\": 2, \"symlinks\": 0, \"others\": 0, \
+             \"incomplete_dirs\": 0, \"children_complete\": true, \"bytes\": 164, \"allocated\": 1024, \
              \"ignored\": {\"files\": 1, \"dirs\": 1, \"bytes\": 128, \"allocated\": 512}, ",
-            "\"name\": \"src\", \"path\": \"src\", \"kind\": \"dir\", \"entry_ignored\": false, \"bytes\": 36, \
-             \"allocated\": 512, \"files\": 1, \"dirs\": 0, \"ignored\": {\"files\": 0, \
+            "\"name\": \"src\", \"path\": \"src\", \"portable_path\": \"src\", \"kind\": \"dir\", \"entry_ignored\": false, \"bytes\": 36, \
+             \"allocated\": 512, \"files\": 1, \"dirs\": 0, \"symlinks\": 0, \"others\": 0, \"incomplete_dirs\": 0, \"ignored\": {\"files\": 0, \
              \"dirs\": 0, \"bytes\": 0, \"allocated\": 0}, ",
             "{\"extension\": \".gz\", \"files\": 1, \"bytes\": 128, \"allocated\": 512, \
              \"ignored\": {\"files\": 1, \"bytes\": 128, \"allocated\": 512}}",
@@ -5717,11 +5847,11 @@ mod tests {
     #[test]
     fn every_report_uses_one_schema_and_states_nullable_analysis() {
         let metadata = render(&fixture(&[ViewSpec::Tree]), Format::Json, false);
-        assert!(metadata.contains("\"schema\": \"fdu.report/14\""));
+        assert!(metadata.contains("\"schema\": \"fdu.report/15\""));
         assert!(metadata.contains("\"analysis\": null"));
 
         let metrics = render(&fixture(&[ViewSpec::Types]), Format::Json, false);
-        assert!(metrics.contains("\"schema\": \"fdu.report/14\""));
+        assert!(metrics.contains("\"schema\": \"fdu.report/15\""));
         assert!(metrics.contains("\"analysis\": null"));
         assert!(metrics.contains("\"share\": {\"numerator\":"));
     }
@@ -6654,7 +6784,10 @@ mod tests {
         let report = fixture_for(&Query {
             views: vec![ViewSpec::Tree],
             selection: Selection {
-                size: SizeMetric::Apparent,
+                filter: crate::query::Filter {
+                    size: SizeMetric::Apparent,
+                    ..Selection::default().filter
+                },
                 depth: Some(Bound::Limit(0)),
                 ..Selection::default()
             },
@@ -6974,9 +7107,11 @@ mod tests {
         // malformed -- the field was emitted with a duplicated separator and a newline
         // inside a one-line object, so the document did not parse at all. Asserting the
         // exact row is what makes the surrounding punctuation part of the contract.
-        for hex in [first_hex, second_hex] {
+        for (os, hex) in [(first, first_hex), (second, second_hex)] {
+            let portable = crate::path_identity::portable_path(Path::new(os));
             let row = format!(
                 "{{\"path\": \"{lossy}\", \"path_raw\": {{\"encoding\": \"{encoding}\", \"hex\": \"{hex}\"}}, \
+                 \"portable_path\": \"{portable}\", \
                  \"kind\": \"file\", \"bytes\": 1, \"allocated\": 1, \"time_ns\": 0, \
                  \"files\": null, \"dirs\": null, \"complete\": null, \"age_ns\": 0, \
                  \"time_at\": \"1970-01-01T00:00:00.000000000Z\", \"mtime_ns\": 0, \"changed_ns\": null, \
@@ -7029,9 +7164,10 @@ mod tests {
             report(&dirs, &crate::test_support::read_of(&dirs, tree_query.clone()), &provenance)
                 .expect("report");
         let tree_rendered = render(&tree, Format::Json, false);
+        let first_portable = crate::path_identity::portable_path(Path::new(first));
         assert!(
             compact_json(&tree_rendered).contains(&compact_json(&format!(
-                ", \"path_raw\": {{\"encoding\": \"{encoding}\", \"hex\": \"{first_hex}\"}}, \"kind\":"
+                ", \"path_raw\": {{\"encoding\": \"{encoding}\", \"hex\": \"{first_hex}\"}}, \"portable_path\": \"{first_portable}\", \"kind\":"
             ))),
             "the tree view must carry raw identity in a well-formed node: {tree_rendered}"
         );
@@ -7112,7 +7248,10 @@ mod tests {
         let query = Query {
             views: vec![ViewSpec::Tree],
             selection: Selection {
-                size: SizeMetric::Apparent,
+                filter: crate::query::Filter {
+                    size: SizeMetric::Apparent,
+                    ..Selection::default().filter
+                },
                 min_share: Some(ShareThreshold::parse("10%").expect("share")),
                 ..Selection::default()
             },
@@ -7145,7 +7284,10 @@ mod tests {
             several_roots_fixture(&Query {
                 views: vec![ViewSpec::Tree],
                 selection: Selection {
-                    size: SizeMetric::Apparent,
+                    filter: crate::query::Filter {
+                        size: SizeMetric::Apparent,
+                        ..Selection::default().filter
+                    },
                     min_share: Some(ShareThreshold::parse("10%").expect("share")),
                     limit: Some(crate::query::Bound::Limit(limit)),
                     ..Selection::default()
@@ -7214,7 +7356,7 @@ mod tests {
             r#""tree":null,"total":{"bytes":9001,"allocated":9728,"files":4,"dirs":2,"#,
             r#""newest_file_time_ns":100000000000,"time_ns":100000000000,"complete":true,"#,
             r#""age_ns":20000000000,"time_at":"1970-01-01T00:01:40"#,
-            r#""trees":[{"root":1,"tree":{"name":"src","path":"","kind":"dir","#,
+            r#""trees":[{"root":1,"tree":{"name":"src","path":"","portable_path":"","kind":"dir","#,
         ] {
             assert!(compact.contains(expected), "{expected} in {json}");
         }

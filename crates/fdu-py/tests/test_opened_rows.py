@@ -13,8 +13,9 @@ import dataclasses
 import os
 from pathlib import Path
 
+import fdu
 import pytest
-from fdu import EntryKind, opened
+from fdu import EntryKind, IgnoredFrom, opened
 
 ARCHIVE_MTIME_NS = 1_700_000_000_123_456_789
 NESTED_MTIME_NS = 1_650_000_000_000_000_000
@@ -113,6 +114,9 @@ def rollup_of(*files: opened.Entry) -> opened.RollUpSummary:
         allocated=sum(file.attrs.allocated for file in files),
         newest_mtime_ns=max(file.attrs.mtime_ns for file in files),
         newest_changed_ns=max(max(file.attrs.mtime_ns, file.attrs.ctime_ns) for file in files),
+        symlinks=0,
+        others=0,
+        incomplete_dirs=0,
     )
 
 
@@ -153,6 +157,7 @@ def test_every_row_field_is_the_fact_it_names(tree: Path) -> None:
     distinct(*dataclasses.astuple(classification))
     assert archive.classification == classification
     assert archive.rollup is None
+    assert archive.ignored_from is None
     # A lookup returns the same row through the same decoding.
     assert isinstance(lookup, opened.LookupResult)
     assert lookup.value.value == archive
@@ -178,8 +183,39 @@ def test_every_row_field_is_the_fact_it_names(tree: Path) -> None:
     )
     distinct(rollup.all, rollup.unignored)
     for summary in (rollup.all, rollup.unignored):
-        distinct(*dataclasses.astuple(summary))
+        distinct(
+            summary.files,
+            summary.dirs,
+            summary.bytes,
+            summary.allocated,
+            summary.newest_mtime_ns,
+            summary.newest_changed_ns,
+        )
+        assert (summary.symlinks, summary.others, summary.incomplete_dirs) == (0, 0, 0)
     assert directory.rollup == rollup
+
+
+def test_ignored_from_row_shape_reports_zero_based_depth(tree: Path) -> None:
+    page = opened.Page(limit=64, max_work=1_000)
+    with opened.OpenedIndex.open(tree) as index:
+        settled(index)
+        result = index.read(
+            opened.Flat(shape=opened.RowShape.FULL_WITH_IGNORED_FROM, page=page),
+            opened.Lookup("src/debug.log", include_ignored_from=True),
+            opened.Lookup(ARCHIVE_NATIVE, include_ignored_from=True),
+        ).results
+    flat_res, lookup_log, lookup_archive = result
+    assert isinstance(flat_res, opened.FlatResult)
+    by_path = {row.portable_path: row for row in flat_res.value.rows}
+    assert by_path[ARCHIVE_PORTABLE].ignored_from == IgnoredFrom.not_ignored()
+    assert by_path["src/debug.log"].ignored_from == IgnoredFrom.at_depth(1)
+    assert isinstance(lookup_log, opened.LookupResult) and lookup_log.value.value is not None
+    assert lookup_log.value.value.ignored_from == IgnoredFrom.at_depth(1)
+    assert (
+        isinstance(lookup_archive, opened.LookupResult) and lookup_archive.value.value is not None
+    )
+    assert lookup_archive.value.value.ignored_from == IgnoredFrom.not_ignored()
+    assert isinstance(fdu.Filter(), fdu.Filter)
 
 
 def test_rows_are_still_the_public_frozen_dataclasses(tree: Path) -> None:

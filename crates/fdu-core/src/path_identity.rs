@@ -170,6 +170,28 @@ pub(crate) fn native_root_identity(path: &Path) -> (&'static str, Vec<u8>) {
     }
 }
 
+/// Borrow or derive the canonical POSIX-relative form of a native path without allocating
+/// on the common Unix path.
+///
+/// Matches [`portable_path`] byte-for-byte on every input: on Unix, a valid UTF-8 relative
+/// path containing no `%`, `\`, leading/trailing `/`, empty segments, or `.`/`..`
+/// components is already in canonical portable spelling and is borrowed directly.
+pub(crate) fn portable_path_cow(path: &Path) -> Cow<'_, str> {
+    #[cfg(unix)]
+    {
+        if let Some(text) = path.as_os_str().to_str()
+            && !text.contains(['%', '\\'])
+            && !text.starts_with('/')
+            && !text.ends_with('/')
+            && !text.contains("//")
+            && !text.split('/').any(|segment| segment == "." || segment == "..")
+        {
+            return Cow::Borrowed(text);
+        }
+    }
+    Cow::Owned(portable_path(path).into_string())
+}
+
 /// Derive the canonical POSIX-relative form of a native path.
 ///
 /// Total: every path has one. Components join with `/`, and three kinds of byte are
@@ -799,6 +821,34 @@ mod tests {
         let parsed: crate::PortablePath = "dir/a%25b.py".parse().expect("FromStr parse");
         let as_str: &str = parsed.as_ref();
         assert_eq!(as_str, "dir/a%25b.py");
+
+        // `portable_path_cow` matches `portable_path` byte-for-byte and borrows on the
+        // fast Unix path without allocating.
+        for sample in [
+            "",
+            "src/lib.rs",
+            "dir/a%b.py",
+            "dir/a\\b.py",
+            "a/./b",
+            "/abs/path",
+            "trailing/",
+            "double//slash",
+        ] {
+            let path = Path::new(sample);
+            assert_eq!(
+                portable_path_cow(path).as_ref(),
+                portable_path(path).as_str(),
+                "{sample:?}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            assert!(matches!(portable_path_cow(Path::new("")), Cow::Borrowed("")));
+            assert!(matches!(
+                portable_path_cow(Path::new("src/lib.rs")),
+                Cow::Borrowed("src/lib.rs")
+            ));
+        }
 
         // Oversized untrusted inputs are bounded in `Error::InvalidPortablePath`.
         let huge = format!("{}\0", "\x01".repeat(100_000));

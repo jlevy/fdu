@@ -220,7 +220,10 @@ mod tests {
         Query {
             views: vec![ViewSpec::Files],
             selection: Selection {
-                kinds: vec![EntryKind::File],
+                filter: crate::query::Filter {
+                    kinds: vec![EntryKind::File],
+                    ..crate::query::Filter::default()
+                },
                 limit: Some(limit),
                 ..Selection::default()
             },

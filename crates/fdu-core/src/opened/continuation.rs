@@ -64,10 +64,11 @@ pub(super) enum ContinuationKind {
         path: PathBuf,
         depth: crate::query::Bound,
         include_ignored: bool,
+        include_ignored_from: bool,
         next: ChildPosition,
     },
     Flat {
-        selection: Box<crate::query::EntrySelection>,
+        filter: Box<crate::query::Filter>,
         shape: crate::RowShape,
         /// First complete portable path the resumed page should visit.
         next: crate::PortablePath,
@@ -210,8 +211,8 @@ impl ContinuationRecord {
                         .as_ref()
                         .map_or(0, |path| path.as_os_str().as_encoded_bytes().len()),
                 ),
-            ContinuationKind::Flat { selection, next, .. } => {
-                selection.retained_heap_bytes().saturating_add(next.retained_heap_bytes())
+            ContinuationKind::Flat { filter, next, .. } => {
+                filter.retained_heap_bytes().saturating_add(next.retained_heap_bytes())
             }
         };
         std::mem::size_of::<Self>().saturating_add(kind)
@@ -253,7 +254,7 @@ mod tests {
                 ContinuationRecord {
                     version: version(session),
                     kind: ContinuationKind::Flat {
-                        selection: Box::new(crate::query::EntrySelection::default()),
+                        filter: Box::new(crate::query::Filter::default()),
                         shape: crate::RowShape::Compact,
                         next: crate::PortablePath::new("first".to_owned()),
                     },
@@ -268,7 +269,7 @@ mod tests {
                 ContinuationRecord {
                     version: version(session),
                     kind: ContinuationKind::Flat {
-                        selection: Box::new(crate::query::EntrySelection::default()),
+                        filter: Box::new(crate::query::Filter::default()),
                         shape: crate::RowShape::Compact,
                         next: crate::PortablePath::new(
                             "x".repeat(crate::MAX_CONTINUATION_RECORD_BYTES),
@@ -292,12 +293,9 @@ mod tests {
                 ContinuationRecord {
                     version: version(session),
                     kind: ContinuationKind::Flat {
-                        selection: Box::new(crate::query::EntrySelection {
-                            query: crate::query::Selection {
-                                include: vec![expanded],
-                                ..crate::query::Selection::default()
-                            },
-                            ..crate::query::EntrySelection::default()
+                        filter: Box::new(crate::query::Filter {
+                            include: vec![expanded],
+                            ..crate::query::Filter::default()
                         }),
                         shape: crate::RowShape::Compact,
                         next: crate::PortablePath::new("next".to_owned()),
@@ -320,6 +318,7 @@ mod tests {
                         path: PathBuf::new(),
                         depth: crate::query::Bound::Limit(1),
                         include_ignored: true,
+                        include_ignored_from: false,
                         next: ChildPosition {
                             parent: PathBuf::new(),
                             depth: 0,
@@ -341,7 +340,7 @@ mod tests {
         ContinuationRecord {
             version: version(session),
             kind: ContinuationKind::Flat {
-                selection: Box::new(crate::query::EntrySelection::default()),
+                filter: Box::new(crate::query::Filter::default()),
                 shape: crate::RowShape::Compact,
                 next: crate::PortablePath::new(next.to_owned()),
             },

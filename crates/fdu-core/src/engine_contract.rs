@@ -976,8 +976,7 @@ impl PortablePath {
 
     /// Heap payload retained when a continuation record owns this path.
     ///
-    /// Named to match `Selection::retained_heap_bytes` and
-    /// `EntrySelection::retained_heap_bytes`, because all three feed one cap and a
+    /// Named to match `Filter::retained_heap_bytes`, because both feed one cap and a
     /// component that accounts for itself differently is how a bound silently stops
     /// holding.
     pub(crate) fn retained_heap_bytes(&self) -> usize {
@@ -1103,6 +1102,26 @@ impl std::fmt::Debug for PortablePath {
     }
 }
 
+/// Opt-in `.gitignore` provenance for one entry: the 0-based path-component depth of the
+/// first effectively ignored component, including the entry itself when matched directly.
+///
+/// Unrequested rows carry `Option::None`. When requested, this enum explicitly separates
+/// unobserved or unverified control coverage ([`Self::Unknown`]), verified unignored
+/// entries ([`Self::NotIgnored`]), and ignored entries ([`Self::Depth`]), where
+/// `portable_path.split('/')[..=depth]` names the governing ignored component.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
+pub enum IgnoredFrom {
+    /// Governing `.gitignore` rules were unobserved (`read_controls == false`) or a
+    /// governing `.gitignore` file could not be read or was refused before any ignored
+    /// ancestor was encountered.
+    Unknown,
+    /// Governing `.gitignore` rules were observed and verified, and no component is ignored.
+    NotIgnored,
+    /// First effectively ignored at 0-based component depth `d` (0 = direct child of root).
+    Depth(u32),
+}
+
 /// One immutable retained entry returned by an opened-root read.
 ///
 /// Non-exhaustive, so a later field is an additive change: code outside the engine reads
@@ -1120,6 +1139,9 @@ pub struct EntryValue {
     pub attrs: Attrs,
     /// Effective fixed-control classification.
     pub ignored: bool,
+    /// Opt-in 0-based depth of the first effectively ignored path component; `None` when
+    /// not requested.
+    pub ignored_from: Option<IgnoredFrom>,
     /// Name- and registry-derived identity for a regular file.
     ///
     /// Projected at read time so detached indexes and the standalone CLI retain no
@@ -1158,14 +1180,17 @@ pub enum Knowledge<T> {
 /// field is reached only through a pattern (`if let … = &mut`), never assigned by name.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
+#[allow(clippy::large_enum_variant)]
 pub enum ReadProjection {
     /// Look up one relative path with three-valued, portable-safe absence.
     ///
-    /// Built outside the engine with [`Self::lookup`].
+    /// Built outside the engine with [`Self::lookup`] or [`Self::lookup_with_ignored_from`].
     #[non_exhaustive]
     Lookup {
         /// Validated portable or literal native path relative to the opened root.
         path: EntryPath,
+        /// Whether to compute opt-in 0-based `ignored_from` provenance on the returned row.
+        include_ignored_from: bool,
     },
     /// Return both maintained aggregate partitions for one directory.
     ///
@@ -1177,7 +1202,7 @@ pub enum ReadProjection {
     },
     /// Return one page of portable descendants, level by level to `depth`.
     ///
-    /// Built outside the engine with [`Self::tree`].
+    /// Built outside the engine with [`Self::tree`] or [`Self::tree_with_ignored_from`].
     #[non_exhaustive]
     Tree {
         /// Validated portable or literal native directory path relative to the opened root.
@@ -1193,22 +1218,25 @@ pub enum ReadProjection {
         /// `false` prunes the excluded directory's whole subtree, contributing neither
         /// it nor any descendant, rather than filtering its row and descending anyway.
         include_ignored: bool,
+        /// Whether to compute opt-in 0-based `ignored_from` provenance on returned rows.
+        include_ignored_from: bool,
         /// Page output and work bounds.
         page: PageRequest,
     },
-    /// Return one portable-path-ordered page under an fdu-native selection.
+    /// Return one portable-path-ordered page under a unified compiled [`crate::query::Filter`].
     Flat {
-        /// Additive portable-entry selection composing the existing query predicates.
-        selection: crate::query::EntrySelection,
+        /// Admission-only filter compiled against the opened root's scope and type registry.
+        filter: crate::query::Filter,
         /// Compact or full retained row shape.
         shape: RowShape,
         /// Page output and work bounds.
         page: PageRequest,
     },
-    /// Count portable entries under one selection, exactly or to an explicit cap.
+    /// Count portable entries under one unified [`crate::query::Filter`], exactly or to an
+    /// explicit cap.
     Aggregate {
-        /// Additive portable-entry selection composing the existing query predicates.
-        selection: crate::query::EntrySelection,
+        /// Admission-only filter compiled against the opened root's scope and type registry.
+        filter: crate::query::Filter,
         /// Maximum matches counted before returning a lower bound.
         count_cap: u64,
         /// Maximum portable index rows inspected, inclusive: a count that needs exactly
@@ -1234,7 +1262,13 @@ pub enum ReadProjection {
 impl ReadProjection {
     /// Look up one path relative to the opened root ([`Self::Lookup`]).
     pub fn lookup(path: impl Into<EntryPath>) -> Self {
-        Self::Lookup { path: path.into() }
+        Self::Lookup { path: path.into(), include_ignored_from: false }
+    }
+
+    /// Look up one path relative to the opened root, including opt-in `ignored_from`
+    /// provenance ([`Self::Lookup`]).
+    pub fn lookup_with_ignored_from(path: impl Into<EntryPath>) -> Self {
+        Self::Lookup { path: path.into(), include_ignored_from: true }
     }
 
     /// Return both maintained aggregate partitions for one directory ([`Self::RollUp`]).
@@ -1250,7 +1284,17 @@ impl ReadProjection {
         include_ignored: bool,
         page: PageRequest,
     ) -> Self {
-        Self::Tree { path: path.into(), depth, include_ignored, page }
+        Self::Tree { path: path.into(), depth, include_ignored, include_ignored_from: false, page }
+    }
+
+    /// [`Self::tree`], additionally computing opt-in `ignored_from` provenance on rows.
+    pub fn tree_with_ignored_from(
+        path: impl Into<EntryPath>,
+        depth: crate::query::Bound,
+        include_ignored: bool,
+        page: PageRequest,
+    ) -> Self {
+        Self::Tree { path: path.into(), depth, include_ignored, include_ignored_from: true, page }
     }
 
     /// Resume the page chain `continuation` names, bounded by `page` ([`Self::Continue`]).
@@ -1305,6 +1349,22 @@ pub enum RowShape {
     Compact,
     /// Compact fields plus maintained directory roll-ups and completeness.
     Full,
+    /// Compact fields plus opt-in 0-based `ignored_from` provenance.
+    CompactWithIgnoredFrom,
+    /// Full fields plus opt-in 0-based `ignored_from` provenance.
+    FullWithIgnoredFrom,
+}
+
+impl RowShape {
+    /// Whether this shape retains directory roll-ups and `children_complete`.
+    pub const fn is_full(self) -> bool {
+        matches!(self, Self::Full | Self::FullWithIgnoredFrom)
+    }
+
+    /// Whether this shape computes opt-in 0-based `ignored_from` provenance.
+    pub const fn includes_ignored_from(self) -> bool {
+        matches!(self, Self::CompactWithIgnoredFrom | Self::FullWithIgnoredFrom)
+    }
 }
 
 /// One portable flat-entry page.

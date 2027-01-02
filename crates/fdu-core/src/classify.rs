@@ -623,6 +623,32 @@ impl TypeRegistry {
         self.families.iter().find(|family| family.id == id)
     }
 
+    /// Whether this registry defines a file-type rule with identifier `id`.
+    pub fn has_kind(&self, id: &str) -> bool {
+        self.rules.iter().any(|rule| &*rule.id == id)
+    }
+
+    /// Whether this registry has no File Rollup display families and therefore maps
+    /// `family_ids` filter values to [`ContentFamily`] labels (`code`, `prose`, `markup`,
+    /// `data`, `binary`, `unknown`).
+    pub fn uses_content_families(&self) -> bool {
+        self.families.is_empty()
+    }
+
+    /// Whether `id` is a valid family identifier in this registry.
+    pub fn has_family(&self, id: &str) -> bool {
+        if self.families.is_empty() {
+            family_from_name(id).is_some()
+        } else {
+            self.families.iter().any(|family| family.id == id)
+        }
+    }
+
+    /// Whether `id` is a valid browsing group identifier in this registry.
+    pub fn has_group(&self, id: &str) -> bool {
+        self.groups.iter().any(|group| group.id == id)
+    }
+
     /// How many `[[kind]]` rules it holds.
     pub fn rule_count(&self) -> usize {
         self.rules.len()
@@ -726,7 +752,79 @@ impl TypeRegistry {
         }
     }
 
-    fn by_filename(&self, name: &str) -> Option<&TypeRule> {
+    /// Number of rules in this registry, for pre-compiling O(1) classification bitmasks.
+    pub(crate) fn rules_len(&self) -> usize {
+        self.rules.len()
+    }
+
+    /// Index of the rule matching `name` by filename or declared extension, with zero
+    /// heap allocations and zero `Arc` clones.
+    pub(crate) fn matching_rule_index(&self, name: &OsStr) -> Option<usize> {
+        if let Some(index) = name.to_str().and_then(|text| self.by_filename_index(text)) {
+            return Some(index);
+        }
+        let logical = InlineExtension::logical(name)?;
+        self.declared_match(&logical).map(|declared| declared.rule as usize)
+    }
+
+    /// Borrow the canonical extension string declared by this registry for `name` (zero
+    /// allocations), matching `classify_name(name).canonical_extension()`.
+    pub(crate) fn canonical_ext_str(&self, name: &OsStr) -> Option<&str> {
+        if name.to_str().and_then(|text| self.by_filename_index(text)).is_some() {
+            return None;
+        }
+        let logical = InlineExtension::logical(name)?;
+        self.declared_match(&logical).map(|declared| declared.dotted.as_ref())
+    }
+
+    /// Whether `self.rules[rule_idx]` matches any supplied `kind_ids`, `family_ids`, or
+    /// `group_ids` predicate under this registry's family/group rules.
+    pub(crate) fn rule_matches_classification(
+        &self,
+        rule_idx: usize,
+        kind_ids: &[String],
+        family_ids: &[String],
+        group_ids: &[String],
+    ) -> bool {
+        let rule = &self.rules[rule_idx];
+        let kind_hit =
+            !kind_ids.is_empty() && kind_ids.iter().any(|expected| expected == rule.id.as_ref());
+        let family_hit = !family_ids.is_empty()
+            && if self.uses_content_families() {
+                let family = rule.family.as_str();
+                family_ids.iter().any(|expected| expected == family)
+            } else {
+                rule.display_family
+                    .as_deref()
+                    .is_some_and(|id| family_ids.iter().any(|expected| expected == id))
+            };
+        let group_hit = !group_ids.is_empty()
+            && rule
+                .display_group
+                .as_deref()
+                .or(self.fallback_group.as_deref())
+                .is_some_and(|id| group_ids.iter().any(|expected| expected == id));
+        kind_hit || family_hit || group_hit
+    }
+
+    /// Whether a regular file matching no rule hits `family_ids` or `group_ids`.
+    pub(crate) fn unmatched_matches_classification(
+        &self,
+        family_ids: &[String],
+        group_ids: &[String],
+    ) -> bool {
+        let family_hit = !family_ids.is_empty()
+            && self.uses_content_families()
+            && family_ids.iter().any(|expected| expected == ContentFamily::Unknown.as_str());
+        let group_hit = !group_ids.is_empty()
+            && self
+                .fallback_group
+                .as_deref()
+                .is_some_and(|id| group_ids.iter().any(|expected| expected == id));
+        family_hit || group_hit
+    }
+
+    fn by_filename_index(&self, name: &str) -> Option<usize> {
         let index = self.by_filename.get(name).or_else(|| {
             // A File Rollup registry also matches the name folded to lowercase. Folding a
             // name with no ASCII capital changes nothing, so that name has already missed.
@@ -745,7 +843,11 @@ impl TypeRegistry {
             folded.make_ascii_lowercase();
             self.by_filename.get(std::str::from_utf8(folded).expect("ASCII folding keeps UTF-8"))
         })?;
-        Some(&self.rules[*index as usize])
+        Some(*index as usize)
+    }
+
+    fn by_filename(&self, name: &str) -> Option<&TypeRule> {
+        self.by_filename_index(name).map(|index| &self.rules[index])
     }
 
     fn by_id(&self, id: &str) -> Option<&TypeRule> {
@@ -1294,7 +1396,7 @@ const MAX_LOGICAL_EXTENSION_BYTES: usize = 2 * (MAX_LOGICAL_EXTENSION_COMPONENT 
 /// an opened root cost one allocation more, which that route's allocation-slope guard
 /// caught.
 #[derive(Clone, Copy)]
-struct InlineExtension {
+pub(crate) struct InlineExtension {
     bytes: [u8; MAX_LOGICAL_EXTENSION_BYTES],
     len: usize,
 }
@@ -1303,7 +1405,7 @@ impl InlineExtension {
     const EMPTY: Self = Self { bytes: [0; MAX_LOGICAL_EXTENSION_BYTES], len: 0 };
 
     /// The name's logical extension, spelled exactly as [`logical_ext`] spells it.
-    fn logical(name: &OsStr) -> Option<Self> {
+    pub(crate) fn logical(name: &OsStr) -> Option<Self> {
         #[cfg(unix)]
         let units = std::os::unix::ffi::OsStrExt::as_bytes(name);
         // A non-ASCII character is never a dot or an alphanumeric in any encoding, so a
@@ -1334,7 +1436,7 @@ impl InlineExtension {
         self
     }
 
-    fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         std::str::from_utf8(&self.bytes[..self.len]).expect("an eligible extension is ASCII")
     }
 

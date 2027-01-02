@@ -266,6 +266,13 @@ pub struct RollUp {
     pub files: u64,
     /// Descendant directories, not counting the directory that owns this roll-up.
     pub dirs: u64,
+    /// Descendant symbolic links.
+    pub symlinks: u64,
+    /// Descendant filesystem objects other than regular files, directories, and symlinks.
+    pub others: u64,
+    /// Descendant directories whose in-scope child listing is not complete, excluding the
+    /// directory that owns this roll-up.
+    pub incomplete_dirs: u64,
     /// Apparent bytes across descendant files.
     pub bytes: u64,
     /// Allocated bytes across descendant files.
@@ -299,6 +306,13 @@ pub struct RollUpSummary {
     pub files: u64,
     /// Descendant directories, excluding the directory that owns this summary.
     pub dirs: u64,
+    /// Descendant symbolic links.
+    pub symlinks: u64,
+    /// Descendant filesystem objects other than regular files, directories, and symlinks.
+    pub others: u64,
+    /// Descendant directories whose in-scope child listing is not complete, excluding the
+    /// directory that owns this summary.
+    pub incomplete_dirs: u64,
     /// Apparent bytes across descendant regular files.
     pub bytes: u64,
     /// Allocated bytes across descendant regular files.
@@ -465,6 +479,9 @@ impl ExtTallyMap {
 struct InternedRollUp {
     files: u64,
     dirs: u64,
+    symlinks: u64,
+    others: u64,
+    incomplete_dirs: u64,
     bytes: u64,
     allocated: u64,
     newest_mtime_ns: i64,
@@ -632,23 +649,66 @@ impl InternedPartitionRollUp {
         }
     }
 
-    /// Fold one newly created empty directory's own contribution (`dirs += 1`, activity).
-    fn add_dir_own(&mut self, attrs: &Attrs, ignored: bool) {
+    /// Fold one newly created empty directory's own contribution (`dirs += 1`, optional
+    /// `incomplete_dirs += 1`, activity).
+    fn add_dir_own(&mut self, attrs: &Attrs, ignored: bool, children_complete: bool) {
+        let incomplete = u64::from(!children_complete);
         if ignored {
             let _ = self.unignored.get_or_insert_with(|| Box::new(self.all.clone()));
             self.all.dirs += 1;
+            self.all.incomplete_dirs += incomplete;
         } else {
             self.all.dirs += 1;
+            self.all.incomplete_dirs += incomplete;
             if let Some(unignored) = self.unignored.as_deref_mut() {
                 unignored.dirs += 1;
+                unignored.incomplete_dirs += incomplete;
             }
         }
         self.newest_activity = self.newest_activity.max(attrs.times());
     }
 
-    /// Fold one symlink or special entry's own contribution (activity only).
-    fn add_nonfile_own(&mut self, attrs: &Attrs) {
+    /// Fold one symlink or special entry's own contribution (leaf count and activity).
+    fn add_nonfile_own(&mut self, kind: EntryKind, attrs: &Attrs, ignored: bool) {
+        let (symlinks, others) = match kind {
+            EntryKind::Symlink => (1_u64, 0_u64),
+            EntryKind::Other => (0_u64, 1_u64),
+            EntryKind::File | EntryKind::Dir => (0_u64, 0_u64),
+        };
+        if ignored {
+            let _ = self.unignored.get_or_insert_with(|| Box::new(self.all.clone()));
+            self.all.symlinks += symlinks;
+            self.all.others += others;
+        } else {
+            self.all.symlinks += symlinks;
+            self.all.others += others;
+            if let Some(unignored) = self.unignored.as_deref_mut() {
+                unignored.symlinks += symlinks;
+                unignored.others += others;
+            }
+        }
         self.newest_activity = self.newest_activity.max(attrs.times());
+    }
+
+    /// Adjust descendant `incomplete_dirs` when one descendant directory flips its
+    /// `children_complete` state.
+    fn adjust_incomplete_dirs(&mut self, complete_now: bool, ignored: bool) {
+        let apply = |rollup: &mut InternedRollUp| {
+            if complete_now {
+                rollup.incomplete_dirs = rollup.incomplete_dirs.saturating_sub(1);
+            } else {
+                rollup.incomplete_dirs += 1;
+            }
+        };
+        if ignored {
+            let _ = self.unignored.get_or_insert_with(|| Box::new(self.all.clone()));
+            apply(&mut self.all);
+        } else {
+            apply(&mut self.all);
+            if let Some(unignored) = self.unignored.as_deref_mut() {
+                apply(unignored);
+            }
+        }
     }
 }
 
@@ -656,6 +716,9 @@ fn rollup_summary(rollup: &InternedRollUp) -> RollUpSummary {
     RollUpSummary {
         files: rollup.files,
         dirs: rollup.dirs,
+        symlinks: rollup.symlinks,
+        others: rollup.others,
+        incomplete_dirs: rollup.incomplete_dirs,
         bytes: rollup.bytes,
         allocated: rollup.allocated,
         newest_mtime_ns: (rollup.files > 0).then_some(rollup.newest_mtime_ns),
@@ -678,6 +741,9 @@ fn partition_summary(rollup: &InternedPartitionRollUp) -> PartitionRollUpSummary
 pub(crate) struct RollUpScalars {
     pub(crate) files: u64,
     pub(crate) dirs: u64,
+    pub(crate) symlinks: u64,
+    pub(crate) others: u64,
+    pub(crate) incomplete_dirs: u64,
     pub(crate) bytes: u64,
     pub(crate) allocated: u64,
     pub(crate) newest_mtime_ns: i64,
@@ -689,6 +755,9 @@ impl From<&InternedRollUp> for RollUpScalars {
         Self {
             files: rollup.files,
             dirs: rollup.dirs,
+            symlinks: rollup.symlinks,
+            others: rollup.others,
+            incomplete_dirs: rollup.incomplete_dirs,
             bytes: rollup.bytes,
             allocated: rollup.allocated,
             newest_mtime_ns: rollup.newest_mtime_ns,
@@ -699,14 +768,15 @@ impl From<&InternedRollUp> for RollUpScalars {
 
 impl RollUpScalars {
     /// What one entry adds to each of its ancestors' roll-ups on its own: a file's count
-    /// and bytes, a directory's count, nothing for a symlink or other object.
+    /// and bytes, a directory's count, or a symlink/other leaf's count.
     fn leaf(kind: EntryKind, attrs: &Attrs) -> Self {
         match kind {
             EntryKind::File => {
                 Self { files: 1, bytes: attrs.size, allocated: attrs.allocated, ..Self::default() }
             }
             EntryKind::Dir => Self { dirs: 1, ..Self::default() },
-            EntryKind::Symlink | EntryKind::Other => Self::default(),
+            EntryKind::Symlink => Self { symlinks: 1, ..Self::default() },
+            EntryKind::Other => Self { others: 1, ..Self::default() },
         }
     }
 
@@ -715,6 +785,9 @@ impl RollUpScalars {
         Ok(Self {
             files: self.files.checked_add(other.files).ok_or("files")?,
             dirs: self.dirs.checked_add(other.dirs).ok_or("directories")?,
+            symlinks: self.symlinks.checked_add(other.symlinks).ok_or("symlinks")?,
+            others: self.others.checked_add(other.others).ok_or("other entries")?,
+            incomplete_dirs: self.incomplete_dirs.saturating_add(other.incomplete_dirs),
             bytes: self.bytes.checked_add(other.bytes).ok_or("bytes")?,
             allocated: self.allocated.checked_add(other.allocated).ok_or("allocated bytes")?,
             newest_mtime_ns: self.newest_mtime_ns,
@@ -727,6 +800,9 @@ impl RollUpScalars {
         Self {
             files: self.files.saturating_sub(other.files),
             dirs: self.dirs.saturating_sub(other.dirs),
+            symlinks: self.symlinks.saturating_sub(other.symlinks),
+            others: self.others.saturating_sub(other.others),
+            incomplete_dirs: self.incomplete_dirs.saturating_sub(other.incomplete_dirs),
             bytes: self.bytes.saturating_sub(other.bytes),
             allocated: self.allocated.saturating_sub(other.allocated),
             newest_mtime_ns: self.newest_mtime_ns,
@@ -1002,6 +1078,9 @@ impl InternedRollUp {
         let had_files = self.files > 0;
         self.files += other.files;
         self.dirs += other.dirs;
+        self.symlinks += other.symlinks;
+        self.others += other.others;
+        self.incomplete_dirs += other.incomplete_dirs;
         self.bytes += other.bytes;
         self.allocated += other.allocated;
         if other.files > 0 {
@@ -1025,6 +1104,9 @@ impl InternedRollUp {
     fn unmerge(&mut self, other: &InternedRollUp) {
         self.files = self.files.saturating_sub(other.files);
         self.dirs = self.dirs.saturating_sub(other.dirs);
+        self.symlinks = self.symlinks.saturating_sub(other.symlinks);
+        self.others = self.others.saturating_sub(other.others);
+        self.incomplete_dirs = self.incomplete_dirs.saturating_sub(other.incomplete_dirs);
         self.bytes = self.bytes.saturating_sub(other.bytes);
         self.allocated = self.allocated.saturating_sub(other.allocated);
         self.by_ext.unmerge(&other.by_ext);
@@ -2700,8 +2782,10 @@ impl DetachedIndexBuilder {
                 let parent_rollup = self.index.entry_mut(parent).rollup_mut();
                 match kind {
                     EntryKind::File => parent_rollup.add_file_entry(&attrs, ext_id, ignored),
-                    EntryKind::Dir => parent_rollup.add_dir_own(&attrs, ignored),
-                    EntryKind::Symlink | EntryKind::Other => parent_rollup.add_nonfile_own(&attrs),
+                    EntryKind::Dir => parent_rollup.add_dir_own(&attrs, ignored, true),
+                    EntryKind::Symlink | EntryKind::Other => {
+                        parent_rollup.add_nonfile_own(kind, &attrs, ignored);
+                    }
                 }
                 if let Some(child_path) = child_path {
                     self.directory_ids.insert(child_path, (child_id, Arc::clone(&chain)));
@@ -3623,8 +3707,7 @@ impl Index {
         if let Some(discovery) = discovery {
             if let Some(path) = discovery.directory_complete {
                 let id = self.lookup(&path).expect("discovery completion was preflighted");
-                if !self.entry(id).directory().children_complete {
-                    self.entry_mut(id).directory_mut().children_complete = true;
+                if self.set_directory_complete(id, true) {
                     self.state.progress.directories_complete =
                         self.state.progress.directories_complete.saturating_add(1);
                     effects.state(|| StateTransition::DirectoryComplete { path });
@@ -3646,6 +3729,7 @@ impl Index {
                                 entry.directory_mut().children_complete = false;
                             }
                         }
+                        self.recompute_incomplete_dirs();
                         self.state = IndexState {
                             phase: LifecyclePhase::Discovering,
                             coverage: Coverage::Partial(CoverageReason::Building),
@@ -3775,10 +3859,14 @@ impl Index {
             EntryKind::Dir => {
                 let mut scalars = RollUpScalars::from(&entry.rollup().all);
                 scalars.dirs = scalars.dirs.saturating_add(1);
+                if !entry.directory().children_complete {
+                    scalars.incomplete_dirs = scalars.incomplete_dirs.saturating_add(1);
+                }
                 scalars
             }
             EntryKind::File => RollUpScalars::leaf(EntryKind::File, &entry.attrs),
-            EntryKind::Symlink | EntryKind::Other => RollUpScalars::default(),
+            EntryKind::Symlink => RollUpScalars::leaf(EntryKind::Symlink, &entry.attrs),
+            EntryKind::Other => RollUpScalars::leaf(EntryKind::Other, &entry.attrs),
         }
     }
 
@@ -4162,7 +4250,12 @@ impl Index {
                 if let Slot::Occupied(entry) = slot
                     && entry.kind == EntryKind::Dir
                 {
-                    entry.directory_mut().children_complete = true;
+                    let dir = entry.directory_mut();
+                    dir.children_complete = true;
+                    dir.rollup.all.incomplete_dirs = 0;
+                    if let Some(unignored) = dir.rollup.unignored.as_deref_mut() {
+                        unignored.incomplete_dirs = 0;
+                    }
                 }
             }
         }
@@ -4228,9 +4321,11 @@ impl Index {
         let mut failed = Vec::with_capacity(errors.len());
         for error in errors {
             let Some(path) = Issue::from_error_under(&self.root_path, error).path else {
+                self.recompute_incomplete_dirs();
                 return;
             };
             if path.is_absolute() || path.as_os_str().is_empty() {
+                self.recompute_incomplete_dirs();
                 return;
             }
             failed.push(path);
@@ -4262,6 +4357,7 @@ impl Index {
                     path == *boundary || (boundary == failure && path.starts_with(boundary))
                 });
         }
+        self.recompute_incomplete_dirs();
     }
 
     /// A retained failed directory has an unknown child set. If the failed entry was
@@ -4656,7 +4752,7 @@ impl Index {
                         mark.epoch > started_at && directory.starts_with(marked)
                     })
                 {
-                    self.entry_mut(id).directory_mut().children_complete = false;
+                    self.set_directory_complete(id, false);
                     state.push(StateTransition::DirectoryIncomplete { path: directory });
                 }
             }
@@ -4724,11 +4820,9 @@ impl Index {
             let Some(id) = self.lookup(directory) else {
                 continue;
             };
-            let entry = self.entry_mut(id);
-            if entry.kind != EntryKind::Dir || entry.directory().children_complete {
+            if !self.set_directory_complete(id, true) {
                 continue;
             }
-            entry.directory_mut().children_complete = true;
             self.state.progress.directories_complete =
                 self.state.progress.directories_complete.saturating_add(1);
             state.push(StateTransition::DirectoryComplete { path: directory.clone() });
@@ -4912,30 +5006,37 @@ impl Index {
         (entry.kind, &entry.attrs, entry.ignored)
     }
 
-    /// Capture one retained entry without repeating path lookup in a consumer.
-    pub(crate) fn entry_value(&self, path: &Path) -> Option<crate::EntryValue> {
+    /// Capture one retained entry, optionally computing 0-based `ignored_from` provenance.
+    pub(crate) fn entry_value_with_ignored_from(
+        &self,
+        path: &Path,
+        include_ignored_from: bool,
+    ) -> Option<crate::EntryValue> {
         let id = self.lookup(path)?;
-        Some(self.entry_value_of(id, path))
+        Some(self.entry_value_at_with_ignored_from(
+            id,
+            path.to_path_buf(),
+            crate::opened::read::portable_path(path),
+            include_ignored_from,
+        ))
     }
 
-    pub(crate) fn entry_value_of(&self, id: EntryId, path: &Path) -> crate::EntryValue {
-        self.entry_value_at(id, path.to_path_buf(), crate::opened::read::portable_path(path))
+    #[cfg(test)]
+    pub(crate) fn entry_value(&self, path: &Path) -> Option<crate::EntryValue> {
+        self.entry_value_with_ignored_from(path, false)
     }
 
     /// One retained entry's row, from the native path and portable spelling the caller
     /// already holds, so neither is copied or derived again.
-    ///
-    /// `portable_path` must be the portable spelling of `path`: an ordered read passes the
-    /// key it iterated, which the serving index derived from the same path. Not asserted
-    /// here, since checking it costs the copy this saves; the flat equivalence test in
-    /// `opened` compares such rows with rows that derived it.
-    pub(crate) fn entry_value_at(
+    pub(crate) fn entry_value_at_with_ignored_from(
         &self,
         id: EntryId,
         path: PathBuf,
         portable_path: crate::PortablePath,
+        include_ignored_from: bool,
     ) -> crate::EntryValue {
         let entry = self.entry(id);
+        let ignored_from = include_ignored_from.then(|| self.ignored_from_of(id));
         crate::EntryValue {
             classification: (entry.kind == EntryKind::File)
                 .then(|| self.types.classify_name(path.file_name().unwrap_or_default())),
@@ -4944,9 +5045,69 @@ impl Index {
             kind: entry.kind,
             attrs: entry.attrs,
             ignored: entry.ignored,
+            ignored_from,
             rollup: entry.kind.is_dir().then(|| partition_summary(entry.rollup())),
             children_complete: entry.kind.is_dir().then(|| entry.directory().children_complete),
         }
+    }
+
+    /// Compute opt-in 0-based `ignored_from` provenance for retained entry `id`.
+    ///
+    /// On the fast path (all governing `.gitignore` files read and admitted), walks upward
+    /// along retained parent pointers with zero heap allocations and returns the 0-based
+    /// index of the first effectively ignored component (including the entry itself). When
+    /// governing rules were not observed or an earlier directory had a refused or
+    /// unreadable `.gitignore` before any ignored component was reached, returns
+    /// [`crate::IgnoredFrom::Unknown`].
+    pub(crate) fn ignored_from_of(&self, id: EntryId) -> crate::IgnoredFrom {
+        if !self.observes_controls() {
+            return crate::IgnoredFrom::Unknown;
+        }
+        if id == EntryId::ROOT {
+            return crate::IgnoredFrom::NotIgnored;
+        }
+        if self.all_controls_known() {
+            let mut depth = 0_u32;
+            let mut shallowest_from_leaf: Option<u32> = None;
+            let mut current = Some(id);
+            while let Some(node) = current {
+                if node == EntryId::ROOT {
+                    break;
+                }
+                let entry = self.entry(node);
+                if entry.ignored {
+                    shallowest_from_leaf = Some(depth);
+                }
+                depth = depth.saturating_add(1);
+                current = entry.parent;
+            }
+            return match shallowest_from_leaf {
+                Some(from_leaf) => crate::IgnoredFrom::Depth(depth - 1 - from_leaf),
+                None => crate::IgnoredFrom::NotIgnored,
+            };
+        }
+        let mut chain = Vec::new();
+        let mut current = Some(id);
+        while let Some(node) = current {
+            if node == EntryId::ROOT {
+                break;
+            }
+            chain.push(node);
+            current = self.entry(node).parent;
+        }
+        chain.reverse();
+        let mut parent_path = PathBuf::new();
+        for (depth, &node) in chain.iter().enumerate() {
+            if !self.controls_known_in(&parent_path) {
+                return crate::IgnoredFrom::Unknown;
+            }
+            let entry = self.entry(node);
+            if entry.ignored {
+                return crate::IgnoredFrom::Depth(u32::try_from(depth).unwrap_or(u32::MAX));
+            }
+            parent_path.push(entry.name());
+        }
+        crate::IgnoredFrom::NotIgnored
     }
 
     pub(crate) fn portable_children(&self, path: &Path) -> Option<&PortableChildren> {
@@ -6463,8 +6624,7 @@ impl Index {
         }
         // Bottom-up: every child directory is finalized before its parent.
         // A directory stays `unignored: None` (`SameAsAll`) iff none of its direct
-        // file/dir children is ignored and every direct child directory also has
-        // `unignored: None`.
+        // children is ignored and every direct child directory also has `unignored: None`.
         for id in order.into_iter().rev() {
             if !self.entry(id).kind.is_dir() {
                 continue;
@@ -6472,8 +6632,7 @@ impl Index {
             let mut diverged = false;
             for child in self.child_ids(id) {
                 let child_entry = self.entry(child);
-                if (child_entry.ignored
-                    && matches!(child_entry.kind, EntryKind::File | EntryKind::Dir))
+                if child_entry.ignored
                     || (child_entry.kind.is_dir() && child_entry.rollup().unignored.is_some())
                 {
                     diverged = true;
@@ -6494,11 +6653,19 @@ impl Index {
                     EntryKind::Dir => {
                         unignored.merge(child_entry.rollup().unignored_ref());
                         unignored.dirs += 1;
+                        if !child_entry.directory().children_complete {
+                            unignored.incomplete_dirs += 1;
+                        }
                     }
                     EntryKind::File => {
                         unignored.add_file_entry(&child_entry.attrs, child_entry.ext_id());
                     }
-                    EntryKind::Symlink | EntryKind::Other => {}
+                    EntryKind::Symlink => {
+                        unignored.symlinks += 1;
+                    }
+                    EntryKind::Other => {
+                        unignored.others += 1;
+                    }
                 }
             }
             self.entry_mut(id).rollup_mut().unignored = Some(Box::new(unignored));
@@ -7042,6 +7209,9 @@ impl Index {
         RollUp {
             files: rollup.files,
             dirs: rollup.dirs,
+            symlinks: rollup.symlinks,
+            others: rollup.others,
+            incomplete_dirs: rollup.incomplete_dirs,
             bytes: rollup.bytes,
             allocated: rollup.allocated,
             newest_mtime_ns: rollup.newest_mtime_ns,
@@ -7057,20 +7227,85 @@ impl Index {
         }
     }
 
+    /// Flip one directory's `children_complete` bit and propagate the delta to every
+    /// ancestor's `incomplete_dirs` counters. Returns `true` when the bit changed.
+    fn set_directory_complete(&mut self, id: EntryId, complete: bool) -> bool {
+        let entry = self.entry(id);
+        if entry.kind != EntryKind::Dir || entry.directory().children_complete == complete {
+            return false;
+        }
+        let parent = entry.parent;
+        let ignored = entry.ignored;
+        self.entry_mut(id).directory_mut().children_complete = complete;
+        let mut current = parent;
+        while let Some(ancestor) = current {
+            let entry = self.entry_mut(ancestor);
+            entry.rollup_mut().adjust_incomplete_dirs(complete, ignored);
+            current = entry.parent;
+        }
+        true
+    }
+
+    /// Recompute `incomplete_dirs` across every retained directory in one O(N) bottom-up
+    /// traversal after a bulk `children_complete` reset.
+    fn recompute_incomplete_dirs(&mut self) {
+        let mut order = Vec::new();
+        let mut stack = vec![EntryId::ROOT];
+        while let Some(id) = stack.pop() {
+            if !self.entry(id).kind.is_dir() {
+                continue;
+            }
+            order.push(id);
+            for child in self.child_ids(id) {
+                if self.entry(child).kind.is_dir() {
+                    stack.push(child);
+                }
+            }
+        }
+        for id in order.into_iter().rev() {
+            let mut all_inc = 0_u64;
+            let mut unignored_inc = 0_u64;
+            for child in self.child_ids(id) {
+                let child_entry = self.entry(child);
+                if !child_entry.kind.is_dir() {
+                    continue;
+                }
+                let child_own_inc = u64::from(!child_entry.directory().children_complete);
+                all_inc += child_entry.rollup().all.incomplete_dirs + child_own_inc;
+                if !child_entry.ignored {
+                    unignored_inc +=
+                        child_entry.rollup().unignored_ref().incomplete_dirs + child_own_inc;
+                }
+            }
+            let rollup = self.entry_mut(id).rollup_mut();
+            rollup.all.incomplete_dirs = all_inc;
+            if let Some(unignored) = rollup.unignored.as_deref_mut() {
+                unignored.incomplete_dirs = unignored_inc;
+            } else if all_inc != unignored_inc {
+                let mut unignored = Box::new(rollup.all.clone());
+                unignored.incomplete_dirs = unignored_inc;
+                rollup.unignored = Some(unignored);
+            }
+        }
+    }
+
     /// What an entry contributes to each of its ancestors.
     fn contribution(&self, id: EntryId) -> InternedPartitionRollUp {
         let entry = self.entry(id);
         match entry.kind {
             EntryKind::Dir => {
                 let rollup = entry.rollup();
+                let own_incomplete = u64::from(!entry.directory().children_complete);
                 let mut all = rollup.all.clone();
                 all.dirs += 1;
+                all.incomplete_dirs += own_incomplete;
                 let unignored = if entry.ignored {
                     Some(Box::new(InternedRollUp::default()))
                 } else {
                     rollup.unignored.as_deref().map(|u| {
                         let mut u = u.clone();
                         u.dirs += 1;
+                        u.incomplete_dirs += own_incomplete;
                         Box::new(u)
                     })
                 };
@@ -7078,13 +7313,16 @@ impl Index {
                 InternedPartitionRollUp { all, unignored, newest_activity }
             }
             EntryKind::File => Self::file_contribution(&entry.attrs, entry.ext_id(), entry.ignored),
-            // Counted nowhere but in activity: a symlink or other object holds no bytes a
-            // roll-up sums, but creating or changing one is activity in every directory
-            // above it.
-            EntryKind::Symlink | EntryKind::Other => InternedPartitionRollUp {
-                newest_activity: entry.attrs.times(),
-                ..InternedPartitionRollUp::default()
-            },
+            EntryKind::Symlink | EntryKind::Other => {
+                let all = InternedRollUp {
+                    symlinks: u64::from(entry.kind == EntryKind::Symlink),
+                    others: u64::from(entry.kind == EntryKind::Other),
+                    ..InternedRollUp::default()
+                };
+                let unignored =
+                    if entry.ignored { Some(Box::new(InternedRollUp::default())) } else { None };
+                InternedPartitionRollUp { all, unignored, newest_activity: entry.attrs.times() }
+            }
         }
     }
 
@@ -7099,6 +7337,9 @@ impl Index {
         let mut all = InternedRollUp {
             files: 1,
             dirs: 0,
+            symlinks: 0,
+            others: 0,
+            incomplete_dirs: 0,
             bytes: attrs.size,
             allocated: attrs.allocated,
             newest_mtime_ns: attrs.mtime_ns,
@@ -7135,6 +7376,7 @@ impl Index {
         attrs: &Attrs,
         ext_id: Option<ExtId>,
         ignored: bool,
+        children_complete: bool,
     ) {
         let mut current = from_parent;
         while let Some(id) = current {
@@ -7143,8 +7385,10 @@ impl Index {
             let rollup = entry.rollup_mut();
             match kind {
                 EntryKind::File => rollup.add_file_entry(attrs, ext_id, ignored),
-                EntryKind::Dir => rollup.add_dir_own(attrs, ignored),
-                EntryKind::Symlink | EntryKind::Other => rollup.add_nonfile_own(attrs),
+                EntryKind::Dir => rollup.add_dir_own(attrs, ignored, children_complete),
+                EntryKind::Symlink | EntryKind::Other => {
+                    rollup.add_nonfile_own(kind, attrs, ignored);
+                }
             }
             current = entry.parent;
         }
@@ -7515,6 +7759,7 @@ impl Index {
                         &attrs,
                         entry_ext_id,
                         entry_ignored,
+                        false,
                     );
                     let old_t = previous_attrs.times();
                     let new_t = attrs.times();
@@ -7579,7 +7824,7 @@ impl Index {
             false,
         ));
         self.insert_child(parent, name.to_os_string(), id);
-        self.merge_new_entry_upward(Some(parent), kind, &attrs, ext_id, ignored);
+        self.merge_new_entry_upward(Some(parent), kind, &attrs, ext_id, ignored, false);
         stats.inserted += 1;
         effects.change(|| EffectiveChange::Inserted { path: path.to_path_buf(), kind, attrs });
         self.insert_serving_entry(path, kind, attrs, id);
@@ -7679,8 +7924,10 @@ impl Index {
         let parent_rollup = self.entry_mut(parent).rollup_mut();
         match kind {
             EntryKind::File => parent_rollup.add_file_entry(&attrs, ext_id, false),
-            EntryKind::Dir => parent_rollup.add_dir_own(&attrs, false),
-            EntryKind::Symlink | EntryKind::Other => parent_rollup.add_nonfile_own(&attrs),
+            EntryKind::Dir => parent_rollup.add_dir_own(&attrs, false, true),
+            EntryKind::Symlink | EntryKind::Other => {
+                parent_rollup.add_nonfile_own(kind, &attrs, false);
+            }
         }
         Some(id)
     }
@@ -7732,7 +7979,7 @@ impl Index {
             true,
         ));
         self.insert_child(parent, name, id);
-        self.merge_new_entry_upward(Some(parent), kind, &attrs, ext_id, false);
+        self.merge_new_entry_upward(Some(parent), kind, &attrs, ext_id, false, true);
         if self.serving.is_some() {
             let path = self.path_of(id).expect("a newly loaded entry has a path");
             self.insert_serving_entry(&path, kind, attrs, id);
@@ -10946,7 +11193,7 @@ mod tests {
         // A tree row carries both clocks and ages on the request's.
         let tree = |index: &Index, time| {
             let mut query = Query { views: vec![ViewSpec::Tree], ..Query::default() };
-            query.selection.time = time;
+            query.selection.filter.time = time;
             let mut request = crate::test_support::read_of(index, query);
             request.now = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(100);
             let report = crate::query::report(index, &request, request.now, None).expect("tree");

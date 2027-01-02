@@ -28,7 +28,18 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from fdu import Bound, EntryKind, FilesSection, Format, InvalidArgumentError, Query, Selection, View
+from fdu import (
+    Bound,
+    EntryKind,
+    FilesSection,
+    Filter,
+    Format,
+    InvalidArgumentError,
+    NamePredicate,
+    Query,
+    Selection,
+    View,
+)
 from fdu import _native as fdu_py
 from fdu.opened import (
     Aggregate,
@@ -38,7 +49,6 @@ from fdu.opened import (
     CoverageKind,
     Diagnostics,
     DirectoryRollUp,
-    EntrySelection,
     Flat,
     KnowledgeKind,
     Lookup,
@@ -54,9 +64,22 @@ from fdu.opened import (
 )
 
 
-def report_dict(index: fdu_py.Index, **kwargs: object) -> dict[str, Any]:
+def report_dict(
+    index: fdu_py.Index,
+    *,
+    views: list[str] | None = None,
+    words_per_page: int = 250,
+    format: str = "json",
+    **selection: object,
+) -> dict[str, Any]:
     """Exercise the same frozen report and wire schema used by the public package."""
-    return json.loads(index.report_handle(**kwargs).render("json", False))
+    handle = index.report_handle(
+        views=views,
+        selection=selection or None,
+        words_per_page=words_per_page,
+        format=format,
+    )
+    return json.loads(handle.render("json", False))
 
 
 def main() -> None:
@@ -184,7 +207,9 @@ def main() -> None:
     )
     assert cli_scan.returncode == 0, cli_scan
     cli_data = json.loads(cli_scan.stdout)
-    assert cli_data["schema"] == "fdu.report/14", cli_data
+    assert cli_data["schema"] == "fdu.report/15", cli_data
+    assert cli_data["section_versions"]["envelope"] == 15, cli_data
+    assert cli_data["section_versions"]["tree"] == 15, cli_data
     assert cli_data["status"]["complete"] is True, cli_data
     tree = cli_data["reports"][0]["tree"]
     assert tree["bytes"] == 17, cli_data
@@ -720,20 +745,20 @@ def main() -> None:
             escaped.changes(escaped.state().change_cursor, timeout=0.25)
         wide = Page(limit=64, max_work=100_000)
 
-        def admitted(selection: EntrySelection) -> set[str]:
-            result = escaped.read(Flat(selection=selection, page=wide)).results[0]
+        def admitted(filt: Filter) -> set[str]:
+            result = escaped.read(Flat(filter=filt, page=wide)).results[0]
             assert result.kind == "flat" and result.value.next is None, result
             return {row.portable_path for row in result.value.rows if row.kind is EntryKind.FILE}
 
-        shown = admitted(EntrySelection())
+        shown = admitted(Filter())
         assert shown == {"100%25.txt", "50%25/inner.txt"}, shown
         for path in shown:
             parent, _, name = path.rpartition("/")
-            assert admitted(EntrySelection(exact_names=(name,))) == {path}, path
-            assert admitted(EntrySelection(query=Selection(include=(f"**/{path}",)))) == {path}
+            assert admitted(Filter(names=(NamePredicate.exact_name(name),))) == {path}, path
+            assert admitted(Filter(include=(f"**/{path}",))) == {path}
             if parent:
-                assert admitted(EntrySelection(ancestor_names=(parent,))) == {path}, path
-        assert admitted(EntrySelection(exact_names=("100%.txt",))) == set()
+                assert admitted(Filter(ancestor_names=(parent,))) == {path}, path
+        assert admitted(Filter(names=(NamePredicate.exact_name("100%.txt"),))) == set()
         report = escaped.read(
             ReportProjection(
                 query=Query(views=(View.FILES,), selection=Selection(include=("50%25/*",)))

@@ -47,6 +47,7 @@ struct Node {
     id: u64,
     revision: u64,
     children_revision: u64,
+    children_complete: bool,
 }
 
 impl Node {
@@ -109,6 +110,7 @@ impl Model {
                 id: 0,
                 revision: 0,
                 children_revision: 0,
+                children_complete: false,
             },
         );
         Self {
@@ -355,7 +357,7 @@ impl Model {
         self.next_id += 1;
         self.nodes.insert(
             path.to_path_buf(),
-            Node { kind, attrs, id, revision: 0, children_revision: 0 },
+            Node { kind, attrs, id, revision: 0, children_revision: 0, children_complete: false },
         );
     }
 
@@ -499,7 +501,12 @@ impl Model {
                     continue;
                 }
                 match node.kind {
-                    EntryKind::Dir => result.dirs += 1,
+                    EntryKind::Dir => {
+                        result.dirs += 1;
+                        if !node.children_complete {
+                            result.incomplete_dirs += 1;
+                        }
+                    }
                     EntryKind::File => {
                         result.files += 1;
                         result.bytes += node.attrs.size;
@@ -515,7 +522,8 @@ impl Model {
                         tally.bytes += node.attrs.size;
                         tally.allocated += node.attrs.allocated;
                     }
-                    EntryKind::Symlink | EntryKind::Other => {}
+                    EntryKind::Symlink => result.symlinks += 1,
+                    EntryKind::Other => result.others += 1,
                 }
             }
             result.newest_mtime_ns = newest.map_or(0, |newest| newest.modified);
