@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::index::{EntryId, Index};
+#[cfg(test)]
+use crate::index::Index;
+use crate::index::{EntryId, IndexView};
 use crate::query::query_selection::{CompiledFilter, NameIdentity};
 use crate::query::{Candidate, IgnoredEntries};
 use crate::{Attrs, Coverage, EntryKind, Times};
@@ -87,7 +89,7 @@ pub(super) fn pruned(filter: &CompiledFilter, candidate: &Candidate<'_>) -> bool
 /// directories, symlinks, and other entries. The scan root is a traversal boundary, not
 /// a selectable entry, so its own timestamp never counts.
 pub(super) fn measure(
-    index: &Index,
+    index: IndexView<'_>,
     filter: &CompiledFilter,
     identity: NameIdentity,
     start: (EntryId, PathBuf),
@@ -232,7 +234,7 @@ impl ActivityTable {
     /// directory's activity rather than deriving it.
     #[cfg(test)]
     pub(super) fn of(
-        index: &Index,
+        index: &crate::Index,
         values: impl IntoIterator<Item = (EntryId, DirectoryActivity)>,
     ) -> Self {
         let mut slots = vec![None; index.slots()];
@@ -268,7 +270,7 @@ impl ActivityTable {
 ///
 /// Each directory is pushed twice and its children read once: a finished directory folds
 /// its value into its parent's slot, which post-order guarantees has not finished yet.
-pub(super) fn activity(index: &Index) -> ActivityTable {
+pub(super) fn activity(index: IndexView<'_>) -> ActivityTable {
     let coverage_complete = index.state().coverage == Coverage::Complete;
     let boundary = index.scope().max_depth;
     let mut slots: Vec<Option<DirectoryActivity>> = vec![None; index.slots()];
@@ -314,7 +316,7 @@ pub(super) fn activity(index: &Index) -> ActivityTable {
 /// Whether every subtree of `index` was listed in full: the whole index is complete and
 /// no scan depth left a directory retained but unlisted. [`measure`] and [`activity`] call
 /// every directory complete exactly then, so a tree needs neither for completeness.
-pub(super) fn every_subtree_listed(index: &Index) -> bool {
+pub(super) fn every_subtree_listed(index: IndexView<'_>) -> bool {
     index.state().coverage == Coverage::Complete && index.scope().max_depth.is_none()
 }
 
@@ -327,7 +329,7 @@ pub(super) fn every_subtree_listed(index: &Index) -> bool {
 /// report, and the pass cost each one a traversal of the whole index, whose entries an
 /// opened root's incrementally built arena scatters; reading only the rows a tree shows
 /// keeps those reports at the cost of their rows.
-pub(super) fn maintained_activity(index: &Index, id: EntryId) -> Option<Times> {
+pub(super) fn maintained_activity(index: IndexView<'_>, id: EntryId) -> Option<Times> {
     let own = (id != EntryId::ROOT).then(|| index.attrs_of(id).map(Attrs::times));
     newer_times(own.flatten(), index.newest_activity_below(id))
 }
@@ -339,8 +341,9 @@ pub(super) fn maintained_activity(index: &Index, id: EntryId) -> Option<Times> {
 /// only where every subtree was listed, but the index maintains it everywhere, so a
 /// partial index that later completes must already hold it exactly.
 #[cfg(test)]
-pub(crate) fn assert_maintained_activity(index: &Index, label: &str) {
-    let table = activity(index);
+pub(crate) fn assert_maintained_activity(index: &crate::Index, label: &str) {
+    let view = index.view();
+    let table = activity(view);
     let default_filter = crate::query::Filter::default()
         .compile(
             crate::query::FilterEvaluationMode::Report,
@@ -350,11 +353,11 @@ pub(crate) fn assert_maintained_activity(index: &Index, label: &str) {
         )
         .expect("default filter compiles");
     let measured = (!index.is_folded()).then(|| {
-        measure(index, &default_filter, NameIdentity::Native, (EntryId::ROOT, PathBuf::new()))
+        measure(view, &default_filter, NameIdentity::Native, (EntryId::ROOT, PathBuf::new()))
     });
     let mut stack = vec![(PathBuf::new(), EntryId::ROOT)];
     while let Some((path, id)) = stack.pop() {
-        let maintained = maintained_activity(index, id);
+        let maintained = maintained_activity(view, id);
         let passed = table.get(id).expect("every live directory has a value").newest;
         assert_eq!(maintained, passed, "{label}: maintained and pass at {}", path.display());
         if let Some(values) = &measured {
@@ -400,7 +403,7 @@ fn held_entries(index: &Index) -> BTreeMap<PathBuf, HeldEntry> {
                 kind,
                 mtime_ns: attrs.mtime_ns,
                 size: (kind == EntryKind::File).then_some(attrs.size),
-                activity: if kind.is_dir() { maintained_activity(index, id) } else { None },
+                activity: if kind.is_dir() { maintained_activity(index.view(), id) } else { None },
             },
         );
         if kind.is_dir() {
@@ -495,7 +498,8 @@ mod tests {
                 NameIdentity::Native,
             )
             .expect("default filter compiles");
-        let values = measure(index, &filter, NameIdentity::Native, (EntryId::ROOT, PathBuf::new()));
+        let values =
+            measure(index.view(), &filter, NameIdentity::Native, (EntryId::ROOT, PathBuf::new()));
         directories(index)
             .into_iter()
             .map(|(path, id)| {
@@ -516,7 +520,7 @@ mod tests {
 
     /// The fast pass's value for every directory, by path.
     fn fast(index: &Index) -> BTreeMap<PathBuf, DirectoryActivity> {
-        let table = activity(index);
+        let table = activity(index.view());
         directories(index)
             .into_iter()
             .map(|(path, id)| (path, table.get(id).expect("every directory has a value")))
@@ -525,9 +529,10 @@ mod tests {
 
     /// The activity every directory maintains with its roll-up, by path.
     fn maintained(index: &Index) -> BTreeMap<PathBuf, Option<Times>> {
+        let view = index.view();
         directories(index)
             .into_iter()
-            .map(|(path, id)| (path, maintained_activity(index, id)))
+            .map(|(path, id)| (path, maintained_activity(view, id)))
             .collect()
     }
 
@@ -683,7 +688,7 @@ mod tests {
         }
         fn newest(index: &Index, path: &str) -> Option<i64> {
             let id = index.lookup(Path::new(path)).expect("a live directory");
-            let times = maintained_activity(index, id)?;
+            let times = maintained_activity(index.view(), id)?;
             assert_eq!(
                 times.modified, times.changed,
                 "every entry is stamped alike on both clocks"

@@ -886,7 +886,9 @@ impl OpenedState {
         let observation = options.observation;
         #[cfg(feature = "watch")]
         let observation_script = options.observation_script.clone();
-        let (root, index, scan, budget) = bind_root(root, options)?;
+        let max_concurrent_pins = controls.max_concurrent_pins();
+        let (root, index, scan, budget) =
+            bind_root_with_max_pins(root, options, max_concurrent_pins)?;
         #[cfg(feature = "watch")]
         if observation.is_some() {
             scan.validate_for_watch_scope(index.scope()?)?;
@@ -993,6 +995,7 @@ impl OpenedState {
                     lifecycle.phase = OwnerPhase::Closing;
                     let workers = std::mem::take(&mut lifecycle.workers);
                     self.cancellation.cancel();
+                    self.index.cancel_pin_waits();
                     #[cfg(feature = "watch")]
                     self.baseline.wake();
                     drop(lifecycle);
@@ -1132,9 +1135,18 @@ impl OpenedState {
     }
 }
 
+#[cfg(not(test))]
 fn bind_root(
     root: &Path,
     options: OpenOptions,
+) -> Result<(std::path::PathBuf, IndexHandle, ScanConfig, DiscoveryBudget)> {
+    bind_root_with_max_pins(root, options, crate::index::DEFAULT_MAX_CONCURRENT_PINS)
+}
+
+fn bind_root_with_max_pins(
+    root: &Path,
+    options: OpenOptions,
+    max_concurrent_pins: usize,
 ) -> Result<(std::path::PathBuf, IndexHandle, ScanConfig, DiscoveryBudget)> {
     let (scan, budget, journal_capacity_bytes) = options.into_parts();
     scan.validate()?;
@@ -1163,11 +1175,12 @@ fn bind_root(
 
     let scope = scan.scope();
     let types = scan.types_shared();
-    let mut index = Index::new_opened_with_scope_types_and_journal_capacity_bytes(
+    let mut index = Index::new_opened_with_scope_types_journal_and_max_pins(
         &root,
         scope,
         types,
         journal_capacity_bytes,
+        max_concurrent_pins,
     );
     index.set_control_limits(scan.control_limits);
     // The device the root is on, recorded as every walk records it, before any reader
@@ -2229,6 +2242,7 @@ enum TestPoint {
     AfterRefreshVerification,
     DuringTreeProjection,
     DuringCapacityObservation,
+    DuringPinnedReportWalk,
     #[cfg(feature = "watch")]
     BeforeObservationHandoff,
     #[cfg(feature = "watch")]
@@ -2250,6 +2264,8 @@ struct TestControls {
     after_refresh_verification: TestGate,
     during_tree_projection: TestGate,
     during_capacity_observation: TestGate,
+    during_pinned_report_walk: TestGate,
+    max_concurrent_pins: Mutex<Option<usize>>,
     #[cfg(feature = "watch")]
     before_observation_handoff: TestGate,
     #[cfg(feature = "watch")]
@@ -2272,6 +2288,18 @@ impl TestControls {
         self.deterministic_discovery_order.store(true, Ordering::Release);
     }
 
+    fn set_max_concurrent_pins(&self, max_pins: usize) {
+        *self.max_concurrent_pins.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(max_pins);
+    }
+
+    fn max_concurrent_pins(&self) -> usize {
+        self.max_concurrent_pins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or(crate::index::DEFAULT_MAX_CONCURRENT_PINS)
+    }
+
     fn gate(&self, point: TestPoint) -> &TestGate {
         match point {
             TestPoint::BeforeWorkerExit => &self.before_worker_exit,
@@ -2282,6 +2310,7 @@ impl TestControls {
             TestPoint::AfterRefreshVerification => &self.after_refresh_verification,
             TestPoint::DuringTreeProjection => &self.during_tree_projection,
             TestPoint::DuringCapacityObservation => &self.during_capacity_observation,
+            TestPoint::DuringPinnedReportWalk => &self.during_pinned_report_walk,
             #[cfg(feature = "watch")]
             TestPoint::BeforeObservationHandoff => &self.before_observation_handoff,
             #[cfg(feature = "watch")]
@@ -6336,7 +6365,33 @@ mod tests {
             panic!("expected volumes")
         };
         assert!(volumes.rows[0].capacity.is_some(), "the observation reached the read");
-        assert_eq!(volumes.rows[0].counted.files, 2, "the read saw the refreshed file");
+        // Under pinned reads (fdu-p7q1, fdu-5ao5), capacity observation and the report walk
+        // both run off-lock against the same pinned version captured before the concurrent
+        // refresh landed, so the pinned read sees 1 file while a subsequent read sees 2.
+        assert_eq!(
+            volumes.rows[0].counted.files, 1,
+            "the pinned read stayed coherent at its pinned version"
+        );
+        let after = opened
+            .read(crate::ReadRequest {
+                projections: vec![crate::ReadProjection::Report(crate::ReportRequest {
+                    query: crate::query::Query {
+                        views: vec![crate::query::ViewSpec::Volumes],
+                        ..crate::query::Query::default()
+                    },
+                    now: std::time::SystemTime::now(),
+                    max_work: crate::MAX_PAGE_WORK,
+                })],
+                ..crate::ReadRequest::default()
+            })
+            .expect("follow-up read");
+        let crate::ProjectionResult::Report(after_report) = &after.results[0] else {
+            panic!("expected a report");
+        };
+        let crate::query::Section::Volumes(after_volumes) = &after_report.sections[0] else {
+            panic!("expected volumes")
+        };
+        assert_eq!(after_volumes.rows[0].counted.files, 2, "next read sees the refreshed file");
         opened.close().expect("close");
     }
 
@@ -9546,6 +9601,620 @@ mod tests {
             ),
             "{err:?}"
         );
+    }
+
+    /// A report walk held in its off-lock pinned phase never blocks concurrent commits,
+    /// point lookups, flat/tree pages, or change polls, and stays coherent at its pinned
+    /// version (`fdu-p7q1`, `A4`).
+    #[test]
+    fn pinned_report_walk_does_not_block_commits_lookups_or_pages() {
+        let controls = Arc::new(TestControls::default());
+        let root = tempfile::tempdir().expect("temp root");
+        std::fs::write(root.path().join("a.rs"), b"fn a() {}").expect("a");
+        std::fs::write(root.path().join("b.rs"), b"fn b() {}").expect("b");
+        let opened =
+            OpenedIndex::open_for_test(root.path(), OpenOptions::default(), Arc::clone(&controls))
+                .expect("open");
+        assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
+        let v1 = opened.read(crate::ReadRequest::default()).expect("v1 state").version;
+
+        controls.gate(TestPoint::DuringPinnedReportWalk).arm();
+        let reader = opened.clone();
+        let report_handle = thread::spawn(move || {
+            reader.read(crate::ReadRequest {
+                projections: vec![crate::ReadProjection::Report(crate::ReportRequest {
+                    query: crate::query::Query {
+                        views: vec![
+                            crate::query::ViewSpec::Summary,
+                            crate::query::ViewSpec::Tree,
+                            crate::query::ViewSpec::Files,
+                        ],
+                        ..crate::query::Query::default()
+                    },
+                    now: std::time::SystemTime::now(),
+                    max_work: crate::MAX_PAGE_WORK,
+                })],
+                ..crate::ReadRequest::default()
+            })
+        });
+        controls.gate(TestPoint::DuringPinnedReportWalk).wait_reached();
+        assert_eq!(opened.state.index.pin_stats().expect("stats").active_pins, 1);
+
+        // While the report is paused in its pinned walk, commits, lookups, and pages MUST finish!
+        std::fs::write(root.path().join("c.rs"), b"fn c() {}").expect("c");
+        let receipt = opened
+            .refresh(&[crate::EntryPath::Native(PathBuf::from("c.rs"))])
+            .expect("refresh while pinned");
+        assert_eq!(receipt.accepted, [PathBuf::from("c.rs")]);
+        assert!(receipt.version.sequence > v1.sequence);
+
+        let live_read = opened
+            .read(crate::ReadRequest {
+                projections: vec![
+                    crate::ReadProjection::lookup(Path::new("c.rs")),
+                    crate::ReadProjection::Flat {
+                        filter: crate::query::Filter::default(),
+                        shape: crate::RowShape::Compact,
+                        page: crate::PageRequest { limit: 16, max_work: crate::MAX_PAGE_WORK },
+                    },
+                ],
+                ..crate::ReadRequest::default()
+            })
+            .expect("lookup + flat while report pinned");
+        assert!(matches!(
+            live_read.results[0],
+            crate::ProjectionResult::Lookup(crate::Knowledge::Present(_))
+        ));
+        assert_eq!(live_read.version, receipt.version);
+
+        // Release the pinned report walk -> must answer coherently at V1 (2 files, no c.rs).
+        controls.gate(TestPoint::DuringPinnedReportWalk).release();
+        let pinned_response = report_handle.join().expect("join report").expect("pinned report");
+        assert_eq!(pinned_response.version, v1);
+        let crate::ProjectionResult::Report(report) = &pinned_response.results[0] else {
+            panic!("expected report");
+        };
+        let crate::query::Section::Summary(summary) = &report.sections[0] else {
+            panic!("expected summary");
+        };
+        assert_eq!(summary.files, 2, "pinned report saw V1, not concurrent V2");
+
+        let stats = opened.state.index.pin_stats().expect("stats");
+        assert_eq!(stats.active_pins, 0);
+        assert!(stats.cow_forks > 0);
+        opened.close().expect("close");
+    }
+
+    /// Mixed page + lookup + report requests answer from ONE exact `EngineVersion` even when
+    /// commits land during the off-lock report walk, and late report errors roll back
+    /// continuations cleanly (`fdu-p7q1`, `A4`).
+    #[test]
+    fn mixed_page_lookup_and_report_share_one_coherent_version_and_rollback_continuations() {
+        let controls = Arc::new(TestControls::default());
+        let root = tempfile::tempdir().expect("temp root");
+        for i in 0..10 {
+            std::fs::write(root.path().join(format!("f{i:02}.txt")), b"hello").expect("file");
+        }
+        let opened =
+            OpenedIndex::open_for_test(root.path(), OpenOptions::default(), Arc::clone(&controls))
+                .expect("open");
+        assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
+        let v1 = opened.read(crate::ReadRequest::default()).expect("v1").version;
+
+        controls.gate(TestPoint::DuringPinnedReportWalk).arm();
+        let reader = opened.clone();
+        let mixed_handle = thread::spawn(move || {
+            reader.read(crate::ReadRequest {
+                projections: vec![
+                    crate::ReadProjection::lookup(Path::new("f00.txt")),
+                    crate::ReadProjection::Flat {
+                        filter: crate::query::Filter::default(),
+                        shape: crate::RowShape::Compact,
+                        page: crate::PageRequest { limit: 3, max_work: crate::MAX_PAGE_WORK },
+                    },
+                    crate::ReadProjection::Flat {
+                        filter: crate::query::Filter::default(),
+                        shape: crate::RowShape::Compact,
+                        page: crate::PageRequest { limit: 3, max_work: crate::MAX_PAGE_WORK },
+                    },
+                    crate::ReadProjection::Report(crate::ReportRequest {
+                        query: crate::query::Query {
+                            views: vec![crate::query::ViewSpec::Summary],
+                            ..crate::query::Query::default()
+                        },
+                        now: std::time::SystemTime::now(),
+                        max_work: crate::MAX_PAGE_WORK,
+                    }),
+                ],
+                ..crate::ReadRequest::default()
+            })
+        });
+        controls.gate(TestPoint::DuringPinnedReportWalk).wait_reached();
+
+        // Commit a new file while the mixed request's report runs off-lock.
+        std::fs::write(root.path().join("zzz_late.txt"), b"late").expect("late");
+        opened
+            .refresh(&[crate::EntryPath::Native(PathBuf::from("zzz_late.txt"))])
+            .expect("refresh");
+        controls.gate(TestPoint::DuringPinnedReportWalk).release();
+
+        let response = mixed_handle.join().expect("join").expect("mixed read");
+        assert_eq!(response.version, v1);
+        assert!(matches!(
+            response.results[0],
+            crate::ProjectionResult::Lookup(crate::Knowledge::Present(_))
+        ));
+        let crate::ProjectionResult::Flat(page_a) = &response.results[1] else {
+            panic!("expected flat page a");
+        };
+        assert_eq!(page_a.first_version, v1);
+        assert_eq!(page_a.page_version, v1);
+        let token_a = page_a.next.expect("continuation token a");
+        let crate::ProjectionResult::Flat(page_b) = &response.results[2] else {
+            panic!("expected flat page b");
+        };
+        let token_b = page_b.next.expect("continuation token b");
+        let crate::ProjectionResult::Report(report) = &response.results[3] else {
+            panic!("expected report");
+        };
+        let crate::query::Section::Summary(summary) = &report.sections[0] else {
+            panic!("expected summary");
+        };
+        assert_eq!(summary.files, 10, "report and pages agreed on V1 (10 files)");
+
+        // Exercise real post-`validate_request` ContinuationTxn rollback (`A5`):
+        // Projection 0 stages a new Flat continuation, Projection 1 consumes `token_a`
+        // under `Resume` and stages a successor, Projection 2 stashes a valid Report (pin
+        // lease already acquired!), and Projection 3 fails inside `read_with` because
+        // `token_b` is stale under `ContinuePolicy::Fail`.
+        let before_count = opened.state.continuations.lock().expect("lock").len();
+        let err = opened
+            .read(crate::ReadRequest {
+                projections: vec![
+                    crate::ReadProjection::Flat {
+                        filter: crate::query::Filter::default(),
+                        shape: crate::RowShape::Compact,
+                        page: crate::PageRequest { limit: 2, max_work: crate::MAX_PAGE_WORK },
+                    },
+                    crate::ReadProjection::continue_with_policy(
+                        token_a,
+                        crate::PageRequest { limit: 3, max_work: crate::MAX_PAGE_WORK },
+                        crate::ContinuePolicy::Resume,
+                    ),
+                    crate::ReadProjection::Report(crate::ReportRequest {
+                        query: crate::query::Query {
+                            views: vec![crate::query::ViewSpec::Summary],
+                            ..crate::query::Query::default()
+                        },
+                        now: std::time::SystemTime::now(),
+                        max_work: crate::MAX_PAGE_WORK,
+                    }),
+                    crate::ReadProjection::continue_with_policy(
+                        token_b,
+                        crate::PageRequest { limit: 3, max_work: crate::MAX_PAGE_WORK },
+                        crate::ContinuePolicy::Fail,
+                    ),
+                ],
+                ..crate::ReadRequest::default()
+            })
+            .expect_err("stale Fail continuation must fail post-validation");
+        assert!(matches!(err, Error::ContinuationStale { .. }), "{err:?}");
+
+        // Neither staged continuation committed, both consumed tokens were restored, and
+        // the acquired pin lease dropped back to 0!
+        assert_eq!(opened.state.continuations.lock().expect("lock").len(), before_count);
+        assert_eq!(opened.state.index.pin_stats().expect("stats").active_pins, 0);
+
+        let resumed = opened
+            .read(crate::ReadRequest {
+                projections: vec![
+                    crate::ReadProjection::continue_with_policy(
+                        token_a,
+                        crate::PageRequest { limit: 3, max_work: crate::MAX_PAGE_WORK },
+                        crate::ContinuePolicy::Resume,
+                    ),
+                    crate::ReadProjection::continue_with_policy(
+                        token_b,
+                        crate::PageRequest { limit: 3, max_work: crate::MAX_PAGE_WORK },
+                        crate::ContinuePolicy::Resume,
+                    ),
+                ],
+                ..crate::ReadRequest::default()
+            })
+            .expect("both rolled-back continuations still resume");
+        assert!(matches!(resumed.results[0], crate::ProjectionResult::Flat(_)));
+        assert!(matches!(resumed.results[1], crate::ProjectionResult::Flat(_)));
+        opened.close().expect("close");
+    }
+
+    /// Regression for `B3`: `subtree`-scoped `volumes` reports price the full-index
+    /// passes that `observe_pinned_capacity` and `query_volumes::devices` actually walk,
+    /// so `rows_visited <= max_work` always holds.
+    #[test]
+    fn subtree_scoped_volumes_report_respects_max_work() {
+        let root = tempfile::tempdir().expect("temp root");
+        std::fs::create_dir(root.path().join("sub")).expect("sub");
+        std::fs::create_dir(root.path().join("big")).expect("big");
+        for i in 0..5 {
+            std::fs::write(root.path().join(format!("sub/s{i}.txt")), b"sub").expect("sub file");
+        }
+        for i in 0..100 {
+            std::fs::write(root.path().join(format!("big/b{i:03}.txt")), b"big").expect("big file");
+        }
+        let opened = open_fixture(root.path(), OpenOptions::default()).expect("open");
+        assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
+
+        let make_req = |max_work: u64| crate::ReadRequest {
+            projections: vec![crate::ReadProjection::Report(crate::ReportRequest {
+                query: crate::query::Query {
+                    views: vec![crate::query::ViewSpec::Volumes, crate::query::ViewSpec::Files],
+                    selection: crate::query::Selection {
+                        filter: crate::query::Filter {
+                            subtree: Some(crate::query::SubtreeScope::new(
+                                crate::EntryPath::native("sub"),
+                            )),
+                            ..crate::query::Filter::default()
+                        },
+                        ..crate::query::Selection::default()
+                    },
+                    ..crate::query::Query::default()
+                },
+                now: std::time::SystemTime::now(),
+                max_work,
+            })],
+            ..crate::ReadRequest::default()
+        };
+
+        // 107 non-root entries exist; max_work = 20 must refuse pre-walk with 0 rows visited.
+        let refused = opened.read(make_req(20)).expect("refused read");
+        assert!(
+            matches!(
+                refused.results[0],
+                crate::ProjectionResult::Limit(crate::QueryLimit {
+                    max_work: 20,
+                    rows_visited: 0,
+                    ..
+                })
+            ),
+            "{:?}",
+            refused.results[0]
+        );
+        assert_eq!(refused.work.rows_visited, 0);
+
+        // Generous allowance succeeds and charges the full-index volumes passes honestly.
+        let ok = opened.read(make_req(500)).expect("allowed read");
+        assert!(matches!(ok.results[0], crate::ProjectionResult::Report(_)));
+        assert!(ok.work.rows_visited >= 107, "must price full-index volumes pass: {:?}", ok.work);
+        assert!(ok.work.rows_visited <= 500);
+        opened.close().expect("close");
+    }
+
+    /// `fdu-5ao5` + Review D4: one-filesystem root charges 0 capacity-pass rows, and a
+    /// mixed request containing several `volumes` reports observes capacity once off-lock
+    /// at the read's exact pinned version with exact `rows_visited` accounting.
+    #[test]
+    fn volumes_capacity_pass_and_review_d4_one_filesystem_and_mixed_multi_report() {
+        let root = tempfile::tempdir().expect("temp root");
+        std::fs::write(root.path().join("a.bin"), b"1234").expect("a");
+        std::fs::write(root.path().join("b.bin"), b"5678").expect("b");
+
+        // 1. Mixed request with TWO `volumes` reports + a Lookup on default root (2 entries).
+        let opened = open_fixture(root.path(), OpenOptions::default()).expect("open");
+        assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
+        let volumes_req = || {
+            crate::ReadProjection::Report(crate::ReportRequest {
+                query: crate::query::Query {
+                    views: vec![crate::query::ViewSpec::Volumes],
+                    ..crate::query::Query::default()
+                },
+                now: std::time::SystemTime::now(),
+                max_work: crate::MAX_PAGE_WORK,
+            })
+        };
+        let multi = opened
+            .read(crate::ReadRequest {
+                projections: vec![
+                    crate::ReadProjection::lookup(Path::new("a.bin")),
+                    volumes_req(),
+                    volumes_req(),
+                ],
+                ..crate::ReadRequest::default()
+            })
+            .expect("mixed multi-report volumes");
+        assert!(matches!(
+            multi.results[0],
+            crate::ProjectionResult::Lookup(crate::Knowledge::Present(_))
+        ));
+        assert!(matches!(multi.results[1], crate::ProjectionResult::Report(_)));
+        assert!(matches!(multi.results[2], crate::ProjectionResult::Report(_)));
+        // Lookup("a.bin") charges 2 rows (root + a.bin) + 2 reports * (2 entries * 2 passes) = 10.
+        assert_eq!(multi.work.rows_visited, 10);
+
+        // Pre-walk refusal reports rows_visited == 0 (never ran the capacity pass).
+        let refused = opened
+            .read(crate::ReadRequest {
+                projections: vec![crate::ReadProjection::Report(crate::ReportRequest {
+                    query: crate::query::Query {
+                        views: vec![crate::query::ViewSpec::Volumes],
+                        ..crate::query::Query::default()
+                    },
+                    now: std::time::SystemTime::now(),
+                    max_work: 3, // needs 4 (2 entries * 2 passes)
+                })],
+                ..crate::ReadRequest::default()
+            })
+            .expect("pre-walk refused");
+        assert!(matches!(
+            refused.results[0],
+            crate::ProjectionResult::Limit(crate::QueryLimit { rows_visited: 0, .. })
+        ));
+        assert_eq!(refused.work.rows_visited, 0);
+        opened.close().expect("close");
+
+        // 2. Review D4: one-filesystem root makes no capacity pass (1 pass = 2 rows total).
+        #[cfg(unix)]
+        {
+            let one_fs = open_fixture(
+                root.path(),
+                OpenOptions { one_filesystem: true, ..OpenOptions::default() },
+            )
+            .expect("open one_fs");
+            assert_eq!(wait_until_settled(&one_fs).phase, crate::LifecyclePhase::Ready);
+            let resp = one_fs
+                .read(crate::ReadRequest {
+                    projections: vec![crate::ReadProjection::Report(crate::ReportRequest {
+                        query: crate::query::Query {
+                            views: vec![crate::query::ViewSpec::Volumes],
+                            ..crate::query::Query::default()
+                        },
+                        now: std::time::SystemTime::now(),
+                        max_work: 2, // exact fit for 1 pass (0 capacity pass rows!)
+                    })],
+                    ..crate::ReadRequest::default()
+                })
+                .expect("one-fs volumes report");
+            assert!(matches!(resp.results[0], crate::ProjectionResult::Report(_)));
+            assert_eq!(resp.work.rows_visited, 2);
+            one_fs.close().expect("close one_fs");
+        }
+    }
+
+    /// Stalled capacity I/O never blocks writers or deadlocks `close()`, and `close()`
+    /// wakes readers waiting on `max_concurrent_pins` immediately (`A4`, `B2`).
+    #[test]
+    fn stalled_capacity_io_and_pinned_walk_never_block_concurrent_close_or_writer_cancellation() {
+        let controls = Arc::new(TestControls::default());
+        controls.set_max_concurrent_pins(1);
+        let root = tempfile::tempdir().expect("temp root");
+        std::fs::write(root.path().join("a.bin"), b"1234").expect("a");
+        let opened =
+            OpenedIndex::open_for_test(root.path(), OpenOptions::default(), Arc::clone(&controls))
+                .expect("open");
+        assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
+
+        // Stall a Volumes report inside off-lock capacity I/O (holding the 1 pin lease).
+        controls.gate(TestPoint::DuringCapacityObservation).arm();
+        let reader = opened.clone();
+        let report = thread::spawn(move || {
+            reader.read(crate::ReadRequest {
+                projections: vec![crate::ReadProjection::Report(crate::ReportRequest {
+                    query: crate::query::Query {
+                        views: vec![crate::query::ViewSpec::Volumes],
+                        ..crate::query::Query::default()
+                    },
+                    now: std::time::SystemTime::now(),
+                    max_work: crate::MAX_PAGE_WORK,
+                })],
+                ..crate::ReadRequest::default()
+            })
+        });
+        controls.gate(TestPoint::DuringCapacityObservation).wait_reached();
+
+        // A concurrent refresh writer completes immediately without waiting on stalled I/O!
+        std::fs::write(root.path().join("b.bin"), b"5678").expect("b");
+        let receipt = opened
+            .refresh(&[crate::EntryPath::Native(PathBuf::from("b.bin"))])
+            .expect("writer never blocks behind stalled capacity I/O");
+        assert_eq!(receipt.accepted, [PathBuf::from("b.bin")]);
+
+        // Start a second Report reader (blocked on max_concurrent_pins = 1).
+        let reader2 = opened.clone();
+        let blocked_reader = thread::spawn(move || {
+            reader2.read(crate::ReadRequest {
+                projections: vec![crate::ReadProjection::Report(crate::ReportRequest {
+                    query: crate::query::Query {
+                        views: vec![crate::query::ViewSpec::Summary],
+                        ..crate::query::Query::default()
+                    },
+                    now: std::time::SystemTime::now(),
+                    max_work: crate::MAX_PAGE_WORK,
+                })],
+                ..crate::ReadRequest::default()
+            })
+        });
+
+        let deadline = std::time::Instant::now() + TEST_GATE_TIMEOUT;
+        while opened.state.index.pin_stats().expect("stats").pin_waits == 0 {
+            assert!(std::time::Instant::now() < deadline, "2nd reader did not block on pin cap");
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        // close() MUST complete promptly without waiting on stalled capacity I/O!
+        let (close_tx, close_rx) = std::sync::mpsc::channel();
+        let closer = opened.clone();
+        let close_thread = thread::spawn(move || {
+            let _ = close_tx.send(closer.close());
+        });
+        close_rx
+            .recv_timeout(TEST_GATE_TIMEOUT)
+            .expect("close completed while capacity I/O stalled")
+            .expect("clean close");
+        close_thread.join().expect("close join");
+
+        // Blocked second reader woke immediately with OpenedIndexClosed.
+        let r2 = blocked_reader.join().expect("r2 join");
+        assert!(matches!(r2, Err(Error::OpenedIndexClosed)), "{r2:?}");
+
+        // Release stalled capacity I/O -> original pinned reader finishes and frees pin.
+        controls.gate(TestPoint::DuringCapacityObservation).release();
+        let _ = report.join().expect("report join");
+        let final_stats = opened.state.index.pin_stats().expect("stats");
+        assert_eq!(final_stats.active_pins, 0);
+    }
+
+    /// Stress test (`A4`, `C3`): genuinely wide root (2,048 direct files in root + 16 nested
+    /// directories with long names and `.gitignore`), 3 concurrent threads looping heavy
+    /// filtered reports while a writer commits 40 mutations and a lookup thread loops.
+    /// Verifies zero panics/deadlocks, active lookup progress, and exact final convergence.
+    #[test]
+    fn pinned_reads_stress_wide_root_concurrent_reports_writes_and_lookups() {
+        let root = tempfile::tempdir().expect("temp root");
+        std::fs::write(root.path().join(".gitignore"), b"*.tmp\n").expect("gitignore");
+        for w in 0..2_048 {
+            std::fs::write(root.path().join(format!("root_wide_{w:04}.txt")), b"wide")
+                .expect("wide root file");
+        }
+        for d in 0..16 {
+            let dir = root.path().join(format!("dir_{d:02}"));
+            std::fs::create_dir(&dir).expect("dir");
+            for f in 0..32 {
+                std::fs::write(
+                    dir.join(format!("file_{f:03}_{}.rs", "name".repeat(8))),
+                    format!("// content {d}-{f}\n"),
+                )
+                .expect("file");
+            }
+        }
+        let opened = open_fixture(root.path(), OpenOptions::default()).expect("open");
+        assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut readers = Vec::new();
+        for _ in 0..3 {
+            let reader = opened.clone();
+            let stop_flag = Arc::clone(&stop);
+            readers.push(thread::spawn(move || {
+                let mut completed = 0_u64;
+                while !stop_flag.load(Ordering::Acquire) {
+                    let resp = reader
+                        .read(crate::ReadRequest {
+                            projections: vec![
+                                crate::ReadProjection::Flat {
+                                    filter: crate::query::Filter {
+                                        kinds: vec![crate::EntryKind::File],
+                                        ..crate::query::Filter::default()
+                                    },
+                                    shape: crate::RowShape::Compact,
+                                    page: crate::PageRequest {
+                                        limit: 64,
+                                        max_work: crate::MAX_PAGE_WORK,
+                                    },
+                                },
+                                crate::ReadProjection::Report(crate::ReportRequest {
+                                    query: crate::query::Query {
+                                        views: vec![
+                                            crate::query::ViewSpec::Tree,
+                                            crate::query::ViewSpec::Recent,
+                                            crate::query::ViewSpec::Summary,
+                                        ],
+                                        selection: crate::query::Selection {
+                                            filter: crate::query::Filter {
+                                                include: vec![
+                                                    crate::query::Pattern::parse("**/*.rs")
+                                                        .expect("pattern"),
+                                                ],
+                                                ..crate::query::Filter::default()
+                                            },
+                                            ..crate::query::Selection::default()
+                                        },
+                                        ..crate::query::Query::default()
+                                    },
+                                    now: std::time::SystemTime::now(),
+                                    max_work: crate::MAX_PAGE_WORK,
+                                }),
+                            ],
+                            ..crate::ReadRequest::default()
+                        })
+                        .expect("concurrent mixed flat + report read");
+                    assert!(matches!(resp.results[0], crate::ProjectionResult::Flat(_)));
+                    assert!(matches!(resp.results[1], crate::ProjectionResult::Report(_)));
+                    completed += 1;
+                }
+                completed
+            }));
+        }
+
+        let lookup_reader = opened.clone();
+        let lookup_stop = Arc::clone(&stop);
+        let lookups = thread::spawn(move || {
+            let mut count = 0_u64;
+            let mut max_us = 0_u128;
+            while !lookup_stop.load(Ordering::Acquire) || count < 100 {
+                let start = std::time::Instant::now();
+                let resp = lookup_reader
+                    .read(crate::ReadRequest {
+                        projections: vec![crate::ReadProjection::lookup(Path::new("dir_00"))],
+                        ..crate::ReadRequest::default()
+                    })
+                    .expect("concurrent lookup");
+                let elapsed = start.elapsed().as_micros();
+                max_us = max_us.max(elapsed);
+                assert!(matches!(
+                    resp.results[0],
+                    crate::ProjectionResult::Lookup(crate::Knowledge::Present(_))
+                ));
+                count += 1;
+                if count >= 200 && lookup_stop.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+            (count, max_us)
+        });
+
+        // Apply 40 live mutations across distinct chunks while reports & lookups loop!
+        for step in 0..40 {
+            let target = format!("dir_{:02}/mut_{step:02}.rs", step % 16);
+            std::fs::write(root.path().join(&target), format!("// mut {step}")).expect("write");
+            opened
+                .refresh(&[crate::EntryPath::Native(PathBuf::from(target))])
+                .expect("concurrent refresh");
+        }
+
+        stop.store(true, Ordering::Release);
+        let total_reports: u64 = readers.into_iter().map(|h| h.join().expect("reader join")).sum();
+        let (lookup_count, max_lookup_us) = lookups.join().expect("lookup join");
+        assert!(total_reports > 0);
+        assert!(lookup_count >= 100);
+        assert!(
+            max_lookup_us < 5_000_000,
+            "concurrent point lookup stalled abnormally: {max_lookup_us} us"
+        );
+
+        // Final settled state matches exact expected file count (2048 + 512 + 40 + .gitignore = 2601).
+        let final_resp = opened
+            .read(crate::ReadRequest {
+                projections: vec![crate::ReadProjection::Report(crate::ReportRequest {
+                    query: crate::query::Query {
+                        views: vec![crate::query::ViewSpec::Summary],
+                        ..crate::query::Query::default()
+                    },
+                    now: std::time::SystemTime::now(),
+                    max_work: crate::MAX_PAGE_WORK,
+                })],
+                ..crate::ReadRequest::default()
+            })
+            .expect("final summary");
+        let crate::ProjectionResult::Report(report) = &final_resp.results[0] else {
+            panic!("expected report");
+        };
+        let crate::query::Section::Summary(summary) = &report.sections[0] else {
+            panic!("expected summary");
+        };
+        assert_eq!(summary.files, 2_601);
+
+        let stats = opened.state.index.pin_stats().expect("stats");
+        assert_eq!(stats.active_pins, 0);
+        opened.close().expect("close");
     }
 
     /// A panicked `fdu-watch` background worker is fatal, never degraded to recoverable

@@ -26,7 +26,7 @@ use crate::content::{
 };
 use crate::control::ControlCoverage;
 use crate::engine_contract::{EntryKind, ScanScope, TimeBasis, Times};
-use crate::index::{EntryId, ExtTally, Index, RollUpScalars};
+use crate::index::{EntryId, ExtTally, Index, IndexView, RollUpScalars};
 use crate::query::query_measures::{
     RowEstimates, RowMeasures, RowMeasuring, RowMetrics, RowTallies, TypeMix,
 };
@@ -2023,7 +2023,7 @@ impl EntryTotals {
     /// #209). So its tally is the index's ignored part, an `--ignored=exclude` scan's the
     /// unignored part, which is all it holds, and a full scan's everything. A selection by
     /// the same ignored state then selects exactly this.
-    fn of_population(index: &Index, population: IgnoredEntries) -> Self {
+    fn of_population(index: IndexView<'_>, population: IgnoredEntries) -> Self {
         let Some((all, unignored)) = index.partition_scalars_of(EntryId::ROOT) else {
             return Self::default();
         };
@@ -2391,8 +2391,8 @@ pub(crate) fn report_in(
 /// read its walk and nothing else. Otherwise the report comes with the rows its views
 /// shaped, the tree counted as it was built, which is never more than the bound admitted.
 /// Without a walk every view reads the index directly, and nothing is shaped.
-pub(crate) fn report_in_shaped(
-    index: &Index,
+pub(crate) fn report_in_shaped_view(
+    index: IndexView<'_>,
     request: &Request,
     compiled: Option<&CompiledFilter>,
     generated_at: std::time::SystemTime,
@@ -2544,7 +2544,7 @@ pub(crate) fn read_indexes_with_row_measures(
 /// Whether a walked tree over `index` reads its rows' completeness from subtree
 /// measurements: the read walks, a view is a tree, and some subtree may be unlisted, so the
 /// walk alone cannot say which rows are complete.
-fn walked_tree_measured(index: &Index, query: &Query) -> bool {
+fn walked_tree_measured(index: IndexView<'_>, query: &Query) -> bool {
     query.needs_selection_walk()
         && query.views.iter().any(|view| query.tree_for(*view))
         && !query_subtrees::every_subtree_listed(index)
@@ -2553,7 +2553,7 @@ fn walked_tree_measured(index: &Index, query: &Query) -> bool {
 /// Resolve the tightest directory anchor inside `index` for `filter`'s `subtree`,
 /// returning `None` when that anchor does not exist as a directory.
 pub(crate) fn resolve_scope_anchor(
-    index: &Index,
+    index: IndexView<'_>,
     filter: &CompiledFilter,
 ) -> Option<(EntryId, PathBuf)> {
     if let Some(sub) = filter.subtree_native() {
@@ -2568,7 +2568,7 @@ pub(crate) fn resolve_scope_anchor(
 
 /// Number of retained entries inside `filter`'s resolved scope anchor, read in O(1) from
 /// maintained roll-ups so `report_work` preflight charges only the resolved subtree.
-pub(crate) fn scope_entry_count(index: &Index, filter: &CompiledFilter) -> u64 {
+pub(crate) fn scope_entry_count_view(index: IndexView<'_>, filter: &CompiledFilter) -> u64 {
     let Some((id, _)) = resolve_scope_anchor(index, filter) else {
         return 0;
     };
@@ -2589,7 +2589,7 @@ pub(crate) fn scope_entry_count(index: &Index, filter: &CompiledFilter) -> u64 {
 /// before its selection walk: for the walk's directory candidates when directory metrics
 /// read subtrees and the filter can admit a directory, or for a walked tree's completeness
 /// ([`walked_tree_measured`]).
-pub(crate) fn measures_subtrees(index: &Index, query: &Query) -> bool {
+pub(crate) fn measures_subtrees_view(index: IndexView<'_>, query: &Query) -> bool {
     let uses_subtree_metrics =
         query.selection.filter.directory_metrics != DirectoryMetricBasis::Own;
     walked_tree_measured(index, query)
@@ -2604,8 +2604,8 @@ pub(crate) fn measures_subtrees(index: &Index, query: &Query) -> bool {
 struct RootRead<'a> {
     /// Position among the report's roots; 0 for a report over one root.
     root: usize,
-    /// The root's index.
-    index: &'a Index,
+    /// The root's index view.
+    index: IndexView<'a>,
     /// Resolved scope anchor `(id, native_path)`, or `None` when a `subtree`
     /// names a directory that does not exist in this index.
     scope_anchor: Option<(EntryId, PathBuf)>,
@@ -2630,11 +2630,11 @@ impl<'a> RootRead<'a> {
     /// Validate `request` against what `index` holds and derive what its sections read.
     fn new(
         root: usize,
-        index: &'a Index,
+        index: IndexView<'a>,
         request: &Request,
         identity: NameIdentity,
     ) -> crate::Result<Self> {
-        request.validate_read(&Basis::held_by(index)).map_err(crate::Error::InvalidRequest)?;
+        request.validate_read(&Basis::held_by_view(index)).map_err(crate::Error::InvalidRequest)?;
         let compiled = request.query.selection.filter.compile(
             FilterEvaluationMode::Report,
             index.observes_controls(),
@@ -2648,7 +2648,7 @@ impl<'a> RootRead<'a> {
     /// recompiling `Filter` (used by `OpenedIndex::read(Report)`).
     fn new_with_compiled(
         root: usize,
-        index: &'a Index,
+        index: IndexView<'a>,
         request: &Request,
         compiled: &CompiledFilter,
         identity: NameIdentity,
@@ -2658,7 +2658,7 @@ impl<'a> RootRead<'a> {
 
     fn from_compiled(
         root: usize,
-        index: &'a Index,
+        index: IndexView<'a>,
         query: &Query,
         compiled: &CompiledFilter,
         identity: NameIdentity,
@@ -2670,10 +2670,11 @@ impl<'a> RootRead<'a> {
         let activity = (tree_views && !needs_walk && !query_subtrees::every_subtree_listed(index))
             .then(|| query_subtrees::activity(index));
         let tree_measured = walked_tree_measured(index, query);
-        let directories = (measures_subtrees(index, query) && scope_anchor.is_some()).then(|| {
-            let start = scope_anchor.clone().expect("checked present");
-            query_subtrees::measure(index, compiled, identity, start)
-        });
+        let directories =
+            (measures_subtrees_view(index, query) && scope_anchor.is_some()).then(|| {
+                let start = scope_anchor.clone().expect("checked present");
+                query_subtrees::measure(index, compiled, identity, start)
+            });
         let walked = needs_walk.then(|| {
             walk(
                 index,
@@ -2859,7 +2860,8 @@ fn read_roots(
     capacity: Option<&crate::query::VolumesObservation>,
     include_row_measures: bool,
 ) -> crate::Result<Report> {
-    let reads = root_reads(indexes, roots, request, identity)?;
+    let views: Vec<IndexView<'_>> = indexes.iter().map(|index| index.view()).collect();
+    let reads = root_reads(&views, roots, request, identity)?;
     Ok(report_of(&reads, roots, request, generated_at, capacity, include_row_measures).0)
 }
 
@@ -2867,7 +2869,7 @@ fn read_roots(
 /// it builds a section, so what the walks retained can price the sections first
 /// ([`report_in_shaped`]).
 fn root_reads<'a>(
-    indexes: &[&'a Index],
+    indexes: &[IndexView<'a>],
     roots: Option<&Roots>,
     request: &Request,
     identity: NameIdentity,
@@ -3054,12 +3056,12 @@ fn report_of(
         tips,
         axes: query.axes,
         status: TreeStatus::merge(
-            reads.iter().map(|read| TreeStatus::of(read.index, request)).collect(),
+            reads.iter().map(|read| TreeStatus::of_view(read.index, request)).collect(),
         ),
         provenance: ReportProvenance::merge(
             reads
                 .iter()
-                .map(|read| ReportProvenance::of(read.index, content, generated_at))
+                .map(|read| ReportProvenance::of_view(read.index, content, generated_at))
                 .collect(),
         ),
         scope: index.scope(),
@@ -3404,7 +3406,7 @@ impl Walked {
     /// threshold, the depth, and the breadth can leave some of these directories
     /// unreached, so [`expand`] counts what it examined. Every entry is the child of one
     /// directory, so this never exceeds the entries a pass reads.
-    fn tree_reach(&self, index: &Index) -> u64 {
+    fn tree_reach(&self, index: IndexView<'_>) -> u64 {
         let Some(anchor) = self.scope_anchor else {
             return 0;
         };
@@ -3428,7 +3430,7 @@ enum TreeRecency<'a> {
     /// ([`query_subtrees::every_subtree_listed`]): each row's activity is read from the
     /// roll-up the index maintains ([`query_subtrees::maintained_activity`]), and every
     /// row is complete.
-    Maintained(&'a Index),
+    Maintained(IndexView<'a>),
     /// An unfiltered tree over an index that may hold an unlisted subtree: one pass over
     /// the index by id ([`query_subtrees::activity`]).
     Unfiltered(&'a query_subtrees::ActivityTable),
@@ -3467,7 +3469,7 @@ impl TreeRecency<'_> {
 
     /// Whether directory `id`'s own direct child listing was complete (excluding scan-depth
     /// boundaries).
-    fn children_complete(self, index: &Index, id: EntryId, depth: usize) -> bool {
+    fn children_complete(self, index: IndexView<'_>, id: EntryId, depth: usize) -> bool {
         match self {
             Self::Maintained(_) => true,
             Self::Unfiltered(table) => table.get(id).is_some_and(|value| value.children_complete),
@@ -3485,7 +3487,7 @@ impl TreeRecency<'_> {
     }
 
     /// Descendant incomplete directories beneath `id` (excluding `id` itself).
-    fn incomplete_dirs(self, index: &Index, id: EntryId) -> Option<u64> {
+    fn incomplete_dirs(self, index: IndexView<'_>, id: EntryId) -> Option<u64> {
         match self {
             Self::Maintained(_) => Some(0),
             Self::Unfiltered(table) => table.get(id).map(|value| value.incomplete_dirs),
@@ -3581,7 +3583,7 @@ struct DirectoryTally {
 
 /// Count descendant directories beneath `(start_id, start_depth)` whose own listing is
 /// incomplete or truncated by `max_depth`, matching `query_subtrees::activity` and `walk`.
-fn count_incomplete_dirs_below(index: &Index, start_id: EntryId, start_depth: usize) -> u64 {
+fn count_incomplete_dirs_below(index: IndexView<'_>, start_id: EntryId, start_depth: usize) -> u64 {
     let coverage_complete = index.state().coverage == crate::Coverage::Complete;
     let max_depth = index.scope().max_depth;
     let mut incomplete = 0_u64;
@@ -3606,7 +3608,7 @@ fn count_incomplete_dirs_below(index: &Index, start_id: EntryId, start_depth: us
 
 /// One directory's unfiltered totals from the roll-up state the index maintains, with its
 /// ignored share, `all` less `unignored`, when the index observed control state.
-pub(crate) fn unfiltered_summary(index: &Index, id: EntryId, path: &Path) -> SummaryRow {
+pub(crate) fn unfiltered_summary(index: IndexView<'_>, id: EntryId, path: &Path) -> SummaryRow {
     let observed = index.observes_controls() && index.ignored_classification_complete_below(path);
     let listed = index.state().coverage == crate::Coverage::Complete
         || index.directory_complete_of(id).unwrap_or(false);
@@ -3636,7 +3638,7 @@ pub(crate) fn unfiltered_summary(index: &Index, id: EntryId, path: &Path) -> Sum
 /// `Logical` computes on the stack via `InlineExtension::logical` and `Canonical` borrows
 /// directly from the active `TypeRegistry`.
 fn with_extension_bucket<R>(
-    index: &Index,
+    index: IndexView<'_>,
     child: EntryId,
     name: &std::ffi::OsStr,
     level: ExtensionLevel,
@@ -3666,7 +3668,7 @@ fn with_extension_bucket<R>(
 /// Derive one child's opt-in `ignored_from` state in O(1) from its parent directory's
 /// propagated state during a top-down traversal.
 fn child_ignored_from(
-    index: &Index,
+    index: IndexView<'_>,
     parent_state: crate::IgnoredFrom,
     children_known: bool,
     child: EntryId,
@@ -3691,7 +3693,7 @@ fn child_ignored_from(
 /// admits.
 #[allow(clippy::too_many_arguments)]
 fn walk(
-    index: &Index,
+    index: IndexView<'_>,
     compiled: &CompiledFilter,
     extension_level: ExtensionLevel,
     collect_extensions: bool,
@@ -4133,7 +4135,7 @@ fn needs_metric_resolution(view: ViewSpec) -> bool {
 /// The entry rows a view aggregates: the filtered walk, a shared unfiltered walk, or a
 /// fresh [`every_entry`] when this is the only consumer.
 fn entry_rows<'a>(
-    index: &Index,
+    index: IndexView<'_>,
     walked: Option<&'a Walked>,
     unfiltered_rows: Option<&'a [FileRow]>,
     include_ignored_from: bool,
@@ -5387,7 +5389,7 @@ fn root_file_rows(
 /// A regular file's type and detection evidence: its content record's when one is held,
 /// its type rules' otherwise.
 fn file_detection(
-    index: &Index,
+    index: IndexView<'_>,
     held: Option<crate::stored_state::ContentProjection<'_>>,
     path: &Path,
 ) -> ContentDetection {
@@ -5399,7 +5401,7 @@ fn file_detection(
 /// `rows` ([`RowTallies`]). `held` holds the admitted records whose detection also
 /// classifies file rows, even when only a type mix was requested.
 fn count_members<'p>(
-    index: &Index,
+    index: IndexView<'_>,
     held: Option<crate::stored_state::ContentProjection<'_>>,
     measuring: RowMeasuring,
     members: &[FileRow],
@@ -5426,7 +5428,7 @@ fn count_members<'p>(
 /// `rows` via an `EntryId`-keyed DFS, skipping `every_entry`, per-file `PathBuf`
 /// materialization, and per-ancestor hash-table lookups (`H220`).
 fn count_unfiltered_index<'p>(
-    index: &Index,
+    index: IndexView<'_>,
     held: Option<crate::stored_state::ContentProjection<'_>>,
     measuring: RowMeasuring,
     rows: impl Iterator<Item = (&'p Path, EntryKind)>,
@@ -5637,7 +5639,7 @@ pub(super) fn measured_file_metric(
 }
 
 fn metric_sort_values(
-    index: &Index,
+    index: IndexView<'_>,
     content: AnalysisSet,
     sources: &[FileRow],
     metric_name: &str,
@@ -5675,7 +5677,7 @@ fn metric_sort_values(
 }
 
 /// Every entry in the index, for an unfiltered files view.
-fn every_entry(index: &Index, include_ignored_from: bool) -> Vec<FileRow> {
+fn every_entry(index: IndexView<'_>, include_ignored_from: bool) -> Vec<FileRow> {
     debug_assert!(!index.is_folded(), "a folded index keeps too few files to list");
     let root_ignored_from = if include_ignored_from && index.observes_controls() {
         crate::IgnoredFrom::NotIgnored
@@ -5958,7 +5960,7 @@ fn tree_members<'r>(
 
 /// The values a metric sort ranks one root's tree rows by, keyed by root-relative path.
 fn tree_metric_values(
-    index: &Index,
+    index: IndexView<'_>,
     query: &Query,
     content: AnalysisSet,
     members: Option<&[FileRow]>,
@@ -6043,7 +6045,7 @@ impl FoldedRows {
     };
 
     /// The folded rows of directory `id` at `path`, if its index folded any there.
-    fn of(index: &Index, id: EntryId, path: &Path) -> Option<Self> {
+    fn of(index: IndexView<'_>, id: EntryId, path: &Path) -> Option<Self> {
         let folded = index.folded_children(id)?;
         Some(Self {
             entries: usize::try_from(folded.files).unwrap_or(usize::MAX),
@@ -6246,7 +6248,7 @@ fn cap_tree_forest_with_budget(
 /// tree ([`report_in_shaped`]).
 #[allow(clippy::too_many_arguments)]
 fn expand(
-    index: &Index,
+    index: IndexView<'_>,
     query: &Query,
     walked: Option<&Walked>,
     metric_values: &BTreeMap<PathBuf, u64>,
@@ -6409,7 +6411,7 @@ impl ShareDecision {
 /// of them would, since names are unique within a directory.
 #[allow(clippy::too_many_arguments)]
 fn child_rows(
-    index: &Index,
+    index: IndexView<'_>,
     query: &Query,
     walked: Option<&Walked>,
     metric_values: &BTreeMap<PathBuf, u64>,
@@ -8763,7 +8765,7 @@ mod tests {
             let summary = summary_of(&run(&index, &query(&[ViewSpec::Summary], selection.clone())));
             let listed = files_of(&run(&index, &query(&[ViewSpec::Files], selection.clone())));
             let dirs = listed.iter().filter(|row| row.kind == EntryKind::Dir).count() as u64;
-            let files = every_entry(&index, false)
+            let files = every_entry(index.view(), false)
                 .iter()
                 .filter(|entry| {
                     entry.kind == EntryKind::File
@@ -10359,13 +10361,13 @@ mod tests {
         let request = query(&views, Selection::default());
         let read = RootRead {
             root: 0,
-            index: &index,
+            index: index.view(),
             walked: None,
             directories: None,
             tree_measured: false,
             activity: None,
             tree_views: false,
-            unfiltered_rows: Some(every_entry(&index, false)),
+            unfiltered_rows: Some(every_entry(index.view(), false)),
             scope_anchor: None,
             include_ignored_from: false,
         };
@@ -11309,7 +11311,7 @@ mod tests {
         let grand = 1_000 + 5 + 3 + 200 + 2;
 
         let (rows, omitted) = child_rows(
-            &index,
+            index.view(),
             &query,
             None,
             &BTreeMap::new(),
@@ -13160,7 +13162,8 @@ mod tests {
             (&refused_index, AnalysisSet::NONE),
             (&analyzed_index, AnalysisSet::ALL),
         ] {
-            let members = every_entry(index, false);
+            let view = index.view();
+            let members = every_entry(view, false);
             let held =
                 index.content().and_then(|tier| tier.admit(&index.content_identity(analysis)));
             let measuring =
@@ -13179,9 +13182,9 @@ mod tests {
                 (src_header.as_path(), EntryKind::File),
             ];
             let mut expected =
-                count_members(index, held, measuring, &members, full_rows.iter().copied());
+                count_members(view, held, measuring, &members, full_rows.iter().copied());
             let mut actual =
-                count_unfiltered_index(index, held, measuring, full_rows.iter().copied());
+                count_unfiltered_index(view, held, measuring, full_rows.iter().copied());
             for &(path, kind) in &full_rows {
                 let known = if kind == EntryKind::Dir {
                     index.ignored_classification_complete_below(path)
@@ -13197,9 +13200,9 @@ mod tests {
                 (Path::new("Makefile"), EntryKind::File),
             ];
             let mut expected =
-                count_members(index, held, measuring, &members, subset_rows.iter().copied());
+                count_members(view, held, measuring, &members, subset_rows.iter().copied());
             let mut actual =
-                count_unfiltered_index(index, held, measuring, subset_rows.iter().copied());
+                count_unfiltered_index(view, held, measuring, subset_rows.iter().copied());
             for &(path, kind) in &subset_rows {
                 let known = if kind == EntryKind::Dir {
                     index.ignored_classification_complete_below(path)

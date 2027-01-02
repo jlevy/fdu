@@ -802,7 +802,7 @@ fn run_root(
                     };
                     let fallback_reached = entered(&index);
                     let summary = crate::query::unfiltered_summary(
-                        &index,
+                        index.view(),
                         crate::index::EntryId::ROOT,
                         std::path::Path::new(""),
                     );

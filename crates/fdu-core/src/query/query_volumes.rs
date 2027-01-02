@@ -49,7 +49,7 @@ use std::path::{Path, PathBuf};
 
 use crate::EntryKind;
 use crate::capacity::{CapacityObservation, MountAt, MountTable, VolumeCapacity};
-use crate::index::{EntryId, Index};
+use crate::index::{EntryId, Index, IndexView};
 
 /// What a serving route observed for a report that names `volumes`: the device each root
 /// is keyed by, and the capacity of every filesystem the report touches.
@@ -189,7 +189,7 @@ pub(super) type Entered = (u64, PathBuf, bool);
 /// walk reaches only through its directory. A directory an opened root's discovery has
 /// kept and not yet listed is neither, and neither is one whose listing failed, where a
 /// second call would wait on the same mount again.
-fn walk_listed(index: &Index, id: EntryId, path: &Path) -> bool {
+fn walk_listed(index: IndexView<'_>, id: EntryId, path: &Path) -> bool {
     let depth = path.components().count();
     index.scope().max_depth.is_none_or(|maximum| depth < maximum)
         && (index.directory_complete_of(id) == Some(true)
@@ -213,7 +213,7 @@ fn walk_listed(index: &Index, id: EntryId, path: &Path) -> bool {
 /// Only a crossing's path is built: every other directory is visited by its id alone
 /// (review K4 on #209).
 pub(super) fn devices(
-    index: &Index,
+    index: IndexView<'_>,
     root_device: Option<u64>,
     counted: impl Fn(EntryId) -> bool,
 ) -> (Vec<Entered>, BTreeMap<u64, VolumeCounted>) {
@@ -256,7 +256,7 @@ pub(super) fn devices(
 
 /// The device a root's row is keyed by: `root_device`, the key an observation gave it, or
 /// else the device its walk recorded ([`Index::root_device`]); 0 where neither is known.
-fn root_key(index: &Index, root_device: Option<u64>) -> u64 {
+fn root_key(index: IndexView<'_>, root_device: Option<u64>) -> u64 {
     root_device.filter(|device| *device != 0).or_else(|| index.root_device()).unwrap_or(0)
 }
 
@@ -276,10 +276,18 @@ fn absolute(root: &Path, relative: &Path) -> PathBuf {
 /// One pass over each index, except one a one-filesystem walk built: that walk entered no
 /// other filesystem, so its root is the only place it enters one, and no pass is made.
 pub fn volume_entries(indexes: &[&Index], root_devices: &[Option<u64>]) -> Vec<VolumeEntry> {
+    let views: Vec<IndexView<'_>> = indexes.iter().map(|index| index.view()).collect();
+    volume_entries_view(&views, root_devices)
+}
+
+pub(crate) fn volume_entries_view(
+    indexes: &[IndexView<'_>],
+    root_devices: &[Option<u64>],
+) -> Vec<VolumeEntry> {
     indexes
         .iter()
         .enumerate()
-        .flat_map(|(root, index)| {
+        .flat_map(|(root, &index)| {
             let root_device = root_devices.get(root).copied().flatten();
             let entries = if index.scope().one_filesystem {
                 vec![(root_key(index, root_device), PathBuf::new(), true)]
@@ -313,6 +321,11 @@ pub(crate) fn root_devices<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Vec
 /// The device each root's row is keyed by, in the roots' order: the device its walk
 /// recorded, or for an index that recorded none, the device it is on now (`live`).
 pub(crate) fn root_keys(indexes: &[&Index], live: &[Option<u64>]) -> Vec<Option<u64>> {
+    let views: Vec<IndexView<'_>> = indexes.iter().map(|index| index.view()).collect();
+    root_keys_view(&views, live)
+}
+
+pub(crate) fn root_keys_view(indexes: &[IndexView<'_>], live: &[Option<u64>]) -> Vec<Option<u64>> {
     indexes
         .iter()
         .enumerate()
@@ -591,14 +604,14 @@ mod tests {
     #[test]
     fn only_a_directory_starts_a_filesystem_and_files_count_on_their_directorys() {
         let index = mounted();
-        let (entries, tallies) = devices(&index, Some(1), |_| true);
+        let (entries, tallies) = devices(index.view(), Some(1), |_| true);
         assert_eq!(entries, [(1, PathBuf::new(), true), (2, PathBuf::from("mnt"), true)]);
         // `mnt/sub` has no device of its own and stays on `mnt`'s; `layer/d.bin` reports
         // a layer's device and counts on its directory's.
         assert_eq!(tallies[&1], VolumeCounted { files: 2, bytes: 50, allocated: 50 });
         assert_eq!(tallies[&2], VolumeCounted { files: 2, bytes: 50, allocated: 50 });
         // The selection decides what is counted, not which filesystems are listed.
-        let (entries, tallies) = devices(&index, Some(1), |_| false);
+        let (entries, tallies) = devices(index.view(), Some(1), |_| false);
         assert_eq!(entries.len(), 2);
         assert!(tallies.is_empty());
     }
@@ -1195,7 +1208,8 @@ mod tests {
                     (PathBuf::new(), 40, false, Some(NOT_ON_RECORDED_DEVICE.to_owned())),
                     "({case}) {scope:?}"
                 );
-                let (entries, tallies) = devices(&index, observation.root_devices[0], |_| true);
+                let (entries, tallies) =
+                    devices(index.view(), observation.root_devices[0], |_| true);
                 assert_eq!(tallies[&40].files, 5, "({case}) the summary's five files: {scope:?}");
                 match (mount, scope.one_filesystem) {
                     (Some((name, device)), false) => {
@@ -1245,7 +1259,7 @@ mod tests {
         assert_eq!(asked, [(40, PathBuf::from("/srv"))]);
         assert_eq!(rows_of(&index, &observation), [(PathBuf::new(), 40, true, None)]);
         // A root the reader is given no observation for is keyed by the same device.
-        assert_eq!(devices(&index, None, |_| true).0, [(40, PathBuf::new(), true)]);
+        assert_eq!(devices(index.view(), None, |_| true).0, [(40, PathBuf::new(), true)]);
 
         // An index no walk built records no root device, and is keyed by the live one.
         let hand_built = Index::new("/empty");
@@ -1297,7 +1311,7 @@ mod tests {
                 upsert("mnt", EntryKind::Dir, 0, 2),
             ]))
             .expect("apply");
-        let (entries, tallies) = devices(&index, Some(1), |_| true);
+        let (entries, tallies) = devices(index.view(), Some(1), |_| true);
         assert_eq!(entries, [(1, PathBuf::new(), true)], "the mount point was a boundary");
         assert_eq!(tallies.keys().copied().collect::<Vec<_>>(), [1]);
     }
@@ -1317,7 +1331,7 @@ mod tests {
                     .iter()
                     .map(|entry| (entry.device, entry.path.clone(), entry.listed))
                     .collect();
-                assert_eq!(found, devices(&index, key, |_| false).0, "{recorded} {key:?}");
+                assert_eq!(found, devices(index.view(), key, |_| false).0, "{recorded} {key:?}");
                 assert_eq!(found.len(), 1, "the root alone");
                 assert_eq!(entries[0].absolute, PathBuf::from("/srv"));
             }
@@ -1335,7 +1349,7 @@ mod tests {
             .into_iter()
             .enumerate()
             .map(|(root, (index, device))| {
-                let (entries, tallies) = devices(index, Some(device), |_| true);
+                let (entries, tallies) = devices(index.view(), Some(device), |_| true);
                 (root, index.root_path(), entries, tallies)
             })
             .collect();
