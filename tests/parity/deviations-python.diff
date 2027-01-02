@@ -1627,6 +1627,12 @@ FAIL [ROOT]/tests/parity/.corpus/cli-content.tryscript.md
 -tip: show it: --view families
 +tip: show it: view families
   ✓ Quiet Keeps Results and Errors
+PASS [ROOT]/tests/parity/.corpus/cli-graph.tryscript.md
+  ✓ Unfiltered Graph Streams C, C++, and Disambiguated Headers in JSONL
+  ✓ Language Filter Selects Only C and C Headers in JSON and JSONL
+  ✓ Language Filter Accepts C++ Aliases and Emits JSON Document
+  ✓ Truncated C and C++ EOF Fails Closed With Zero Leaked Entities
+  ✓ Allow-Partial Returns Zero Exit Status While Preserving Incomplete Coverage
 FAIL [ROOT]/tests/parity/.corpus/cli-human.tryscript.md
   ✗ A Full Tree Has Stable Sizes, Ordering, Bars, and Indentation
 @@ -1,11 +1,11 @@

@@ -1302,9 +1302,6 @@ An engine change is sound only if these answers remain yes:
 - Does async adaptation remain outside core?
 - Does every adapter translate engine values rather than recreate inventory state?
 - Can a complete causal session be recorded without a parallel test-only behavior log?
-- Does every new or modified built-in `StructureExtractor` carry committed
-  multi-codebase independent-oracle evidence per
-  [the parser qualification runbook](../guides/parser-qualification.md)?
 - Do the command line and existing one-shot surfaces retain their behavior unless a
   separately reviewed product change says otherwise?
 

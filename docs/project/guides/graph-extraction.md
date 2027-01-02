@@ -121,13 +121,15 @@ let report = capture.write_graph(&GraphExportOptions::structure(), GraphEncoding
 
 ## Qualifying Built-in Parsers
 
-Adding or materially modifying any built-in `StructureExtractor`—whether an in-tree
-pure-Rust parser or an AST visitor wrapping a third-party Rust parser crate—requires
-completing [the parser qualification runbook](parser-qualification.md): differential
-verification against an independent reference compiler or standard parser across pinned
-real-world codebases, adversarial O(N) and fail-closed EOF tests, and a committed
-convergence evidence record under `docs/project/research/evidence/` (for example, the
+Adding or materially modifying an in-tree `StructureExtractor` (`fdu-lean`, `fdu-c-cpp`,
+or a future custom scanner) requires completing Tier A of
+[the parser qualification runbook](parser-qualification.md): differential verification
+against an independent reference compiler or standard parser across pinned real-world
+codebases, release-mode adversarial O(N) and fail-closed EOF tests, and a committed
+evidence record under `docs/project/research/evidence/` (for example, the
 [C and C++ qualification record](../research/evidence/parser-qualification-c-cpp-2027-01-01.md)).
+Third-party parser crate visitors (`ruff-python`, `oxc-js-ts`, `syn-rust`) follow Tier
+B.
 
 ## Remaining Roadmap
 

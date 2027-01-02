@@ -6,14 +6,11 @@
 > unified, in-process Rust `StructureExtractor` framework shipped in `fdu 0.8.0`.
 
 Current verification for code-structure extraction runs directly in the standard
-repository test gates (`make check`, `make test`, `make python-check`) together with
-[the parser qualification runbook](parser-qualification.md):
+repository test gates (`make check`, `make test`, `make python-check`):
 
 - Unit and adversarial parser tests in `crates/fdu-core/src/structure/` (Python,
-  JS/JSX/TS/TSX, Rust, Lean 4, C, and C++) and
+  JS/JSX/TS/TSX, Rust, and Lean 4) and
   `crates/fdu-core/src/graph/graph_structure_export.rs`
-- Multi-codebase reference-compiler and standard-parser qualification per
-  [the parser qualification runbook](parser-qualification.md)
 - CLI contract tests in `crates/fdu/tests/cli_graph_export_contract.rs` (including
   `--no-default-features` refusal checks)
 - Python binding tests in `crates/fdu-py/tests/test_prepared_graph.py`

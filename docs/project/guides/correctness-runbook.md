@@ -9,9 +9,6 @@ This complements the
 [path-independence harness](../../../tests/path_independence/README.md) rather than
 duplicating it. The harness replays a synthetic fixture on every commit; this runs
 rarely, by hand, over kinds nobody enumerated when the fixture was written.
-For code-structure parser correctness against independent reference compilers across
-real repositories, see the sibling
-[parser qualification runbook](parser-qualification.md).
 
 Two principles govern it.
 [Caching Improves Performance, Never Semantics](../architecture/fdu-design-principles.md#caching-improves-performance-never-semantics)

@@ -199,7 +199,8 @@ mod tests {
 
     #[test]
     fn parses_graph_language_list_and_rejects_unknown() {
-        let langs = parse_graph_languages("python,ts,rust,lean,c,c++").expect("valid list");
+        let langs =
+            parse_graph_languages("python,ts,rust,lean,c,c++,cxx,cc,hpp").expect("valid list");
         assert_eq!(
             langs,
             vec![
