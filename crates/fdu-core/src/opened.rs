@@ -3693,6 +3693,9 @@ mod tests {
             .apply(&Observation::new(vec![
                 dir(native(b"x\xff")),
                 file(native(b"x\xff/inner.txt")),
+                dir(PathBuf::from("a\\b")),
+                file(PathBuf::from("a\\b/deep.txt")),
+                file(PathBuf::from("a\\b.txt")),
                 file(PathBuf::from("100%.txt")),
                 dir(PathBuf::from("src")),
                 file(PathBuf::from("src/lib.rs")),
@@ -3787,7 +3790,25 @@ mod tests {
             (
                 "an exclusion by escaped directory",
                 crate::query::Filter { exclude: vec![glob("x%FF/**")], ..Default::default() },
-                &["100%25.txt", "src/lib.rs"],
+                &["100%25.txt", "a%5Cb.txt", "a%5Cb/deep.txt", "src/lib.rs"],
+            ),
+            (
+                "a backslash directory as an ancestor name",
+                crate::query::Filter { ancestor_names: names(&["a%5Cb"]), ..Default::default() },
+                &["a%5Cb/deep.txt"],
+            ),
+            (
+                "an exact name with an escaped backslash",
+                crate::query::Filter {
+                    names: vec![crate::query::NamePredicate::ExactName("a%5Cb.txt".to_owned())],
+                    ..Default::default()
+                },
+                &["a%5Cb.txt"],
+            ),
+            (
+                "an anchored glob through a backslash directory",
+                crate::query::Filter { include: vec![glob("a%5Cb/*")], ..Default::default() },
+                &["a%5Cb/deep.txt"],
             ),
         ];
         for (case, filter, expected) in cases {
@@ -3862,7 +3883,9 @@ mod tests {
         let every = flat(crate::query::Filter::default());
         assert_eq!(
             every,
-            ["100%25.txt", "src/lib.rs", "x%FF/inner.txt"].map(String::from).into(),
+            ["100%25.txt", "a%5Cb.txt", "a%5Cb/deep.txt", "src/lib.rs", "x%FF/inner.txt"]
+                .map(String::from)
+                .into(),
             "the page names every file by its portable path"
         );
         for shown in &every {
@@ -3891,6 +3914,121 @@ mod tests {
                 assert_eq!(flat(filter), only, "its parent as an ancestor name: {shown}");
             }
         }
+        opened.close().expect("close");
+    }
+
+    #[test]
+    fn nul_bearing_native_paths_are_rejected_without_degrading_healthy_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.txt"), b"hello").expect("write");
+        let opened = open_fixture(dir.path(), OpenOptions::default()).expect("open");
+        wait_until_settled(&opened);
+        let before = opened.read(crate::ReadRequest::default()).expect("state");
+        assert_eq!(before.state.coverage, crate::Coverage::Complete);
+        assert_eq!(before.state.freshness, crate::Freshness::Fresh);
+
+        assert!(matches!(
+            opened.read(crate::ReadRequest {
+                projections: vec![crate::ReadProjection::lookup(crate::EntryPath::native("a\0b"))],
+                ..crate::ReadRequest::default()
+            }),
+            Err(crate::Error::PathEscapesRoot(_))
+        ));
+        assert!(matches!(
+            opened.prioritize(&[crate::EntryPath::native("a\0b")]),
+            Err(crate::Error::PathEscapesRoot(_))
+        ));
+
+        let receipt = opened.refresh(&[crate::EntryPath::native("a\0b")]).expect("refresh");
+        assert_eq!(receipt.accepted, Vec::<PathBuf>::new());
+        assert_eq!(receipt.rejected.len(), 1);
+        assert_eq!(receipt.rejected[0].reason, crate::RefreshRejection::OutsideRoot);
+        assert_eq!(receipt.state.coverage, crate::Coverage::Complete);
+        assert_eq!(receipt.state.freshness, crate::Freshness::Fresh);
+        opened.close().expect("close");
+    }
+
+    #[test]
+    fn invalid_entry_path_in_batch_read_fails_before_consuming_continuation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.txt"), b"a").expect("write");
+        std::fs::write(dir.path().join("b.txt"), b"b").expect("write");
+        let opened = open_fixture(dir.path(), OpenOptions::default()).expect("open");
+        wait_until_settled(&opened);
+        let first = opened
+            .read(crate::ReadRequest {
+                projections: vec![crate::ReadProjection::Flat {
+                    filter: crate::query::Filter::default(),
+                    shape: crate::RowShape::Compact,
+                    page: crate::PageRequest { limit: 1, max_work: 64 },
+                }],
+                ..crate::ReadRequest::default()
+            })
+            .expect("first page");
+        let token = match &first.results[0] {
+            crate::ProjectionResult::Flat(page) => page.next.expect("continuation token"),
+            other => panic!("expected flat page: {other:?}"),
+        };
+
+        let failed = opened.read(crate::ReadRequest {
+            projections: vec![
+                crate::ReadProjection::continue_from(
+                    token,
+                    crate::PageRequest { limit: 1, max_work: 64 },
+                ),
+                crate::ReadProjection::lookup(crate::EntryPath::native("../escape")),
+            ],
+            ..crate::ReadRequest::default()
+        });
+        assert!(matches!(failed, Err(crate::Error::PathEscapesRoot(_))));
+
+        // Token was never consumed because validate_request rejected ../escape up front.
+        let resumed = opened
+            .read(crate::ReadRequest {
+                projections: vec![crate::ReadProjection::continue_from(
+                    token,
+                    crate::PageRequest { limit: 1, max_work: 64 },
+                )],
+                ..crate::ReadRequest::default()
+            })
+            .expect("resume after failed batch");
+        assert!(matches!(resumed.results[0], crate::ProjectionResult::Flat(_)));
+        opened.close().expect("close");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn budget_stopped_refresh_rejects_symlink_ancestry_before_observing_target() {
+        let outer = tempfile::tempdir().expect("outer");
+        let root = outer.path().join("root");
+        let outside = outer.path().join("outside");
+        std::fs::create_dir(&root).expect("mkdir root");
+        std::fs::create_dir(&outside).expect("mkdir outside");
+        std::fs::write(root.join("a.txt"), b"a").expect("write a");
+        std::fs::write(root.join("b.txt"), b"b").expect("write b");
+        std::fs::write(outside.join("secret.txt"), vec![b's'; 1_337]).expect("write secret");
+        std::os::unix::fs::symlink(&outside, root.join("link")).expect("symlink");
+
+        let opened = open_fixture(
+            &root,
+            OpenOptions {
+                budget: DiscoveryBudget { max_files: Some(1) },
+                ..OpenOptions::default()
+            },
+        )
+        .expect("open");
+        let settled = wait_until_settled(&opened);
+        assert_eq!(settled.phase, crate::LifecyclePhase::Stopped);
+        assert_eq!(settled.coverage, crate::Coverage::Partial(crate::CoverageReason::Budget));
+
+        let receipt = opened
+            .refresh(&[crate::EntryPath::parse_portable("link/secret.txt").expect("portable")])
+            .expect("refresh");
+        assert_eq!(receipt.accepted, Vec::<PathBuf>::new());
+        assert_eq!(receipt.rejected.len(), 1);
+        assert_eq!(receipt.rejected[0].reason, crate::RefreshRejection::UnsafeAncestry);
+        assert_eq!(receipt.work.files_visited, 0);
+        assert_eq!(receipt.work.bytes_visited, 0);
         opened.close().expect("close");
     }
 

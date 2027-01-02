@@ -6238,9 +6238,19 @@ fn reconcile_paths_target(
             report.rejected.push(reject(crate::RefreshRejection::NotAdmitted));
             continue;
         }
-        if forbid_expansion && refresh_may_expand(target, &path, &mut report.reconciliation.scan)? {
-            report.rejected.push(reject(crate::RefreshRejection::ResourceBudget));
-            continue;
+        if forbid_expansion {
+            match resolve_subtree_root(target, &path, config) {
+                Ok(_) => {}
+                Err(Error::SubtreeOutsideScanScope { .. }) => {
+                    report.rejected.push(reject(crate::RefreshRejection::UnsafeAncestry));
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+            if refresh_may_expand(target, &path, &mut report.reconciliation.scan)? {
+                report.rejected.push(reject(crate::RefreshRejection::ResourceBudget));
+                continue;
+            }
         }
         accepted.insert(path);
     }
@@ -8018,12 +8028,22 @@ pub(crate) fn normalize_subtree(path: &Path) -> Result<PathBuf> {
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
-            Component::Normal(part) => normalized.push(part),
+            Component::Normal(part) => {
+                if !crate::path_identity::is_valid_normal_component(part) {
+                    return Err(Error::PathEscapesRoot(path.to_path_buf()));
+                }
+                normalized.push(part);
+            }
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err(Error::PathEscapesRoot(path.to_path_buf()));
             }
         }
+    }
+    if normalized.has_root()
+        || !normalized.components().all(|component| matches!(component, Component::Normal(_)))
+    {
+        return Err(Error::PathEscapesRoot(path.to_path_buf()));
     }
     Ok(normalized)
 }

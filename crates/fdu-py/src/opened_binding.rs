@@ -68,9 +68,9 @@ fn opened_py_err(error: fdu_core::Error) -> PyErr {
         | fdu_core::Error::OpenedWorkerPanicked { .. }
         | fdu_core::Error::OpenedWorkerFailed { .. }
         | fdu_core::Error::OpenedWorkerSpawn { .. } => OpenedIndexError::new_err(error.to_string()),
-        fdu_core::Error::UnsupportedFlatSelection
-        | fdu_core::Error::TreeDepthZero
-        | fdu_core::Error::InvalidPortablePath { .. } => PyValueError::new_err(error.to_string()),
+        fdu_core::Error::UnsupportedFlatSelection | fdu_core::Error::TreeDepthZero => {
+            PyValueError::new_err(error.to_string())
+        }
         other => super::to_py_err(other),
     }
 }
@@ -438,6 +438,11 @@ fn parse_report(
 
 pub(super) fn parse_entry_path(value: &Bound<'_, PyAny>) -> PyResult<EntryPath> {
     if let Ok(dict) = value.cast::<PyDict>() {
+        if dict.len() != 1 {
+            return Err(PyValueError::new_err(
+                "entry path mapping must specify exactly one of \"portable\" or \"native\"",
+            ));
+        }
         let portable = dict.get_item("portable")?;
         let native = dict.get_item("native")?;
         return match (portable, native) {
@@ -455,7 +460,15 @@ pub(super) fn parse_entry_path(value: &Bound<'_, PyAny>) -> PyResult<EntryPath> 
     Ok(EntryPath::Native(value.extract::<PathBuf>()?))
 }
 
-fn parse_entry_paths(values: &Bound<'_, PyList>) -> PyResult<Vec<EntryPath>> {
+fn parse_entry_paths(
+    values: &Bound<'_, PyList>,
+    limit: usize,
+    limit_error: impl FnOnce(usize, usize) -> fdu_core::Error,
+) -> PyResult<Vec<EntryPath>> {
+    let attempted = values.len();
+    if attempted > limit {
+        return Err(opened_py_err(limit_error(attempted, limit)));
+    }
     values.iter().map(|value| parse_entry_path(&value)).collect()
 }
 
@@ -569,6 +582,13 @@ fn parse_projections(
     values: &Bound<'_, PyList>,
     types: Option<&Arc<fdu_core::classify::TypeRegistry>>,
 ) -> PyResult<Vec<ReadProjection>> {
+    let attempted = values.len();
+    if attempted > fdu_core::MAX_READ_PROJECTIONS {
+        return Err(opened_py_err(fdu_core::Error::ReadProjectionLimit {
+            attempted,
+            limit: fdu_core::MAX_READ_PROJECTIONS,
+        }));
+    }
     let now = SystemTime::now();
     values.iter().map(|value| parse_projection(value, types.cloned(), now)).collect()
 }
@@ -1476,14 +1496,18 @@ impl PyOpenedIndex {
         py: Python<'py>,
         paths: &Bound<'py, PyList>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let paths = parse_entry_paths(paths)?;
+        let paths = parse_entry_paths(paths, fdu_core::MAX_REFRESH_PATHS, |attempted, limit| {
+            fdu_core::Error::RefreshPathLimit { attempted, limit }
+        })?;
         let result = py.detach(move || self.inner.refresh(&paths)).map_err(opened_py_err)?;
         refresh_result_dict(py, &result)
     }
 
     /// Reorder pending discovery toward a bounded set of relative paths.
     fn prioritize(&self, py: Python<'_>, paths: &Bound<'_, PyList>) -> PyResult<()> {
-        let paths = parse_entry_paths(paths)?;
+        let paths = parse_entry_paths(paths, fdu_core::MAX_PRIORITY_PATHS, |attempted, limit| {
+            fdu_core::Error::PriorityPathLimit { attempted, limit }
+        })?;
         py.detach(move || self.inner.prioritize(&paths)).map_err(opened_py_err)
     }
 
@@ -1520,12 +1544,27 @@ fn parse_portable_path_prefix(value: &str) -> PyResult<String> {
     PortablePathPrefix::parse(value).map(|prefix| prefix.as_str().to_owned()).map_err(opened_py_err)
 }
 
+/// Decode a validated canonical portable path string back to its unique native relative path.
+#[pyfunction]
+fn decode_portable_path(value: &str) -> PyResult<PathBuf> {
+    PortablePath::parse(value).map(|portable| portable.to_native_path()).map_err(opened_py_err)
+}
+
+/// Encode a native relative path to its canonical portable path string.
+#[pyfunction]
+#[allow(clippy::needless_pass_by_value)]
+fn encode_portable_path(path: PathBuf) -> String {
+    PortablePath::from_native_path(&path).into_string()
+}
+
 /// Register the opened-root class, its typed native errors, and the engine's bounds.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyOpenedIndex>()?;
     module.add_class::<PyChangeCancel>()?;
     module.add_function(wrap_pyfunction!(parse_portable_path, module)?)?;
     module.add_function(wrap_pyfunction!(parse_portable_path_prefix, module)?)?;
+    module.add_function(wrap_pyfunction!(decode_portable_path, module)?)?;
+    module.add_function(wrap_pyfunction!(encode_portable_path, module)?)?;
     // Each bound under the engine's own name and value, so `fdu.opened` states them once
     // and a caller sizes requests from them instead of copying numbers (fdu-bosc).
     module.add("MAX_READ_PROJECTIONS", fdu_core::MAX_READ_PROJECTIONS)?;
