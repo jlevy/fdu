@@ -1110,6 +1110,21 @@ class Impact:
     ancestor_paths: tuple[PortablePath, ...]
     all_dirty: bool
 
+    @staticmethod
+    def is_subtree_prefix(prefix: PortablePath, path: PortablePath) -> bool:
+        """Whether ``path`` equals ``prefix`` or lies strictly beneath it in portable path order.
+
+        ``""`` covers every path; ``"src"`` covers ``"src"`` and ``"src/a"``, never ``"src-old"``.
+        """
+
+        p = str(prefix)
+        target = str(path)
+        if not p:
+            return True
+        return target == p or (
+            len(target) > len(p) and target.startswith(p) and target[len(p)] == "/"
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class ControlIdentity:

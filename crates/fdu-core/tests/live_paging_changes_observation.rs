@@ -12,9 +12,9 @@ use fdu_core::query::{Bound, Delivery, Filter, NamePredicate};
 use fdu_core::{
     CachePolicy, ChangeCancel, ChangeDetail, ChangeOutcome, ChangeRequest, ContinuePolicy,
     Coverage, EntryKind, EntryPath, EntryValue, Error, Impact, Knowledge, LifecyclePhase,
-    LimitedProjection, MAX_ANCESTOR_PATHS, MAX_CHANGED_PATHS, MAX_LOOKUP_PATHS,
+    LimitedProjection, MAX_ANCESTOR_PATHS, MAX_CHANGED_PATHS, MAX_CONTINUATIONS, MAX_LOOKUP_PATHS,
     MAX_REMOVED_SUBTREES, ObservationState, OpenOptions, OpenedIndex, PageRequest, PortablePath,
-    ProjectionRefusal, ProjectionResult, ReadProjection, ReadRequest, RowShape,
+    ProjectionRefusal, ProjectionResult, QueryLimit, ReadProjection, ReadRequest, RowShape,
 };
 
 fn open_and_wait(root: &Path, options: OpenOptions) -> OpenedIndex {
@@ -608,8 +608,6 @@ fn structured_impact_collapses_large_subtree_delete_and_converges_across_churn()
     );
     assert_eq!(receipt.impact.changed_paths, Vec::<PortablePath>::new());
     assert_eq!(receipt.impact.ancestor_paths, vec![PortablePath::parse("").expect("root")]);
-    // Conservative legacy helper escalates to None whenever removed_subtrees is non-empty.
-    assert!(receipt.impact.to_legacy_dirty_paths().is_none());
 
     let poll1 = opened
         .changes(ChangeRequest::new(cursor, Duration::ZERO).with_detail(ChangeDetail::Impact))
@@ -716,4 +714,329 @@ fn structured_impact_collapses_large_subtree_delete_and_converges_across_churn()
     assert!(limit_err.is_request_bound());
 
     opened.close().expect("close");
+}
+
+/// Review B1 (`Probe 2A` & `Probe 2B`) and Review A7: staged continuation commits keep the
+/// live `ContinuationTable` untouched until the entire multi-projection read succeeds, so
+/// failed reads never evict unrelated tokens at capacity and earlier projections cannot
+/// self-evict a later projection's valid `Continue` token in the same read.
+#[test]
+fn staged_continuations_never_evict_on_failed_read_or_self_evict_same_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for i in 0..4 {
+        std::fs::write(dir.path().join(format!("f{i}.txt")), b"payload").expect("write");
+    }
+    let opened = open_and_wait(dir.path(), OpenOptions::default());
+
+    let mint_flat = || {
+        let resp = opened
+            .read(ReadRequest {
+                projections: vec![ReadProjection::Flat {
+                    filter: Filter::default(),
+                    shape: RowShape::Compact,
+                    page: PageRequest { limit: 1, max_work: 64 },
+                }],
+                expected: None,
+            })
+            .expect("mint flat token");
+        let ProjectionResult::Flat(page) = &resp.results[0] else { panic!("flat page") };
+        page.next.expect("continuation token")
+    };
+
+    // Fill the continuation table to exact capacity (`MAX_CONTINUATIONS`).
+    let tokens: Vec<_> = (0..MAX_CONTINUATIONS).map(|_| mint_flat()).collect();
+    let oldest = tokens[0];
+    let second_oldest = tokens[1];
+
+    // Probe 2A (validation failure): failing read at capacity must NOT evict `oldest`.
+    let escape_err = opened
+        .read(ReadRequest {
+            projections: vec![
+                ReadProjection::Flat {
+                    filter: Filter::default(),
+                    shape: RowShape::Compact,
+                    page: PageRequest { limit: 1, max_work: 64 },
+                },
+                ReadProjection::lookup(EntryPath::native("../escape")),
+            ],
+            expected: None,
+        })
+        .expect_err("path escape fails request");
+    assert!(matches!(escape_err, Error::PathEscapesRoot(_)));
+
+    // Probe 2A (post-preflight failure): move version and fail on trailing `Continue(Fail)`,
+    // verifying `oldest` is STILL retained in the table and not evicted by projection 0.
+    std::fs::write(dir.path().join("bump.txt"), b"x").expect("bump");
+    opened.refresh(&[EntryPath::native("bump.txt")]).expect("refresh bump");
+    let stale_err = opened
+        .read(ReadRequest {
+            projections: vec![
+                ReadProjection::Flat {
+                    filter: Filter::default(),
+                    shape: RowShape::Compact,
+                    page: PageRequest { limit: 1, max_work: 64 },
+                },
+                ReadProjection::continue_with_policy(
+                    tokens[MAX_CONTINUATIONS - 1],
+                    PageRequest { limit: 1, max_work: 64 },
+                    ContinuePolicy::Fail,
+                ),
+            ],
+            expected: None,
+        })
+        .expect_err("stale Fail continuation fails request");
+    assert!(matches!(stale_err, Error::ContinuationStale { .. }));
+
+    // Probe 2B (same-read self-eviction): at capacity, `[Flat(limit=1), Continue(oldest, Resume)]`
+    // must NOT evict `oldest` before projection 1 consumes it.
+    let same_read = opened
+        .read(ReadRequest {
+            projections: vec![
+                ReadProjection::Flat {
+                    filter: Filter::default(),
+                    shape: RowShape::Compact,
+                    page: PageRequest { limit: 1, max_work: 64 },
+                },
+                ReadProjection::continue_with_policy(
+                    oldest,
+                    PageRequest { limit: 1, max_work: 64 },
+                    ContinuePolicy::Resume,
+                ),
+            ],
+            expected: None,
+        })
+        .expect("same-read Flat + Continue(oldest)");
+    assert!(matches!(same_read.results[0], ProjectionResult::Flat(_)));
+    assert!(
+        matches!(same_read.results[1], ProjectionResult::Flat(_)),
+        "oldest token must not be self-evicted: {:?}",
+        same_read.results[1]
+    );
+    // `tokens[MAX_CONTINUATIONS - 1]` was rolled back to the front of the eviction queue by
+    // `stale_err`, so committing two new tokens after consuming `oldest` evicts that rolled-back
+    // token while leaving `second_oldest` alive until the next net insertion.
+    let evicted = opened
+        .read(ReadRequest {
+            projections: vec![ReadProjection::continue_with_policy(
+                tokens[MAX_CONTINUATIONS - 1],
+                PageRequest { limit: 1, max_work: 64 },
+                ContinuePolicy::Resume,
+            )],
+            expected: None,
+        })
+        .expect("read rolled-back token");
+    assert!(matches!(
+        evicted.results[0],
+        ProjectionResult::Refused(ProjectionRefusal::ContinuationUnavailable)
+    ));
+    let still_alive = opened
+        .read(ReadRequest {
+            projections: vec![ReadProjection::continue_with_policy(
+                second_oldest,
+                PageRequest { limit: 1, max_work: 64 },
+                ContinuePolicy::Resume,
+            )],
+            expected: None,
+        })
+        .expect("read second_oldest");
+    assert!(matches!(still_alive.results[0], ProjectionResult::Flat(_)));
+
+    opened.close().expect("close");
+}
+
+/// Review A2, A3, and B2: unchanged depth-3+ `Tree` pages do not inflate work counts with
+/// redundant ancestor checks (`A2`), and `ContinuePolicy::Resume` enforces `rows_visited <= max_work`
+/// consistently across `collect_children` (`B2` Probe 1) and sibling advancement (`A3`).
+#[test]
+fn tree_resume_bounds_work_honestly_across_ignored_siblings_and_deep_levels() {
+    // Part 1 (A2): unchanged depth-3+ Tree paging must not re-check ancestors redundantly.
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for branch in ["a", "b"] {
+            let p = dir.path().join("r").join("m").join(branch);
+            std::fs::create_dir_all(&p).expect("mkdir");
+            std::fs::write(p.join("leaf.txt"), b"x").expect("write");
+        }
+        let opened = open_and_wait(dir.path(), OpenOptions::default());
+        let p1 = opened
+            .read(ReadRequest {
+                projections: vec![ReadProjection::tree(
+                    EntryPath::native(""),
+                    Bound::All,
+                    true,
+                    PageRequest { limit: 4, max_work: 64 },
+                )],
+                expected: None,
+            })
+            .expect("page 1");
+        let ProjectionResult::Tree(Knowledge::Present(page1)) = &p1.results[0] else {
+            panic!("tree page 1");
+        };
+        let p2 = opened
+            .read(ReadRequest {
+                projections: vec![ReadProjection::continue_with_policy(
+                    page1.next.expect("next"),
+                    PageRequest { limit: 4, max_work: 64 },
+                    ContinuePolicy::Fail,
+                )],
+                expected: None,
+            })
+            .expect("page 2");
+        assert!(
+            p2.work.rows_visited <= 8,
+            "unchanged depth-3 continuation must not inflate rows_visited: {:?}",
+            p2.work
+        );
+        opened.close().expect("close depth-3");
+    }
+
+    // Part 2 (A3): deleting the cursor child while `d000` stays alive ahead of 80 ignored
+    // sibling directories must stop within `max_work = 8` on `ContinuePolicy::Resume`.
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join(".gitignore"), "d0[0-8]*\n!d000/\n").expect("gitignore");
+        std::fs::create_dir(dir.path().join("d000")).expect("d000");
+        std::fs::write(dir.path().join("d000/a.txt"), b"a").expect("a");
+        std::fs::write(dir.path().join("d000/b.txt"), b"b").expect("b");
+        for i in 1..=80 {
+            let ig = dir.path().join(format!("d{i:03}"));
+            std::fs::create_dir(&ig).expect("ig");
+            std::fs::write(ig.join("x.txt"), b"x").expect("x");
+        }
+        std::fs::create_dir(dir.path().join("d999")).expect("d999");
+        std::fs::write(dir.path().join("d999/end.txt"), b"e").expect("e");
+
+        let opened = open_and_wait(dir.path(), OpenOptions::default());
+        // Page 1 (`include_ignored = false`, `limit = 4`): emits `.gitignore`, `d000`, `d999`,
+        // then `d000/a.txt`, stopping at `parent = d000, partition = Nondirectories, name = b.txt`.
+        let p1 = opened
+            .read(ReadRequest {
+                projections: vec![ReadProjection::tree(
+                    EntryPath::native(""),
+                    Bound::All,
+                    false,
+                    PageRequest { limit: 4, max_work: 200 },
+                )],
+                expected: None,
+            })
+            .expect("a3 page 1");
+        let ProjectionResult::Tree(Knowledge::Present(page1)) = &p1.results[0] else {
+            panic!("a3 tree 1");
+        };
+        let tok = page1.next.expect("a3 token");
+
+        std::fs::remove_file(dir.path().join("d000/b.txt")).expect("rm b.txt");
+        opened.refresh(&[EntryPath::native("d000/b.txt")]).expect("refresh rm");
+
+        let limited = opened
+            .read(ReadRequest {
+                projections: vec![ReadProjection::continue_with_policy(
+                    tok,
+                    PageRequest { limit: 4, max_work: 8 },
+                    ContinuePolicy::Resume,
+                )],
+                expected: None,
+            })
+            .expect("a3 limited");
+        let ProjectionResult::Limit(QueryLimit {
+            projection: LimitedProjection::Tree,
+            max_work,
+            rows_visited,
+        }) = limited.results[0]
+        else {
+            panic!("expected Tree QueryLimit, got {:?}", limited.results[0]);
+        };
+        assert_eq!(max_work, 8);
+        assert!(rows_visited <= max_work, "rows_visited ({rows_visited}) > max_work ({max_work})");
+
+        // Token was restored on Limit and succeeds with adequate budget.
+        let resumed = opened
+            .read(ReadRequest {
+                projections: vec![ReadProjection::continue_with_policy(
+                    tok,
+                    PageRequest { limit: 16, max_work: 200 },
+                    ContinuePolicy::Resume,
+                )],
+                expected: None,
+            })
+            .expect("a3 retry");
+        let ProjectionResult::Tree(Knowledge::Present(page2)) = &resumed.results[0] else {
+            panic!("a3 retry page: {:?}", resumed.results[0]);
+        };
+        assert!(page2.rows.iter().any(|r| r.portable_path.as_str() == "d999/end.txt"));
+        opened.close().expect("close a3");
+    }
+
+    // Part 3 (B2 Probe 1): `collect_children` skipping ignored children under `mixed_versions`
+    // while `rows.is_empty()` must never exceed `page.max_work`.
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join(".gitignore"), "a/d0[0-5]*\n!a/d000/\n").expect("gitignore");
+        std::fs::create_dir_all(dir.path().join("a/d000")).expect("d000");
+        std::fs::write(dir.path().join("a/d000/ok.txt"), b"ok").expect("ok");
+        for i in 1..=50 {
+            std::fs::create_dir(dir.path().join(format!("a/d{i:03}"))).expect("ig sub");
+        }
+        std::fs::create_dir(dir.path().join("b")).expect("b");
+        std::fs::write(dir.path().join("unrelated.txt"), b"u").expect("unrelated");
+
+        let opened = open_and_wait(dir.path(), OpenOptions::default());
+        // Page 1 emits `a`, `b`, `.gitignore`, `unrelated.txt`, `a/d000` (5 rows), stopping
+        // at `parent = a, name = d001, next_level_first = Some(a/d000)`.
+        let p1 = opened
+            .read(ReadRequest {
+                projections: vec![ReadProjection::tree(
+                    EntryPath::native(""),
+                    Bound::All,
+                    false,
+                    PageRequest { limit: 5, max_work: 200 },
+                )],
+                expected: None,
+            })
+            .expect("b2 page 1");
+        let ProjectionResult::Tree(Knowledge::Present(page1)) = &p1.results[0] else {
+            panic!("b2 tree 1");
+        };
+        let tok = page1.next.expect("b2 token");
+
+        std::fs::write(dir.path().join("unrelated.txt"), b"updated-unrelated").expect("touch");
+        opened.refresh(&[EntryPath::native("unrelated.txt")]).expect("refresh unrelated");
+
+        let limited = opened
+            .read(ReadRequest {
+                projections: vec![ReadProjection::continue_with_policy(
+                    tok,
+                    PageRequest { limit: 5, max_work: 8 },
+                    ContinuePolicy::Resume,
+                )],
+                expected: None,
+            })
+            .expect("b2 limited");
+        let ProjectionResult::Limit(QueryLimit {
+            projection: LimitedProjection::Tree,
+            max_work,
+            rows_visited,
+        }) = limited.results[0]
+        else {
+            panic!("expected Tree QueryLimit, got {:?}", limited.results[0]);
+        };
+        assert_eq!(max_work, 8);
+        assert!(rows_visited <= max_work, "rows_visited ({rows_visited}) > max_work ({max_work})");
+
+        let resumed = opened
+            .read(ReadRequest {
+                projections: vec![ReadProjection::continue_with_policy(
+                    tok,
+                    PageRequest { limit: 5, max_work: 100 },
+                    ContinuePolicy::Resume,
+                )],
+                expected: None,
+            })
+            .expect("b2 retry");
+        let ProjectionResult::Tree(Knowledge::Present(page2)) = &resumed.results[0] else {
+            panic!("b2 retry page: {:?}", resumed.results[0]);
+        };
+        assert!(page2.rows.iter().any(|r| r.portable_path.as_str() == "a/d000/ok.txt"));
+        opened.close().expect("close b2");
+    }
 }

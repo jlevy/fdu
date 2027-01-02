@@ -586,7 +586,13 @@ impl OpenedIndex {
         let begin = {
             let has_observer =
                 self.state.observer.lock().map_err(|_| Error::OpenedLifecyclePoisoned)?.is_some();
-            if has_observer {
+            let has_pending_unavailable = self
+                .state
+                .init_observation_unavailable
+                .lock()
+                .map_err(|_| Error::OpenedLifecyclePoisoned)?
+                .is_some();
+            if has_observer || has_pending_unavailable {
                 DiscoveryTransition::BeginWithObservation(crate::ObservationState::Starting)
             } else {
                 DiscoveryTransition::Begin
@@ -1693,13 +1699,7 @@ const MAX_HANDOFF_RECONCILIATION_ATTEMPTS: usize = 3;
 
 #[cfg(feature = "watch")]
 fn is_recoverable_observation_error(error: &Error) -> bool {
-    matches!(
-        error,
-        Error::Io { .. }
-            | Error::WatchStopped
-            | Error::WatchWorkerPanicked
-            | Error::ObservationHandoffIncomplete
-    )
+    matches!(error, Error::Io { .. } | Error::WatchStopped | Error::ObservationHandoffIncomplete)
 }
 
 #[cfg(feature = "watch")]
@@ -2316,6 +2316,16 @@ impl TestControls {
             .as_ref()
             .expect("scripted observer installed")
             .stop();
+    }
+
+    #[cfg(feature = "watch")]
+    fn panic_observation_backend(&self) {
+        self.scripted_observer
+            .lock()
+            .expect("scripted observer lock")
+            .as_ref()
+            .expect("scripted observer installed")
+            .panic_worker();
     }
 
     #[cfg(feature = "watch")]
@@ -9289,6 +9299,28 @@ mod tests {
             state.observation,
             crate::ObservationState::Unavailable { reason: crate::IssueKind::ObservationGap }
         );
+        // Stepping from Clock(0) one commit at a time never reports `Disabled` at Clock(1) (`A6`).
+        let head = opened.read(crate::ReadRequest::default()).expect("head");
+        let zero = crate::EngineVersion { sequence: crate::Clock::ZERO, ..head.version };
+        let step1 = opened
+            .changes(
+                crate::ChangeRequest::new(zero, std::time::Duration::ZERO)
+                    .with_max_commits(std::num::NonZeroU32::new(1).expect("nonzero")),
+            )
+            .expect("step 1");
+        assert_eq!(step1.version.sequence, crate::Clock(1));
+        assert_eq!(step1.state.observation, crate::ObservationState::Starting);
+        let step2 = opened
+            .changes(
+                crate::ChangeRequest::new(step1.cursor, std::time::Duration::ZERO)
+                    .with_max_commits(std::num::NonZeroU32::new(1).expect("nonzero")),
+            )
+            .expect("step 2");
+        assert_eq!(step2.version.sequence, crate::Clock(2));
+        assert_eq!(
+            step2.state.observation,
+            crate::ObservationState::Unavailable { reason: crate::IssueKind::ObservationGap }
+        );
         let issues = opened.state.index.issues().expect("issues");
         assert!(issues.iter().any(|issue| issue.kind == crate::IssueKind::ObservationGap));
 
@@ -9513,6 +9545,48 @@ mod tests {
                 })
             ),
             "{err:?}"
+        );
+    }
+
+    /// A panicked `fdu-watch` background worker is fatal, never degraded to recoverable
+    /// `Ready`: the root enters `LifecyclePhase::Failed` and `close()` surfaces the panic (`A1`, `B3`).
+    #[cfg(feature = "watch")]
+    #[test]
+    fn watch_worker_panic_is_fatal_and_surfaces_on_close() {
+        assert!(!is_recoverable_observation_error(&Error::WatchWorkerPanicked));
+
+        let root = tempfile::tempdir().expect("temp root");
+        let scripts = tempfile::tempdir().expect("scripts");
+        std::fs::write(root.path().join("seed.txt"), b"seed").expect("seed");
+        let script = scripts.path().join("events.script");
+        std::fs::write(&script, b"").expect("script");
+
+        let controls = Arc::new(TestControls::default());
+        let opened = OpenedIndex::open_for_test(
+            root.path(),
+            scripted_options(&script),
+            Arc::clone(&controls),
+        )
+        .expect("open scripted");
+        let _ = wait_until_phase(&opened, crate::LifecyclePhase::Watching);
+
+        controls.panic_observation_backend();
+        wait_for_worker_exit(&opened, "observation");
+
+        let after = opened.read(crate::ReadRequest::default()).expect("read after watch panic");
+        assert_eq!(after.state.phase, crate::LifecyclePhase::Failed);
+        assert_eq!(
+            after.state.observation,
+            crate::ObservationState::Unavailable { reason: crate::IssueKind::ProviderFailure }
+        );
+        let close_err = opened.close().expect_err("close must surface watch worker panic");
+        assert!(
+            matches!(
+                &close_err,
+                Error::OpenedWorkerFailed { worker, source }
+                    if *worker == "observation" && matches!(source.as_ref(), Error::WatchWorkerPanicked)
+            ),
+            "{close_err:?}"
         );
     }
 }

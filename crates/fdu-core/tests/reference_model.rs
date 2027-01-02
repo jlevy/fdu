@@ -741,6 +741,7 @@ fn model_impact(changes: &[EffectiveChange], state: &[StateTransition]) -> Impac
     let mut removed_subtrees = BTreeSet::new();
     let mut changed_paths = BTreeSet::new();
     let mut ancestor_paths = BTreeSet::new();
+    let mut invalidated = Vec::new();
     let mut all_dirty = false;
     let escalate = |removed: &mut BTreeSet<PortablePath>,
                     changed: &mut BTreeSet<PortablePath>,
@@ -751,7 +752,12 @@ fn model_impact(changes: &[EffectiveChange], state: &[StateTransition]) -> Impac
         ancestors.clear();
         *all_dirty = true;
     };
-    for change in changes {
+    let last_dir_remove_idx = changes
+        .iter()
+        .rposition(|c| matches!(c, EffectiveChange::Removed { kind: EntryKind::Dir, .. }));
+    let last_remove_idx =
+        changes.iter().rposition(|c| matches!(c, EffectiveChange::Removed { .. }));
+    for (idx, change) in changes.iter().enumerate() {
         match change {
             EffectiveChange::Inserted { .. } | EffectiveChange::Removed { .. } => {
                 domains.extend([
@@ -786,24 +792,10 @@ fn model_impact(changes: &[EffectiveChange], state: &[StateTransition]) -> Impac
         match change {
             EffectiveChange::Removed { .. } => {
                 model_insert_removed(&mut removed_subtrees, portable.clone());
-                if removed_subtrees.len() > EXPECTED_DIRTY_PATH_LIMIT {
-                    escalate(
-                        &mut removed_subtrees,
-                        &mut changed_paths,
-                        &mut ancestor_paths,
-                        &mut all_dirty,
-                    );
-                    continue;
-                }
                 changed_paths.retain(|p| !Impact::is_subtree_prefix(&portable, p));
-                ancestor_paths.retain(|p| !Impact::is_subtree_prefix(&portable, p));
-                if !model_insert_strict_ancestors(
-                    change.path(),
-                    &changed_paths,
-                    Some(&removed_subtrees),
-                    &mut ancestor_paths,
-                    EXPECTED_DIRTY_PATH_LIMIT,
-                ) {
+                if last_dir_remove_idx.is_none_or(|last| idx >= last)
+                    && removed_subtrees.len() > EXPECTED_DIRTY_PATH_LIMIT
+                {
                     escalate(
                         &mut removed_subtrees,
                         &mut changed_paths,
@@ -817,24 +809,10 @@ fn model_impact(changes: &[EffectiveChange], state: &[StateTransition]) -> Impac
             | EffectiveChange::Reclassified { .. }
             | EffectiveChange::ControlUpdated { .. }
             | EffectiveChange::ControlRefusalUpdated { .. } => {
-                ancestor_paths.remove(&portable);
                 changed_paths.insert(portable);
-                if changed_paths.len() > EXPECTED_DIRTY_PATH_LIMIT {
-                    escalate(
-                        &mut removed_subtrees,
-                        &mut changed_paths,
-                        &mut ancestor_paths,
-                        &mut all_dirty,
-                    );
-                    continue;
-                }
-                if !model_insert_strict_ancestors(
-                    change.path(),
-                    &changed_paths,
-                    None,
-                    &mut ancestor_paths,
-                    EXPECTED_DIRTY_PATH_LIMIT,
-                ) {
+                if last_remove_idx.is_none_or(|last| idx >= last)
+                    && changed_paths.len() > EXPECTED_DIRTY_PATH_LIMIT
+                {
                     escalate(
                         &mut removed_subtrees,
                         &mut changed_paths,
@@ -844,34 +822,86 @@ fn model_impact(changes: &[EffectiveChange], state: &[StateTransition]) -> Impac
                 }
             }
             EffectiveChange::Invalidated { .. } => {
-                if !changed_paths.contains(&portable)
-                    && !model_covered_by_removed(&removed_subtrees, &portable)
-                {
-                    ancestor_paths.insert(portable);
-                    if ancestor_paths.len() > EXPECTED_DIRTY_PATH_LIMIT {
-                        escalate(
-                            &mut removed_subtrees,
-                            &mut changed_paths,
-                            &mut ancestor_paths,
-                            &mut all_dirty,
-                        );
-                        continue;
-                    }
-                }
-                if !model_insert_strict_ancestors(
-                    change.path(),
-                    &changed_paths,
-                    Some(&removed_subtrees),
+                invalidated.push((change.path(), portable));
+            }
+        }
+    }
+    if !all_dirty
+        && (removed_subtrees.len() > EXPECTED_DIRTY_PATH_LIMIT
+            || changed_paths.len() > EXPECTED_DIRTY_PATH_LIMIT)
+    {
+        escalate(&mut removed_subtrees, &mut changed_paths, &mut ancestor_paths, &mut all_dirty);
+    }
+    if !all_dirty {
+        for removed in &removed_subtrees {
+            let native = removed.to_native_path();
+            if !model_insert_strict_ancestors(
+                &native,
+                &changed_paths,
+                Some(&removed_subtrees),
+                &mut ancestor_paths,
+                EXPECTED_DIRTY_PATH_LIMIT,
+            ) {
+                escalate(
+                    &mut removed_subtrees,
+                    &mut changed_paths,
                     &mut ancestor_paths,
-                    EXPECTED_DIRTY_PATH_LIMIT,
-                ) {
+                    &mut all_dirty,
+                );
+                break;
+            }
+        }
+    }
+    if !all_dirty {
+        for changed in &changed_paths {
+            let native = changed.to_native_path();
+            if !model_insert_strict_ancestors(
+                &native,
+                &changed_paths,
+                None,
+                &mut ancestor_paths,
+                EXPECTED_DIRTY_PATH_LIMIT,
+            ) {
+                escalate(
+                    &mut removed_subtrees,
+                    &mut changed_paths,
+                    &mut ancestor_paths,
+                    &mut all_dirty,
+                );
+                break;
+            }
+        }
+    }
+    if !all_dirty {
+        for (path, portable) in invalidated {
+            if !changed_paths.contains(&portable)
+                && !model_covered_by_removed(&removed_subtrees, &portable)
+            {
+                ancestor_paths.insert(portable);
+                if ancestor_paths.len() > EXPECTED_DIRTY_PATH_LIMIT {
                     escalate(
                         &mut removed_subtrees,
                         &mut changed_paths,
                         &mut ancestor_paths,
                         &mut all_dirty,
                     );
+                    break;
                 }
+            }
+            if !model_insert_strict_ancestors(
+                path,
+                &changed_paths,
+                Some(&removed_subtrees),
+                &mut ancestor_paths,
+                EXPECTED_DIRTY_PATH_LIMIT,
+            ) {
+                escalate(
+                    &mut removed_subtrees,
+                    &mut changed_paths,
+                    &mut ancestor_paths,
+                    &mut all_dirty,
+                );
+                break;
             }
         }
     }
