@@ -97,17 +97,17 @@ geometry map) and aggregates live telemetry (`displayListHits`, `displayListMiss
 
 #### `DisplayList` (`vizdoc-ir/1`)
 
-**Responsibility:** Compiles a document lazily once into an immutable, monotonic array
-of typed `DocBlock`s covering lines `1..N`, elevated `MetaField[]` entries, and a
-`Float32Array` `LineIndex` of cumulative base heights.
-When full text has not yet decompressed or fetched, `buildDisplayList` synthesizes a
-coarse fallback `DisplayList` from optional summary fields (`doc`, `syms`, `dat`) with
+**Responsibility:** Compiles a document lazily once into a read-only, monotonic array of
+typed `DocBlock`s covering lines `1..N`, elevated `MetaField[]` entries, and a
+`Float32Array` `LineIndex` of cumulative base heights (treat the returned `DisplayList`
+and its `blocks` array as read-only when shared through `VizDocRegistry`). When full
+text has not yet decompressed or fetched, `buildDisplayList` synthesizes a coarse
+fallback `DisplayList` from optional summary fields (`doc`, `syms`, `dat`) with
 `complete: false` and upgrades cleanly once raw text arrives.
 
-**Interfaces:** `buildDisplayList(docDesc, rawText)` returns an immutable object
-exposing `lineToY(line, zoom)`, `yToLine(y, zoom)`, and
-`findBlockRangeForY(y0, y1, zoom)`, each executing in `O(log B)` via binary search over
-`blocks` or `lineIndex`.
+**Interfaces:** `buildDisplayList(docDesc, rawText)` returns a `DisplayList` exposing
+`lineToY(line, zoom)`, `yToLine(y, zoom)`, and `findBlockRangeForY(y0, y1, zoom)`, each
+executing in `O(log B)` via binary search over `blocks` or `lineIndex`.
 
 #### `LodPolicy` and `ElementRule`
 
@@ -129,14 +129,14 @@ eviction or `clearPool`/`clearAll`/`dispose` call so both Chromium and WebKit re
 GPU surfaces promptly.
 
 **Interfaces:** `createSurfaceBudget(limits)` returns
-`{ get, put, delete, clearPool, clearAll, dispose, stats }`.
+`{ get, has, put, delete, clearPool, clearAll, dispose, stats, caps }`.
 
 #### Scale Renderers (`L0` through `L4`)
 
 | Scale | Width / Zoom | Surface | Cache Key and Ceiling | Role |
 | --- | --- | --- | --- | --- |
 | **`L0: Mark`** | `< 28 px` | Host Canvas2D | Stateless; `0` bytes | Whole-repo glyphs, strata bricks, scatter points |
-| **`L1: Card`** | `36–130 px` | `CardAtlas` (`1024×1024` pages) | `(docId, complete, mipStep, w, h, lodHash, themeKey, accent)`; `<= 64 MiB` | Contact-sheet cards (Plate 02) and stratigraphic bricks (Plate 05) |
+| **`L1: Card`** | `36–130 px` | `CardAtlas` (`1024×1024` pages) | Caller-supplied `cardKey` (typically `(docId, complete, mipStep, w, h, lodHash, themeKey, accent)`); `<= 64 MiB` | Contact-sheet cards (Plate 02) and stratigraphic bricks (Plate 05) |
 | **`L2: FitStrip`** | `130–200 px` | Offscreen bitmap and `LineWindow` overlay | `(docId, complete, contentStamp, w, h, dpr, lodHash, themeKey, accent)`; `<= 8 MiB` | Anchored hover thumbnails and Reader overview rail |
 | **`L3: TileRibbon`** | `180–460 px` (`15%–85%`) | Sticky viewport `<canvas>` over virtual spacer blitting `512 CSS px` `RetinaTile`s | `(scopePrefix, docId, complete, contentStamp, tileCssW, zoomBucket, tileIdx, lodHash, themeKey, accent)`; `<= 16` tiles, `<= 24 MiB` | Lossless scrollable, zoomable intermediate document view |
 | **`L4: DomReader`** | `>= 520 px` | Native HTML DOM | `~128`-line `DomSection`s (`content-visibility: auto`); `TextChunk`s `<= 65,536` UTF-16 units; `SYNTAX_HIGHLIGHT_MAX_BYTES = 256 KiB` | Full reading, `⌘F` find-in-page, selection, copy, print |

@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
@@ -23,19 +24,22 @@ if str(SCRIPTS_DIR) not in sys.path:
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from atomic_write import write_text_atomic  # noqa: E402
-import build_atlas  # noqa: E402
-import extract_mathlib4  # noqa: E402
+if TYPE_CHECKING:
+    import os
 
+    from . import build_atlas, extract_mathlib4
 
-def build_font_css(fonts_dir: Path | None) -> tuple[str, str]:
-    resolved = build_atlas.discover_fonts_dir(fonts_dir)
-    if resolved is None:
-        return "", "system font stack"
-    css = build_atlas.build_embedded_font_css(resolved)
-    if not css:
-        return "", "system font stack"
-    return css, f"embedded fonts from {resolved.name}/"
+    def write_text_atomic(
+        path: str | os.PathLike[str],
+        data: str,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+    ) -> None: ...
+else:
+    import build_atlas
+    import extract_mathlib4
+    from atomic_write import write_text_atomic
 
 
 MATHLIB_EXTRA_CSS = """
@@ -189,8 +193,8 @@ __EXTRA_CSS__
   </div>
 </div>
 
-<div id="reader-bg" class="reader-bg" role="dialog" aria-modal="true">
-  <div id="reader-card" class="reader-card">
+<div id="reader-bg" class="reader-bg">
+  <div id="reader-card" class="reader-card" role="dialog" aria-modal="true" aria-label="Full Lean 4 file content reader">
     <div class="reader-head">
       <div style="min-width:0">
         <div class="reader-title-row">
@@ -219,6 +223,7 @@ __EXTRA_CSS__
         </div>
         <div id="reader-fit-wrap" class="reader-minimap-wrap" style="display:none">
           <canvas id="reader-fit-canvas"></canvas>
+          <div class="reader-minimap-vp" id="reader-fit-vp"></div>
         </div>
         <div id="reader-ribbon-host" class="reader-ribbon-host" title="Scrollable virtualized 512px Retina TileRibbon · Click to jump"></div>
       </aside>
@@ -256,7 +261,9 @@ def build_mathlib4_atlas(
         if mathlib_repo is None:
             raise ValueError("Provide either --data-json or --mathlib-repo")
         data_json_path = out_path.parent / "mathlib4-data.json"
-        extract_mathlib4.extract_mathlib4(mathlib_repo, data_json_path, max_embed_files=max_embed_files)
+        extract_mathlib4.extract_mathlib4(
+            mathlib_repo, data_json_path, max_embed_files=max_embed_files
+        )
 
     raw_data = data_json_path.read_text(encoding="utf-8")
     # Validate JSON parses cleanly before embedding
@@ -268,9 +275,17 @@ def build_mathlib4_atlas(
         raise ValueError(f"Invalid base64 characters in content archive: {arch_path.name}")
     content_gz_b64 = _guard_inline_asset("script", content_gz_b64, "content archive")
 
-    fonts_css, font_desc = build_font_css(fonts_dir)
+    resolved_fonts = build_atlas.discover_fonts_dir(fonts_dir)
+    fonts_css = build_atlas.build_embedded_font_css(resolved_fonts)
+    font_desc = (
+        f"embedded fonts from {resolved_fonts.name}/"
+        if fonts_css and resolved_fonts is not None
+        else "system font stack"
+    )
     fonts_css = _guard_inline_asset("style", fonts_css, "embedded fonts css")
-    base_css = _guard_inline_asset("style", (HERE / "atlas.css").read_text(encoding="utf-8"), "atlas.css")
+    base_css = _guard_inline_asset(
+        "style", (HERE / "atlas.css").read_text(encoding="utf-8"), "atlas.css"
+    )
     extra_css = _guard_inline_asset("style", MATHLIB_EXTRA_CSS, "mathlib extra css")
 
     js_files = [
@@ -296,39 +311,68 @@ def build_mathlib4_atlas(
         "__CONTENT_GZ_B64__": content_gz_b64,
         "__JS_BUNDLE__": js_bundle,
     }
+    for tok in replacements:
+        if HTML_TEMPLATE.count(tok) != 1:
+            raise ValueError(f"Expected template placeholder {tok} exactly once")
+
     token_re = re.compile("|".join(re.escape(k) for k in replacements))
     html = token_re.sub(lambda m: replacements[m.group(0)], HTML_TEMPLATE)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    write_text_atomic(out_path, html)
+    write_text_atomic(out_path, html, encoding="utf-8")
     print(
-        f"Mathlib4 Atlas built: {out_path} ({len(html) / 1024:.1f} KiB raw, "
-        f"data {len(raw_data) / 1024:.1f} KiB, gz {len(content_gz_b64) / 1024:.1f} KiB b64, {font_desc})"
+        f"Mathlib4 Atlas built: {out_path} ({len(html.encode('utf-8')) / 1024:.1f} KiB raw, "
+        f"data {len(raw_data.encode('utf-8')) / 1024:.1f} KiB, "
+        f"gz {len(content_gz_b64) / 1024:.1f} KiB b64, {font_desc})"
     )
     return out_path
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Build standalone offline Mathlib4 Code River & Multi-Granularity Atlas HTML.")
-    parser.add_argument("--data-json", type=Path, default=None, help="Pre-extracted mathlib4-data.json path.")
-    parser.add_argument("--mathlib-repo", type=Path, default=None, help="Path to local leanprover-community/mathlib4 checkout.")
-    parser.add_argument("--out", type=Path, default=HERE / "dist" / "mathlib4-atlas.html", help="Output standalone HTML path.")
-    parser.add_argument("--fonts-dir", type=Path, default=None, help="Optional directory containing Source Sans 3 & PT Serif WOFF2 files.")
-    parser.add_argument("--max-embed", type=int, default=180, help="Max flagship .lean source files to embed gzipped.")
-    args = parser.parse_args()
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Build standalone offline Mathlib4 Code River & Multi-Granularity Atlas HTML."
+    )
+    parser.add_argument(
+        "--data-json", type=Path, default=None, help="Pre-extracted mathlib4-data.json path."
+    )
+    parser.add_argument(
+        "--mathlib-repo",
+        type=Path,
+        default=None,
+        help="Path to local leanprover-community/mathlib4 checkout.",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=HERE / "dist" / "mathlib4-atlas.html",
+        help="Output standalone HTML path.",
+    )
+    parser.add_argument(
+        "--fonts-dir",
+        type=Path,
+        default=None,
+        help="Optional directory containing Source Sans 3 & PT Serif WOFF2 files.",
+    )
+    parser.add_argument(
+        "--max-embed",
+        type=int,
+        default=180,
+        help="Max flagship .lean source files to embed gzipped.",
+    )
+    args = parser.parse_args(argv)
 
-    fonts_dir = args.fonts_dir
-    if fonts_dir is None and os.environ.get("ATLAS_FONTS_DIR"):
-        fonts_dir = Path(os.environ["ATLAS_FONTS_DIR"])
+    if args.data_json is None and args.mathlib_repo is None:
+        parser.error("Provide either --data-json or --mathlib-repo")
 
     build_mathlib4_atlas(
         out_path=args.out,
         data_json_path=args.data_json,
         mathlib_repo=args.mathlib_repo,
-        fonts_dir=fonts_dir,
+        fonts_dir=args.fonts_dir,
         max_embed_files=args.max_embed,
     )
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

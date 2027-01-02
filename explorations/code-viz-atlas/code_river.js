@@ -25,6 +25,44 @@
       .replace(/'/g, "&#39;");
   }
 
+  const VALID_RIVER_MODES = new Set(["silhouette", "wiggle", "stacked", "normalized"]);
+
+  function normalizeMode(mode) {
+    return typeof mode === "string" && VALID_RIVER_MODES.has(mode) ? mode : "silhouette";
+  }
+
+  const RE_HEX_COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+  const NUM_PCT = "[-+]?(?:\\d+\\.?\\d*|\\.\\d+)%?";
+  const HUE_TOK = "[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:deg|rad|grad|turn)?";
+  const RE_RGB_COMMA = new RegExp(`^rgba?\\(\\s*${NUM_PCT}\\s*,\\s*${NUM_PCT}\\s*,\\s*${NUM_PCT}(?:\\s*,\\s*${NUM_PCT})?\\s*\\)$`, "i");
+  const RE_RGB_SPACE = new RegExp(`^rgba?\\(\\s*${NUM_PCT}\\s+${NUM_PCT}\\s+${NUM_PCT}(?:\\s*\\/\\s*${NUM_PCT})?\\s*\\)$`, "i");
+  const RE_HSL_COMMA = new RegExp(`^hsla?\\(\\s*${HUE_TOK}\\s*,\\s*${NUM_PCT}\\s*,\\s*${NUM_PCT}(?:\\s*,\\s*${NUM_PCT})?\\s*\\)$`, "i");
+  const RE_HSL_SPACE = new RegExp(`^hsla?\\(\\s*${HUE_TOK}\\s+${NUM_PCT}\\s+${NUM_PCT}(?:\\s*\\/\\s*${NUM_PCT})?\\s*\\)$`, "i");
+  const RE_OKLCH = new RegExp(`^oklch\\(\\s*${NUM_PCT}\\s+${NUM_PCT}\\s+${HUE_TOK}(?:\\s*\\/\\s*${NUM_PCT})?\\s*\\)$`, "i");
+
+  function safeCssColor(col, fallback) {
+    const fb = typeof fallback === "string" && fallback ? fallback : "#64748b";
+    if (typeof col !== "string") return fb;
+    const s = col.trim();
+    if (!s || s.length > 64 || /[\r\n;{}'"`\\<>]/.test(s)) return fb;
+    if (
+      RE_HEX_COLOR.test(s) ||
+      RE_RGB_COMMA.test(s) ||
+      RE_RGB_SPACE.test(s) ||
+      RE_HSL_COMMA.test(s) ||
+      RE_HSL_SPACE.test(s) ||
+      RE_OKLCH.test(s)
+    ) {
+      return s;
+    }
+    return fb;
+  }
+
+  function safeNonNegNum(raw) {
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+
   function hexA(hex, alpha) {
     const h = String(hex || "#64748b").replace("#", "");
     const full = h.length === 3 ? h[0] + h[0] + h[1] + h[1] + h[2] + h[2] : h;
@@ -34,10 +72,11 @@
   }
 
   function fmtK(n) {
-    if (n >= 1e6) return (n / 1e6).toFixed(2) + "M";
-    if (n >= 1e4) return (n / 1e3).toFixed(1) + "k";
-    if (n >= 1e3) return (n / 1e3).toFixed(2) + "k";
-    return String(Math.round(n));
+    const v = Number.isFinite(n) ? n : 0;
+    if (v >= 1e6) return (v / 1e6).toFixed(2) + "M";
+    if (v >= 1e4) return (v / 1e3).toFixed(1) + "k";
+    if (v >= 1e3) return (v / 1e3).toFixed(2) + "k";
+    return String(Math.round(v));
   }
 
   function fitText(ctx, text, maxW) {
@@ -59,17 +98,22 @@
   // series: [{ id, label, color, dark?, values: number[] }]
   // mode: "silhouette" | "wiggle" | "stacked" | "normalized"
   function computeRiverLayout(series, mode) {
-    const S = Array.isArray(series) ? series.length : 0;
-    const N = S > 0 && Array.isArray(series[0].values) ? series[0].values.length : 0;
+    const m = normalizeMode(mode);
+    const validSeries = Array.isArray(series) ? series.filter((sr) => sr && typeof sr === "object") : [];
+    const S = validSeries.length;
+    let N = 0;
+    for (let s = 0; s < S; s++) {
+      const src = validSeries[s].values;
+      if (Array.isArray(src) && src.length > N) N = src.length;
+    }
     if (S === 0 || N === 0) {
-      return { S: 0, N: 0, y0: [], y1: [], totals: [], minY: 0, maxY: 1, mode: mode || "silhouette" };
+      return { S: 0, N: 0, y0: [], y1: [], totals: [], minY: 0, maxY: 1, mode: m };
     }
 
-    const m = mode || "silhouette";
-    const vals = series.map((sr) => {
+    const vals = validSeries.map((sr) => {
       const out = new Float64Array(N);
-      const src = sr.values || [];
-      for (let t = 0; t < N; t++) out[t] = Math.max(0, Number(src[t]) || 0);
+      const src = Array.isArray(sr.values) ? sr.values : [];
+      for (let t = 0; t < N; t++) out[t] = safeNonNegNum(src[t]);
       return out;
     });
 
@@ -198,9 +242,10 @@
     const surfaceCol = pal.surface || (isDark ? "#1f232d" : "#ffffff");
     const accentCol = pal.accent || (isDark ? "#75b3ef" : "#0969da");
 
-    const series = config.series || [];
-    const labels = config.labels || [];
-    const mode = config.mode || "silhouette";
+    const rawSeries = Array.isArray(config.series) ? config.series : [];
+    const series = rawSeries.filter((sr) => sr && typeof sr === "object");
+    const labels = Array.isArray(config.labels) ? config.labels : [];
+    const mode = normalizeMode(config.mode);
     const unit = config.unit || "";
     const ov = config.overlays || {};
 
@@ -209,18 +254,29 @@
 
     const hasPrBars = !!(ov.prBars && Array.isArray(ov.prBars.values) && ov.prBars.values.length === N);
     const hasMilestones = !!(ov.milestones && ov.milestones.length > 0);
-    const padL = config.padL != null ? config.padL : 14;
-    const padR = config.padR != null ? config.padR : 14;
-    const padT = config.padT != null ? config.padT : (hasMilestones ? 38 : 22);
-    const prBandH = hasPrBars ? 46 : 0;
-    const padB = (config.padB != null ? config.padB : 24) + prBandH;
+    const rectX = Number.isFinite(rect && rect.x) ? rect.x : 0;
+    const rectY = Number.isFinite(rect && rect.y) ? rect.y : 0;
+    const rectW = Number.isFinite(rect && rect.w) ? Math.max(0, rect.w) : 0;
+    const rectH = Number.isFinite(rect && rect.h) ? Math.max(0, rect.h) : 0;
 
-    const rx = rect.x + padL;
-    const ry = rect.y + padT;
-    const rw = Math.max(40, rect.w - padL - padR);
-    const rh = Math.max(40, rect.h - padT - padB);
+    const rawPadL = config.padL != null ? config.padL : 14;
+    const rawPadR = config.padR != null ? config.padR : 14;
+    const rawPadT = config.padT != null ? config.padT : (hasMilestones ? 38 : 22);
+    const rawPrBandH = hasPrBars ? 46 : 0;
+    const rawPadB = (config.padB != null ? config.padB : 24) + rawPrBandH;
 
-    if (S === 0 || N === 0) {
+    const padL = Math.min(rawPadL, rectW * 0.25);
+    const padR = Math.min(rawPadR, rectW * 0.25);
+    const padT = Math.min(rawPadT, rectH * 0.35);
+    const padB = Math.min(rawPadB, rectH * 0.45);
+    const prBandH = hasPrBars ? Math.min(rawPrBandH, Math.max(0, padB - 6)) : 0;
+
+    const rx = rectX + padL;
+    const ry = rectY + padT;
+    const rw = Math.max(1, rectW - padL - padR);
+    const rh = Math.max(1, rectH - padT - padB);
+
+    if (S === 0 || N === 0 || rectW <= 2 || rectH <= 2) {
       return {
         layout,
         plotRect: { x: rx, y: ry, w: rw, h: rh },
@@ -320,53 +376,71 @@
         const isDim = (soloId != null && !isSolo) || (soloId == null && hovS != null && hovS !== s);
         const fontPx = Math.min(12.5, Math.max(8.5, bestH * 0.38));
         ctx.font = `700 ${fontPx.toFixed(1)}px ${fontSans}`;
-        const labelVal =
-          config.labelValueMode === "sum"
-            ? sr.values.reduce((acc, v) => acc + (Number(v) || 0), 0)
-            : (sr.values[N - 1] || 0);
+        const srVals = Array.isArray(sr.values) ? sr.values : [];
+        let labelVal = 0;
+        if (config.labelValueMode === "sum") {
+          for (let t = 0; t < srVals.length; t++) labelVal += safeNonNegNum(srVals[t]);
+        } else {
+          labelVal = safeNonNegNum(srVals[N - 1]);
+        }
         const tag = bestH >= 24 ? `${sr.label} (${fmtK(labelVal)})` : (sr.short || sr.label);
-        const lx = Math.max(rx + 42, Math.min(rx + rw - 64, xs[bestT]));
+        const minLx = rx + Math.min(42, rw * 0.5);
+        const maxLx = rx + Math.max(rw * 0.5, rw - 64);
+        const lx = Math.max(minLx, Math.min(maxLx, xs[bestT]));
         const ly = (topYs[bestT] + botYs[bestT]) * 0.5;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.globalAlpha = isDim ? 0.3 : 0.96;
-        // Subtle halo for high-contrast legibility over any OKLCH stream hue
-        ctx.strokeStyle = isDark ? "rgba(15,23,42,0.75)" : "rgba(255,255,255,0.82)";
-        ctx.lineWidth = 2.6;
-        ctx.lineJoin = "round";
-        ctx.strokeText(fitText(ctx, tag, rw * 0.32), lx, ly);
-        ctx.fillStyle = isDark ? "#f8fafc" : "#0f172a";
-        ctx.fillText(fitText(ctx, tag, rw * 0.32), lx, ly);
-        ctx.globalAlpha = 1;
+        const fittedTag = fitText(ctx, tag, rw * 0.32);
+        if (fittedTag) {
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.globalAlpha = isDim ? 0.3 : 0.96;
+          // Subtle halo for high-contrast legibility over any OKLCH stream hue
+          ctx.strokeStyle = isDark ? "rgba(15,23,42,0.75)" : "rgba(255,255,255,0.82)";
+          ctx.lineWidth = 2.6;
+          ctx.lineJoin = "round";
+          ctx.strokeText(fittedTag, lx, ly);
+          ctx.fillStyle = isDark ? "#f8fafc" : "#0f172a";
+          ctx.fillText(fittedTag, lx, ly);
+          ctx.globalAlpha = 1;
+        }
       }
     }
 
     // 4. Composable Overlay A: Cross-Stream Dependency Current Arcs (optional!)
     if (ov.currents && ov.currents.length > 0 && S >= 2) {
       const anchorT = Math.floor(N * 0.84);
-      const maxW = Math.max(1, ...ov.currents.map((c) => c.weight || 1));
+      let maxW = 1;
+      for (let i = 0; i < ov.currents.length; i++) {
+        const w = Number(ov.currents[i] && ov.currents[i].weight);
+        if (Number.isFinite(w) && w > maxW) maxW = w;
+      }
       for (const cur of ov.currents) {
-        if (cur.fromIdx < 0 || cur.fromIdx >= S || cur.toIdx < 0 || cur.toIdx >= S) continue;
+        if (!cur || cur.fromIdx < 0 || cur.fromIdx >= S || cur.toIdx < 0 || cur.toIdx >= S) continue;
         const yA = (screenY0[cur.fromIdx][anchorT] + screenY1[cur.fromIdx][anchorT]) * 0.5;
         const yB = (screenY0[cur.toIdx][anchorT] + screenY1[cur.toIdx][anchorT]) * 0.5;
         const xA = xs[anchorT];
         const pull = Math.min(72, 18 + Math.abs(yB - yA) * 0.35);
         const col = isDark && series[cur.fromIdx].dark ? series[cur.fromIdx].dark : series[cur.fromIdx].color;
+        const cw = Number(cur.weight);
+        const safeW = Number.isFinite(cw) && cw > 0 ? cw : 1;
         ctx.beginPath();
         ctx.moveTo(xA, yA);
         ctx.quadraticCurveTo(xA + pull, (yA + yB) * 0.5, xA, yB);
         ctx.strokeStyle = hexA(col, 0.42);
-        ctx.lineWidth = Math.max(1, (cur.weight / maxW) * 4.5);
+        ctx.lineWidth = Math.max(1, (safeW / maxW) * 4.5);
         ctx.stroke();
       }
     }
 
     // 5. Composable Overlay B: PR Merge Velocity Histogram Band below the river!
-    if (hasPrBars) {
+    if (hasPrBars && prBandH > 10) {
       const prY0 = ry + rh + 6;
-      const prH = prBandH - 10;
+      const prH = Math.max(2, prBandH - 10);
       const prVals = ov.prBars.values;
-      const maxPr = Math.max(1, ...prVals);
+      let maxPr = 1;
+      for (let t = 0; t < N; t++) {
+        const v = Number(prVals[t]);
+        if (Number.isFinite(v) && v > maxPr) maxPr = v;
+      }
       const barW = Math.max(2, (rw / Math.max(1, N)) * 0.72);
       const prCol = ov.prBars.color || accentCol;
 
@@ -378,7 +452,8 @@
       ctx.stroke();
 
       for (let t = 0; t < N; t++) {
-        const bh = Math.max(1, (prVals[t] / maxPr) * prH);
+        const safePv = safeNonNegNum(prVals[t]);
+        const bh = Math.max(1, (safePv / maxPr) * prH);
         const isHovT = config.hoverBucket === t;
         ctx.fillStyle = hexA(prCol, isHovT ? 0.95 : 0.42);
         ctx.fillRect(xs[t] - barW * 0.5, prY0 + prH - bh, barW, bh);
@@ -523,18 +598,36 @@
         // Check shockwave diamond beacons first!
         for (const sh of shockHits) {
           if (Math.hypot(mx - sh.x, my - sh.y) <= 8) {
-            const filesCnt = Number(sh.sw.files != null ? sh.sw.files : sh.sw.mag || 0);
-            const swTitle = sh.sw.title || sh.sw.detail || sh.sw.label || "Major refactoring PR";
+            const rawFiles = Number(sh.sw.files != null ? sh.sw.files : sh.sw.mag != null ? sh.sw.mag : 0);
+            const filesCnt = Number.isFinite(rawFiles) ? rawFiles : 0;
+            const swTitle = String(sh.sw.title || sh.sw.detail || sh.sw.label || "Major refactoring PR");
+            const swMonth = String(sh.sw.month || labels[sh.sw.idx] || "");
+            const swCol = safeCssColor(sh.sw.color || "#dc2626", "#dc2626");
+            const swPrRaw = hasPrBars && ov.prBars.values[sh.sw.idx] != null ? Number(ov.prBars.values[sh.sw.idx]) : null;
+            const swPrVal = swPrRaw !== null ? (Number.isFinite(swPrRaw) ? swPrRaw : 0) : null;
             return {
               id: `${encId}:sw:${sh.sw.idx}`,
               bucketIdx: sh.sw.idx,
               seriesIdx: null,
               scrubT: N > 1 ? sh.sw.idx / (N - 1) : 1,
               anchor: { x: sh.x - 8, y: sh.y - 8, w: 16, h: 16 },
+              structuredTip: {
+                bucketIdx: sh.sw.idx,
+                label: swMonth,
+                total: totals[sh.sw.idx] || 0,
+                rows: [],
+                prValue: swPrVal,
+                shockwave: {
+                  idx: sh.sw.idx,
+                  month: swMonth,
+                  files: filesCnt,
+                  title: swTitle,
+                },
+              },
               tip: {
-                title: `Refactoring Shockwave · ${sh.sw.month || labels[sh.sw.idx] || ""}`,
+                title: `Refactoring Shockwave · ${swMonth}`,
                 path: `${filesCnt.toLocaleString()} .lean files touched in a single PR`,
-                html: `<span style="color:#dc2626;font-weight:700">◆</span> ${escHtml(swTitle)}`,
+                html: `<span style="color:${swCol};font-weight:700">◆</span> ${escHtml(swTitle)}`,
               },
             };
           }
@@ -555,23 +648,47 @@
         }
 
         const tot = totals[t] || 0;
-        const rows = series
-          .map((sr, si) => ({ sr, si, v: sr.values[t] || 0 }))
+        const rankedRows = series
+          .map((sr, si) => ({
+            sr,
+            si,
+            v: safeNonNegNum(Array.isArray(sr.values) ? sr.values[t] : 0),
+          }))
           .filter((r) => r.v > 0)
           .sort((a, b) => b.v - a.v)
-          .slice(0, 8)
+          .slice(0, 8);
+
+        const structuredRows = rankedRows.map((r) => {
+          const pctVal = tot > 0 ? (r.v / tot) * 100 : 0;
+          const col = safeCssColor(isDark && r.sr.dark ? r.sr.dark : r.sr.color, "#64748b");
+          return {
+            id: r.sr.id != null ? String(r.sr.id) : String(r.si),
+            label: String(r.sr.label != null ? r.sr.label : ""),
+            color: col,
+            value: r.v,
+            pct: Number(pctVal.toFixed(1)),
+            isHovered: r.si === hitS,
+          };
+        });
+
+        const rows = structuredRows
           .map((r) => {
-            const pct = tot > 0 ? ((r.v / tot) * 100).toFixed(1) : "0.0";
-            const col = isDark && r.sr.dark ? r.sr.dark : r.sr.color;
-            const bold = r.si === hitS ? "font-weight:800;text-decoration:underline" : "";
-            return `<div style="display:flex;justify-content:space-between;gap:10px;${bold}"><span><span style="color:${escHtml(col)}">■</span> ${escHtml(r.sr.label)}</span><span style="font-variant-numeric:tabular-nums"><b>${r.v.toLocaleString()}</b> (${pct}%)</span></div>`;
+            const pctStr = r.pct.toFixed(1);
+            const bold = r.isHovered ? "font-weight:800;text-decoration:underline" : "";
+            return `<div style="display:flex;justify-content:space-between;gap:10px;${bold}"><span><span style="color:${r.color}">■</span> ${escHtml(r.label)}</span><span style="font-variant-numeric:tabular-nums"><b>${r.value.toLocaleString()}</b> (${pctStr}%)</span></div>`;
           })
           .join("");
 
-        const prNote =
+        const prValNum =
           hasPrBars && ov.prBars.values[t] != null
-            ? `<div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--border-subtle)">${escHtml(ov.prBars.label || "Merged PRs")} in ${escHtml(labels[t] || "")}: <b>${Number(ov.prBars.values[t]).toLocaleString()}</b></div>`
+            ? (Number.isFinite(Number(ov.prBars.values[t])) ? Number(ov.prBars.values[t]) : 0)
+            : null;
+        const prNote =
+          prValNum !== null
+            ? `<div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--border-subtle)">${escHtml(ov.prBars.label || "Merged PRs")} in ${escHtml(labels[t] || "")}: <b>${prValNum.toLocaleString()}</b></div>`
             : "";
+
+        const bucketLabel = String(labels[t] || `Slice #${t + 1}`);
 
         return {
           id: `${encId}:t:${t}:s:${hitS != null ? hitS : -1}`,
@@ -580,8 +697,16 @@
           seriesId: hitS != null ? series[hitS].id : null,
           scrubT: N > 1 ? t / (N - 1) : 1,
           anchor: { x: xs[t] - 6, y: ry, w: 12, h: rh + prBandH },
+          structuredTip: {
+            bucketIdx: t,
+            label: bucketLabel,
+            total: tot,
+            rows: structuredRows,
+            prValue: prValNum,
+            shockwave: null,
+          },
           tip: {
-            title: `${labels[t] || `Slice #${t + 1}`}${hitS != null ? ` · ${series[hitS].label}` : ""}`,
+            title: `${bucketLabel}${hitS != null ? ` · ${series[hitS].label}` : ""}`,
             path: `Total: ${tot.toLocaleString()}${unit ? " " + unit : ""} · Click a stream to solo, drag to scrub`,
             html: `${rows}${prNote}`,
           },
@@ -592,20 +717,25 @@
 
   // Compact Mini Code River sparkline (used inside Plate M4 Small Multiples cards!)
   function drawMiniRiver(ctx, rect, values, color, isDark) {
-    if (!values || values.length < 2) return;
+    if (!ctx || !rect || !values || values.length < 2) return;
+    const { x, y, w, h } = rect;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+      return;
+    }
     const N = values.length;
     let maxV = 1;
     for (let i = 0; i < N; i++) {
-      if (values[i] > maxV) maxV = values[i];
+      const v = Number(values[i]);
+      if (Number.isFinite(v) && v > maxV) maxV = v;
     }
-    const { x, y, w, h } = rect;
     const xs = new Float64Array(N);
     const topYs = new Float64Array(N);
     const botYs = new Float64Array(N);
     const midY = y + h * 0.5;
     for (let i = 0; i < N; i++) {
       xs[i] = x + (i / (N - 1)) * w;
-      const half = Math.max(0.6, (values[i] / maxV) * (h * 0.46));
+      const safeV = safeNonNegNum(values[i]);
+      const half = Math.max(0.6, (safeV / maxV) * (h * 0.46));
       topYs[i] = midY - half;
       botYs[i] = midY + half;
     }
@@ -627,6 +757,7 @@
   }
 
   const CodeRiver = {
+    safeCssColor,
     computeRiverLayout,
     renderRiver,
     drawMiniRiver,
@@ -635,7 +766,7 @@
   if (typeof module !== "undefined" && module.exports) {
     module.exports = CodeRiver;
   }
-  if (global && typeof global === "object") {
-    global.CodeRiver = CodeRiver;
+  if (typeof window !== "undefined") {
+    window.CodeRiver = CodeRiver;
   }
 })(typeof globalThis !== "undefined" ? globalThis : typeof window !== "undefined" ? window : this);

@@ -128,12 +128,24 @@
     }),
   });
 
+  function fnv1aHash(str) {
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h.toString(36);
+  }
+
   function resolveDevicePixelRatio(explicitDpr) {
-    if (typeof explicitDpr === "number" && explicitDpr > 0) {
+    if (typeof explicitDpr === "number" && Number.isFinite(explicitDpr) && explicitDpr > 0) {
       return Math.min(3, Math.max(1, explicitDpr));
     }
-    const raw = typeof global.devicePixelRatio === "number" ? global.devicePixelRatio : 1;
-    return Math.min(3, Math.max(1, raw || 1));
+    const raw =
+      typeof global.devicePixelRatio === "number" && Number.isFinite(global.devicePixelRatio)
+        ? global.devicePixelRatio
+        : 1;
+    return Math.min(3, Math.max(1, raw > 0 ? raw : 1));
   }
 
   function createLodPolicy(presetOrOpt, explicitDpr) {
@@ -151,10 +163,18 @@
       if (presetOrOpt.rules && typeof presetOrOpt.rules === "object") {
         customOverrides = presetOrOpt.rules;
       }
-      if (typeof presetOrOpt.rampPhysPx === "number" && presetOrOpt.rampPhysPx > 0) {
+      if (
+        typeof presetOrOpt.rampPhysPx === "number" &&
+        Number.isFinite(presetOrOpt.rampPhysPx) &&
+        presetOrOpt.rampPhysPx > 0
+      ) {
         rampOverride = presetOrOpt.rampPhysPx;
       }
-      if (typeof presetOrOpt.minLinePitchPx === "number" && presetOrOpt.minLinePitchPx > 0) {
+      if (
+        typeof presetOrOpt.minLinePitchPx === "number" &&
+        Number.isFinite(presetOrOpt.minLinePitchPx) &&
+        presetOrOpt.minLinePitchPx > 0
+      ) {
         pitchOverride = presetOrOpt.minLinePitchPx;
       }
     }
@@ -173,18 +193,45 @@
       const k = ELEMENT_CLASSES[i];
       const br = base.rules[k];
       const ov = customOverrides && customOverrides[k];
-      const sketchPhysPx = ov && typeof ov.sketchPhysPx === "number" ? Math.max(0.5, ov.sketchPhysPx) : br.sketchPhysPx;
-      const textPhysPx = ov && typeof ov.textPhysPx === "number" ? Math.max(sketchPhysPx, ov.textPhysPx) : br.textPhysPx;
+      const sketchPhysPx =
+        ov && typeof ov.sketchPhysPx === "number" && Number.isFinite(ov.sketchPhysPx)
+          ? Math.max(0.5, ov.sketchPhysPx)
+          : br.sketchPhysPx;
+      const rawText =
+        ov && typeof ov.textPhysPx === "number" && Number.isFinite(ov.textPhysPx)
+          ? ov.textPhysPx
+          : br.textPhysPx;
+      const textPhysPx = Math.max(sketchPhysPx, rawText);
       rules[k] = { sketchPhysPx, textPhysPx };
     }
 
-    let cachedHash = null;
+    function safeDpr() {
+      return resolveDevicePixelRatio(policy.dpr);
+    }
+
+    function safeRamp() {
+      return typeof policy.rampPhysPx === "number" && Number.isFinite(policy.rampPhysPx) && policy.rampPhysPx > 0
+        ? policy.rampPhysPx
+        : base.rampPhysPx;
+    }
+
+    function safePitch() {
+      return typeof policy.minLinePitchPx === "number" &&
+        Number.isFinite(policy.minLinePitchPx) &&
+        policy.minLinePitchPx > 0
+        ? policy.minLinePitchPx
+        : base.minLinePitchPx;
+    }
+
     function computeHash() {
-      const parts = [presetKey, dpr.toFixed(2), rampPhysPx.toFixed(2), minLinePitchPx.toFixed(2)];
+      const parts = [presetKey, safeDpr().toFixed(2), safeRamp().toFixed(2), safePitch().toFixed(2)];
       for (let i = 0; i < ELEMENT_CLASSES.length; i++) {
         const k = ELEMENT_CLASSES[i];
         const r = rules[k];
-        parts.push(`${r.sketchPhysPx.toFixed(2)}:${r.textPhysPx.toFixed(2)}`);
+        const br = base.rules[k];
+        const sk = Number.isFinite(r.sketchPhysPx) ? Math.max(0.5, r.sketchPhysPx) : br.sketchPhysPx;
+        const tx = Number.isFinite(r.textPhysPx) ? Math.max(sk, r.textPhysPx) : Math.max(sk, br.textPhysPx);
+        parts.push(`${sk.toFixed(2)}:${tx.toFixed(2)}`);
       }
       return parts.join("|");
     }
@@ -198,16 +245,17 @@
       rules,
 
       resolve(elementClass, cssFontPx, zoom) {
-        const z = typeof zoom === "number" && zoom > 0 ? zoom : 1;
+        const z = typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
         const rule = rules[elementClass] || rules.prose;
-        const physPx = Math.max(0, (cssFontPx || 0) * z * policy.dpr);
+        const fontPx = typeof cssFontPx === "number" && Number.isFinite(cssFontPx) && cssFontPx > 0 ? cssFontPx : 0;
+        const physPx = Math.max(0, fontPx * z * safeDpr());
         if (physPx < rule.sketchPhysPx) {
           return { mode: "omit", textAlpha: 0, sketchAlpha: 0, physPx };
         }
         if (physPx < rule.textPhysPx) {
           return { mode: "sketch", textAlpha: 0, sketchAlpha: 1, physPx };
         }
-        const ramp = Math.max(0.01, policy.rampPhysPx);
+        const ramp = Math.max(0.01, safeRamp());
         if (physPx < rule.textPhysPx + ramp) {
           const t = (physPx - rule.textPhysPx) / ramp;
           return { mode: "blend", textAlpha: t, sketchAlpha: 1 - t, physPx };
@@ -218,10 +266,16 @@
       setRule(elementClass, patch) {
         if (!rules[elementClass] || !patch) return policy;
         const cur = rules[elementClass];
-        const nextSketch = typeof patch.sketchPhysPx === "number" ? Math.max(0.5, patch.sketchPhysPx) : cur.sketchPhysPx;
-        const nextText = typeof patch.textPhysPx === "number" ? Math.max(nextSketch, patch.textPhysPx) : cur.textPhysPx;
+        const nextSketch =
+          typeof patch.sketchPhysPx === "number" && Number.isFinite(patch.sketchPhysPx)
+            ? Math.max(0.5, patch.sketchPhysPx)
+            : cur.sketchPhysPx;
+        const rawNextText =
+          typeof patch.textPhysPx === "number" && Number.isFinite(patch.textPhysPx)
+            ? patch.textPhysPx
+            : cur.textPhysPx;
+        const nextText = Math.max(nextSketch, rawNextText);
         rules[elementClass] = { sketchPhysPx: nextSketch, textPhysPx: nextText };
-        cachedHash = null;
         return policy;
       },
 
@@ -235,10 +289,10 @@
           {
             preset: (patch && patch.preset) || presetKey,
             rules: merged,
-            rampPhysPx: patch && patch.rampPhysPx != null ? patch.rampPhysPx : policy.rampPhysPx,
-            minLinePitchPx: patch && patch.minLinePitchPx != null ? patch.minLinePitchPx : policy.minLinePitchPx,
+            rampPhysPx: patch && patch.rampPhysPx != null ? patch.rampPhysPx : safeRamp(),
+            minLinePitchPx: patch && patch.minLinePitchPx != null ? patch.minLinePitchPx : safePitch(),
           },
-          patch && patch.dpr != null ? patch.dpr : policy.dpr
+          patch && patch.dpr != null ? patch.dpr : safeDpr()
         );
       },
 
@@ -250,16 +304,15 @@
         }
         return {
           preset: presetKey,
-          dpr: policy.dpr,
-          rampPhysPx: policy.rampPhysPx,
-          minLinePitchPx: policy.minLinePitchPx,
+          dpr: safeDpr(),
+          rampPhysPx: safeRamp(),
+          minLinePitchPx: safePitch(),
           rules: rulesCopy,
         };
       },
 
       hash() {
-        if (!cachedHash) cachedHash = computeHash();
-        return cachedHash;
+        return computeHash();
       },
     };
 
@@ -444,7 +497,7 @@
     return {
       caps: Object.freeze({ ...caps }),
 
-      put(poolName, key, surface, bytes, onEvict) {
+      put(poolName, key, surface, bytes, onEvict, meta) {
         const p = getPool(poolName);
         const sz = Math.max(0, Math.round(bytes || 0));
         if (p.entries.has(key)) {
@@ -456,7 +509,7 @@
           return false;
         }
         enforceCap(poolName, sz);
-        p.entries.set(key, { key, surface, bytes: sz, onEvict: onEvict || null });
+        p.entries.set(key, { key, surface, bytes: sz, onEvict: onEvict || null, meta: meta !== undefined ? meta : null });
         p.bytes += sz;
         return true;
       },
@@ -469,6 +522,12 @@
         p.entries.delete(key);
         p.entries.set(key, rec);
         return rec.surface;
+      },
+
+      getMeta(poolName, key) {
+        const p = getPool(poolName);
+        const rec = p.entries.get(key);
+        return rec ? rec.meta : null;
       },
 
       has(poolName, key) {
@@ -555,9 +614,9 @@
     if (!trimmed) return [0, TINT.PLAIN, false, ""];
     const indent = raw.length - trimmed.length;
     let depth = leanState ? leanState.blockCommentDepth : 0;
-    let inStr = false;
+    let inStr = !!(leanState && leanState.inString);
     let escaped = false;
-    let sawCodeToken = false;
+    let sawCodeToken = inStr;
     let codeOut = "";
 
     for (let i = 0; i < trimmed.length; i++) {
@@ -616,7 +675,10 @@
       codeOut += ch;
     }
 
-    if (leanState) leanState.blockCommentDepth = depth;
+    if (leanState) {
+      leanState.blockCommentDepth = depth;
+      leanState.inString = inStr;
+    }
     const codeTrim = codeOut.trim();
     if (!codeTrim) {
       return [indent, sawCodeToken ? TINT.PLAIN : TINT.COMMENT, false, trimmed];
@@ -741,9 +803,13 @@
     }
 
     let inCode = false;
+    let codeFenceChar = "";
+    let codeFenceLen = 0;
     let codeLang = "";
     let codeL0 = 1;
     let codeLines = [];
+
+    let inHtmlComment = false;
 
     let paraL0 = 0;
     let paraLines = [];
@@ -857,16 +923,15 @@
       const ln = idx + 1;
       const t = raw.trim();
 
-      if (t.startsWith("```") || t.startsWith("~~~")) {
-        if (!inCode) {
-          flushAll(ln - 1);
-          flushSpacer(ln - 1);
-          inCode = true;
-          codeL0 = ln;
-          codeLang = t.slice(3).trim().toLowerCase() || "code";
-          codeLines = [];
-        } else {
+      if (inCode) {
+        const isCloseFence =
+          t.length >= codeFenceLen &&
+          t[0] === codeFenceChar &&
+          (codeFenceChar === "`" ? /^`+$/.test(t) : /^~+$/.test(t));
+        if (isCloseFence) {
           inCode = false;
+          codeFenceChar = "";
+          codeFenceLen = 0;
           if (codeLang === "mermaid") {
             stats.images++;
             blocks.push({
@@ -881,7 +946,7 @@
             });
           } else {
             stats.codeBlocks++;
-            const fenceLeanState = { blockCommentDepth: 0 };
+            const fenceLeanState = { blockCommentDepth: 0, inString: false };
             const classified = codeLines.map((cl) => classifyCodeLine(cl, codeLang, fenceLeanState));
             blocks.push({
               kind: "code_fence",
@@ -896,18 +961,44 @@
           }
           codeLines = [];
           codeLang = "";
+        } else {
+          codeLines.push(raw);
         }
         continue;
       }
 
-      if (inCode) {
-        codeLines.push(raw);
+      if (inHtmlComment) {
+        flushAll(ln - 1);
+        if (spacerL0 === 0) spacerL0 = ln;
+        if (t.includes("-->")) inHtmlComment = false;
         continue;
       }
 
-      if (!t || (t.startsWith("<!--") && t.endsWith("-->"))) {
+      const openFenceMatch = t.match(/^(`{3,})([^`]*)$/) || t.match(/^(~{3,})(.*)$/);
+      if (openFenceMatch) {
+        flushAll(ln - 1);
+        flushSpacer(ln - 1);
+        inCode = true;
+        codeFenceChar = openFenceMatch[1][0];
+        codeFenceLen = openFenceMatch[1].length;
+        codeL0 = ln;
+        const infoTrim = openFenceMatch[2].trim();
+        const firstTok = infoTrim ? infoTrim.split(/\s+/)[0] : "";
+        codeLang = firstTok.toLowerCase() || "code";
+        codeLines = [];
+        continue;
+      }
+
+      if (!t) {
         flushAll(ln - 1);
         if (spacerL0 === 0) spacerL0 = ln;
+        continue;
+      }
+
+      if (t.startsWith("<!--")) {
+        flushAll(ln - 1);
+        if (spacerL0 === 0) spacerL0 = ln;
+        if (t.indexOf("-->", 4) < 0) inHtmlComment = true;
         continue;
       }
 
@@ -919,14 +1010,15 @@
         continue;
       }
 
-      const hm = t.match(/^(#{1,4})\s+(.+)$/);
+      const hm = t.match(/^(#{1,6})\s+(.+)$/);
       if (hm) {
         flushAll(ln - 1);
         const lvl = hm[1].length;
+        const kindLvl = Math.min(4, lvl);
         const txt = cleanMdText(hm[2]);
         stats.headings++;
         blocks.push({
-          kind: `h${lvl}`,
+          kind: `h${kindLvl}`,
           level: lvl,
           l0: ln,
           l1: ln,
@@ -988,22 +1080,32 @@
     flushAll(n);
     flushSpacer(n);
     if (inCode) {
-      stats.codeBlocks++;
-      blocks.push({
-        kind: codeLang === "mermaid" ? "diagram" : "code_fence",
-        l0: codeL0,
-        l1: n,
-        weight: codeLang === "mermaid" ? 7 : 4,
-        lang: codeLang || "code",
-        lines: codeLang === "mermaid"
-          ? codeLines
-          : (() => {
-              const fenceLeanState = { blockCommentDepth: 0 };
-              return codeLines.map((cl) => classifyCodeLine(cl, codeLang, fenceLeanState));
-            })(),
-        text: codeLines[0] ? codeLines[0].trim() : codeLang,
-        baseH: Math.max(20, Math.max(1, codeLines.length) * 12.5 + 10),
-      });
+      if (codeLang === "mermaid") {
+        stats.images++;
+        blocks.push({
+          kind: "diagram",
+          l0: codeL0,
+          l1: n,
+          weight: 7,
+          lang: "mermaid",
+          text: "mermaid diagram",
+          lines: codeLines,
+          baseH: Math.max(36, Math.min(120, 26 + codeLines.length * 6)),
+        });
+      } else {
+        stats.codeBlocks++;
+        const fenceLeanState = { blockCommentDepth: 0, inString: false };
+        blocks.push({
+          kind: "code_fence",
+          l0: codeL0,
+          l1: n,
+          weight: 4,
+          lang: codeLang || "code",
+          lines: codeLines.map((cl) => classifyCodeLine(cl, codeLang, fenceLeanState)),
+          text: codeLines[0] ? codeLines[0].trim() : codeLang,
+          baseH: Math.max(20, Math.max(1, codeLines.length) * 12.5 + 10),
+        });
+      }
     }
 
     return { blocks, metaFields, stats };
@@ -1014,7 +1116,7 @@
     const blocks = [];
     const metaFields = [];
     const stats = { headings: 0, tables: 0, codeBlocks: 0, images: 0, symbols: 0, alerts: 0 };
-    const leanState = { blockCommentDepth: 0 };
+    const leanState = { blockCommentDepth: 0, inString: false };
 
     for (let start = 0; start < n; start += CODE_RUN_BLOCK_LINES) {
       const end = Math.min(n, start + CODE_RUN_BLOCK_LINES);
@@ -1184,17 +1286,11 @@
   }
 
   function computeContentStamp(docDesc, rawText) {
-    const hasRaw = typeof rawText === "string" && rawText.length > 0;
+    const hasRaw = typeof rawText === "string";
     const explicitStamp = docDesc && docDesc.contentStamp != null ? String(docDesc.contentStamp) : null;
     if (explicitStamp) return `${hasRaw ? "full" : "coarse"}:${explicitStamp}`;
     if (!hasRaw) return `coarse:${(docDesc && docDesc.loc) || 0}`;
-    const len = rawText.length;
-    let h = 2166136261 >>> 0;
-    for (let i = 0; i < len; i++) {
-      h ^= rawText.charCodeAt(i);
-      h = Math.imul(h, 16777619) >>> 0;
-    }
-    return `full:${len}:${h.toString(36)}`;
+    return `full:${rawText.length}:${fnv1aHash(rawText)}`;
   }
 
   function buildDisplayList(docDesc, rawText, precomputedStamp) {
@@ -1202,7 +1298,7 @@
     const desc = docDesc || {};
     const kind = inferDocKind(desc);
     const ft = String(desc.ft || (kind === "doc" ? "markdown" : kind)).toLowerCase();
-    const hasRaw = typeof rawText === "string" && rawText.length > 0;
+    const hasRaw = typeof rawText === "string";
     const contentStamp = precomputedStamp != null ? String(precomputedStamp) : computeContentStamp(desc, rawText);
 
     let parsed;
@@ -1210,7 +1306,7 @@
     let byteLen;
 
     if (hasRaw) {
-      const normalized = rawText.indexOf("\r") >= 0 ? rawText.replace(/\r\n/g, "\n") : rawText;
+      const normalized = rawText.indexOf("\r") >= 0 ? rawText.replace(/\r\n?/g, "\n") : rawText;
       const rawLines = normalized.split("\n");
       totalLines = Math.max(1, rawLines.length);
       byteLen = rawText.length;
@@ -1296,9 +1392,9 @@
 
       // O(log B) block slice intersecting [y0, y1] at zoom (for virtualized TileRibbon)
       findBlockRangeForY(y0, y1, zoom) {
-        const z = typeof zoom === "number" && zoom > 0 ? zoom : 1;
+        const z = typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
         const n = blocks.length;
-        if (n === 0) return [0, -1];
+        if (n === 0 || y1 <= 0 || y0 >= totalBaseH * z || y1 < y0) return [0, -1];
         const by0 = Math.max(0, y0 / z);
         const by1 = Math.max(by0, y1 / z);
 
@@ -1365,7 +1461,10 @@
   // preferring newline boundaries and keeping grapheme clusters & UTF-16 surrogate pairs intact.
   function splitTextChunks(text, maxCodeUnits) {
     const s = String(text || "");
-    const maxLen = Math.max(1024, maxCodeUnits || TEXT_NODE_MAX_LENGTH);
+    const maxLen =
+      typeof maxCodeUnits === "number" && Number.isFinite(maxCodeUnits) && maxCodeUnits > 0
+        ? Math.max(2, Math.floor(maxCodeUnits))
+        : TEXT_NODE_MAX_LENGTH;
     if (s.length <= maxLen) return [s];
 
     const segmenter = getGraphemeSegmenter();
@@ -1497,9 +1596,9 @@
 
   function resolveTheme(pal) {
     const isDark = !!(pal && pal.isDark);
-    return {
+    const resolved = {
       isDark,
-      themeKey: isDark ? "dark" : "light",
+      themeKey: "",
       fontSans: (pal && pal.fontSans) || 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
       fontSerif: (pal && pal.fontSerif) || '"PT Serif", Georgia, serif',
       fontMono: (pal && pal.fontMono) || 'ui-monospace, "SF Mono", Menlo, monospace',
@@ -1526,6 +1625,27 @@
             ? ["#c8d0dc", "#7c8899", "#b99ff5", "#81bbf2", "#f1807d", "#81bbf2", "#ff7064"]
             : ["#2d3748", "#6b7685", "#6b35b6", "#245d8f", "#b92733", "#1e5686", "#dc2828"],
     };
+    const sig = [
+      isDark ? "d" : "l",
+      resolved.fontSans,
+      resolved.fontSerif,
+      resolved.fontMono,
+      resolved.surface,
+      resolved.bg,
+      resolved.border,
+      resolved.borderStrong,
+      resolved.text,
+      resolved.textMeta,
+      resolved.textMuted,
+      resolved.accent,
+      resolved.statusError,
+      resolved.ftMdBg,
+      resolved.ftMdBorder,
+      resolved.codeBg,
+      resolved.tintColors.slice(0, 7).join(","),
+    ].join("\0");
+    resolved.themeKey = `${isDark ? "dark" : "light"}:${fnv1aHash(sig)}`;
+    return resolved;
   }
 
   function formatCompact(n) {
@@ -1553,7 +1673,8 @@
   // ---------------------------------------------------------------------------
   function createCardAtlas(budget, telemetry, opts) {
     const pageSize = Math.max(256, Math.min(2048, (opts && opts.pageSize) || 1024));
-    const frameBudgetMs = opts && typeof opts.frameBudgetMs === "number" ? Math.max(0, opts.frameBudgetMs) : 6.0;
+    const rawBudget = opts && typeof opts.frameBudgetMs === "number" ? opts.frameBudgetMs : 6.0;
+    const frameBudgetMs = Number.isFinite(rawBudget) ? Math.max(0, rawBudget) : 6.0;
     const surfaceFactory = opts && opts.surfaceFactory;
 
     let pageSeq = 0;
@@ -1590,7 +1711,10 @@
       const canvas = createSurfaceCanvas(pageSize, pageSize, surfaceFactory);
       if (!canvas) return null;
       const ctx = canvas.getContext("2d");
-      if (!ctx) return null;
+      if (!ctx) {
+        releaseCanvasBackingStore(canvas);
+        return null;
+      }
       const pageKey = `atlas-p${++pageSeq}`;
       const bytes = pageSize * pageSize * 4;
       const page = {
@@ -1683,7 +1807,7 @@
     }
 
     function schedulePump() {
-      if (pumpScheduled || pendingQueue.size === 0) return;
+      if (frameBudgetMs <= 0 || pumpScheduled || pendingQueue.size === 0) return;
       const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : null;
       if (!raf) return;
       pumpScheduled = true;
@@ -1692,17 +1816,26 @@
         pumpScheduled = false;
         const start = nowMs();
         const dirtyCallbacks = new Set();
-        while (pendingQueue.size > 0 && nowMs() - start < frameBudgetMs) {
+        let processed = 0;
+        let allocFailed = false;
+        while (pendingQueue.size > 0 && (processed === 0 || nowMs() - start < frameBudgetMs)) {
           const entry = pendingQueue.entries().next().value;
           const [ck, job] = entry;
           pendingQueue.delete(ck);
           if (!slots.has(ck)) {
-            rasterSlot(ck, job.docKey, job.cssW, job.cssH, job.mipStep, job.dpr, job.drawBaseFn);
-            if (typeof job.onDirty === "function") dirtyCallbacks.add(job.onDirty);
+            processed++;
+            const slot = rasterSlot(ck, job.docKey, job.cssW, job.cssH, job.mipStep, job.dpr, job.drawBaseFn);
+            if (slot !== null) {
+              if (typeof job.onDirty === "function") dirtyCallbacks.add(job.onDirty);
+            } else {
+              allocFailed = true;
+              pendingQueue.clear();
+              break;
+            }
           }
         }
         for (const cb of dirtyCallbacks) cb();
-        if (pendingQueue.size > 0) schedulePump();
+        if (!allocFailed && pendingQueue.size > 0) schedulePump();
       });
     }
 
@@ -1738,6 +1871,7 @@
         }
 
         const withinBudget = nowMs() - frameStartMs < frameBudgetMs || frameRastered < 4;
+        let attemptedFailed = false;
         if (withinBudget) {
           const created = rasterSlot(cacheKey, docKey, destW, destH, mipStep, dpr, drawBaseFn);
           frameRastered++;
@@ -1747,6 +1881,8 @@
               ctx.drawImage(page.canvas, created.x, created.y, created.w, created.h, destX, destY, destW, destH);
               return true;
             }
+          } else {
+            attemptedFailed = true;
           }
         }
 
@@ -1766,8 +1902,9 @@
           ctx.restore();
         }
 
+        const pageFitsBudget = !(budget.caps && pageSize * pageSize * 4 > budget.caps.atlas);
         const MAX_PENDING_CARDS = 256;
-        if (!pendingQueue.has(cacheKey)) {
+        if (!attemptedFailed && pageFitsBudget && !pendingQueue.has(cacheKey)) {
           while (pendingQueue.size >= MAX_PENDING_CARDS) {
             const oldestKey = pendingQueue.keys().next().value;
             pendingQueue.delete(oldestKey);
@@ -2487,6 +2624,22 @@
     return { contentTop: trackY0, contentBottom: trackY1, totalLines };
   }
 
+  const fitSurfaceGeoms = new WeakMap();
+
+  function computeSymsSig(syms) {
+    if (!Array.isArray(syms) || syms.length === 0) return "";
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < syms.length; i++) {
+      const s = syms[i];
+      const part = Array.isArray(s) ? `${s[0]}:${s[1]}:${s[2]}:${s[3] || ""};` : `${String(s)};`;
+      for (let j = 0; j < part.length; j++) {
+        h ^= part.charCodeAt(j);
+        h = Math.imul(h, 16777619) >>> 0;
+      }
+    }
+    return `${syms.length}:${h.toString(36)}`;
+  }
+
   function renderFitStrip(canvas, displayList, theme, lodPolicy, opts) {
     if (!canvas || !displayList) return null;
     const o = opts || {};
@@ -2514,13 +2667,36 @@
     const budget = (registry && registry.budget) || o.budget || null;
     const telemetry = (registry && registry.telemetry) || null;
     const accentKey = o.accentColor || T.accent;
-    const cacheKey = `${displayList.docId}|${displayList.complete ? 1 : 0}|${displayList.contentStamp || ""}|${cssW}x${cssH}@${dpr}|${lod.hash()}|${T.themeKey}|${accentKey}|${o.isMinimap ? 1 : 0}`;
+    const symsSig = computeSymsSig(o.syms);
+    const kcSig = Array.isArray(o.kindCounts) && o.kindCounts.length > 0 ? o.kindCounts.join(",") : "";
+    const kColSig = Array.isArray(o.kindColors) && o.kindColors.length > 0 ? fnv1aHash(o.kindColors.join(",")) : "";
+    const visualOptsSig = fnv1aHash(
+      [
+        o.isMinimap ? "1" : "0",
+        o.isSorry ? "1" : "0",
+        o.isCycle ? "1" : "0",
+        o.isDag ? "1" : "0",
+        o.ftTag != null ? String(o.ftTag) : "",
+        o.symCount != null ? String(o.symCount) : "",
+        o.couplingDeg != null ? String(o.couplingDeg) : "",
+        o.footerLeft != null ? String(o.footerLeft) : "",
+        o.footerRight != null ? String(o.footerRight) : "",
+        symsSig,
+        kcSig,
+        kColSig,
+      ].join("\0")
+    );
+    const cacheKey = `${displayList.docId}|${displayList.complete ? 1 : 0}|${displayList.contentStamp || ""}|${cssW}x${cssH}@${dpr}|${lod.hash()}|${T.themeKey}|${accentKey}|${visualOptsSig}`;
     const geomMap = registry && registry._fitGeoms;
 
     const t0 = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
-    if (budget && geomMap) {
+    if (budget) {
       const cachedSurface = budget.get("fit", cacheKey);
-      const cachedGeom = geomMap.get(cacheKey);
+      const cachedGeom = cachedSurface
+        ? (typeof budget.getMeta === "function" ? budget.getMeta("fit", cacheKey) : null) ||
+          (geomMap && geomMap.get(cacheKey)) ||
+          fitSurfaceGeoms.get(cachedSurface)
+        : null;
       if (cachedSurface && cachedGeom) {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.clearRect(0, 0, tw, th);
@@ -2534,8 +2710,13 @@
       }
     }
 
-    const off = budget ? createSurfaceCanvas(tw, th, o.surfaceFactory) : null;
-    const targetCtx = off ? off.getContext("2d") : ctx;
+    let off = budget ? createSurfaceCanvas(tw, th, o.surfaceFactory) : null;
+    let targetCtx = off ? off.getContext("2d") : null;
+    if (off && !targetCtx) {
+      releaseCanvasBackingStore(off);
+      off = null;
+    }
+    if (!targetCtx) targetCtx = ctx;
     targetCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     targetCtx.clearRect(0, 0, cssW, cssH);
 
@@ -2550,9 +2731,13 @@
       ctx.clearRect(0, 0, tw, th);
       ctx.drawImage(off, 0, 0);
       let stored = false;
-      if (budget && geomMap) {
-        stored = budget.put("fit", cacheKey, off, tw * th * 4, () => geomMap.delete(cacheKey));
-        if (stored) geomMap.set(cacheKey, geom);
+      if (budget) {
+        const onEvict = geomMap ? () => geomMap.delete(cacheKey) : null;
+        stored = budget.put("fit", cacheKey, off, tw * th * 4, onEvict, geom);
+        if (stored) {
+          fitSurfaceGeoms.set(off, geom);
+          if (geomMap) geomMap.set(cacheKey, geom);
+        }
       }
       if (!stored) {
         releaseCanvasBackingStore(off);
@@ -2586,7 +2771,10 @@
     if (!surface) return null;
 
     const ctx = surface.getContext("2d");
-    if (!ctx) return null;
+    if (!ctx) {
+      releaseCanvasBackingStore(surface);
+      return null;
+    }
 
     const t0 = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -3047,14 +3235,22 @@
   function createTileCache(registry, opts) {
     const budget = (registry && registry.budget) || createSurfaceBudget();
     const telemetry = (registry && registry.telemetry) || null;
-    const maxTiles = (opts && opts.maxTiles) || MAX_CACHED_TILES;
+    const maxTiles = Math.max(1, (opts && opts.maxTiles) || MAX_CACHED_TILES);
     const surfaceFactory = opts && opts.surfaceFactory;
     const scopePrefix = `tc${++tileCacheSeq}|`;
-    const activeKeys = []; // FIFO/LRU secondary count cap <= maxTiles
+    const activeKeys = new Set(); // O(1) insertion-order LRU secondary count cap <= maxTiles
 
-    function removeTrackedKey(key) {
-      const idx = activeKeys.indexOf(key);
-      if (idx >= 0) activeKeys.splice(idx, 1);
+    function touchKey(key) {
+      activeKeys.delete(key);
+      activeKeys.add(key);
+    }
+
+    function clear() {
+      const owned = Array.from(activeKeys);
+      activeKeys.clear();
+      for (let i = 0; i < owned.length; i++) {
+        budget.delete("tile", owned[i]);
+      }
     }
 
     return {
@@ -3069,15 +3265,9 @@
 
         const cached = budget.get("tile", key);
         if (cached) {
-          removeTrackedKey(key);
-          activeKeys.push(key);
+          touchKey(key);
           if (telemetry) telemetry.tileHits++;
           return { surface: cached, cacheHit: true, rasterMs: 0, key };
-        }
-
-        while (activeKeys.length >= maxTiles) {
-          const oldest = activeKeys.shift();
-          budget.delete("tile", oldest);
         }
 
         const bucketZoom = zoomForBucket(zoomBucket);
@@ -3089,9 +3279,20 @@
         });
         if (!res) return null;
 
-        const stored = budget.put("tile", key, res.surface, res.bytes, () => removeTrackedKey(key));
+        if (budget.caps && res.bytes > budget.caps.tile) {
+          releaseCanvasBackingStore(res.surface);
+          return null;
+        }
+
+        while (activeKeys.size >= maxTiles) {
+          const oldest = activeKeys.values().next().value;
+          activeKeys.delete(oldest);
+          budget.delete("tile", oldest);
+        }
+
+        const stored = budget.put("tile", key, res.surface, res.bytes, () => activeKeys.delete(key));
         if (!stored) return null;
-        activeKeys.push(key);
+        activeKeys.add(key);
         if (telemetry) {
           telemetry.tileMisses++;
           telemetry.tileRasterMs = res.rasterMs;
@@ -3100,24 +3301,23 @@
       },
 
       activeCount() {
-        return activeKeys.length;
+        return activeKeys.size;
       },
 
-      clear() {
-        const owned = activeKeys.slice();
-        activeKeys.length = 0;
-        for (let i = 0; i < owned.length; i++) {
-          budget.delete("tile", owned[i]);
-        }
-      },
+      clear,
+      dispose: clear,
     };
   }
 
   function mountTileRibbon(container, opts) {
     if (!container || typeof document === "undefined") return null;
     const o = opts || {};
+    const ownsRegistry = !o.registry;
     const registry = o.registry || createRegistry();
-    const tileCache = createTileCache(registry, { maxTiles: o.maxTiles || MAX_CACHED_TILES });
+    const tileCache = createTileCache(registry, {
+      maxTiles: o.maxTiles || MAX_CACHED_TILES,
+      surfaceFactory: o.surfaceFactory,
+    });
 
     const MAX_SPACER_PX = 6000000;
     let displayList = null;
@@ -3133,6 +3333,7 @@
     let disposed = false;
     let lastVisibleTiles = 0;
     let lastCompositeMs = 0;
+    let spacerHeightPx = 240;
 
     container.innerHTML = "";
     const scroller = document.createElement("div");
@@ -3163,8 +3364,8 @@
 
     function syncSpacer() {
       const vh = getVirtualHeight();
-      const spacerH = Math.min(MAX_SPACER_PX, vh);
-      spacer.style.height = `${spacerH}px`;
+      spacerHeightPx = Math.min(MAX_SPACER_PX, vh);
+      spacer.style.height = `${spacerHeightPx}px`;
     }
 
     function getViewScrollY() {
@@ -3173,7 +3374,7 @@
 
     function setViewScrollY(virtualY) {
       const scale = getScrollScale();
-      const maxS = Math.max(0, spacer.offsetHeight - scroller.clientHeight);
+      const maxS = Math.max(0, spacerHeightPx - (scroller.clientHeight || 0));
       scroller.scrollTop = Math.max(0, Math.min(maxS, virtualY / scale));
     }
 
@@ -3305,17 +3506,21 @@
       }
       if (localY >= 0 && localY <= r.height && ev.clientX >= r.left && ev.clientX <= r.right) {
         const ln = Math.max(1, Math.min(displayList.totalLines, Math.round(displayList.yToLine(getViewScrollY() + localY, zoom))));
-        hoverLine = ln;
-        hoverTag.textContent = `L${ln.toLocaleString()}`;
         hoverTag.style.top = `${Math.max(4, Math.min(r.height - 20, localY - 9))}px`;
-        hoverTag.classList.add("is-vis");
-        composite(false);
+        if (!hoverTag.classList.contains("is-vis")) hoverTag.classList.add("is-vis");
+        if (ln !== hoverLine) {
+          hoverLine = ln;
+          hoverTag.textContent = `L${ln.toLocaleString()}`;
+          composite(false);
+        }
       }
     };
     const onMouseLeave = () => {
-      hoverLine = null;
       hoverTag.classList.remove("is-vis");
-      composite(false);
+      if (hoverLine !== null) {
+        hoverLine = null;
+        composite(false);
+      }
     };
     const onMouseUp = () => {
       dragging = false;
@@ -3326,16 +3531,31 @@
     scroller.addEventListener("mousedown", onMouseDown);
     scroller.addEventListener("mousemove", onMouseMove);
     scroller.addEventListener("mouseleave", onMouseLeave);
-    window.addEventListener("mouseup", onMouseUp);
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("mouseup", onMouseUp);
+    }
 
     return {
       setDoc(dl, docOpts) {
         if (disposed) return;
         const sameDoc = displayList && dl && displayList.docId === dl.docId && displayList.contentStamp === dl.contentStamp;
-        displayList = dl;
+        displayList = dl || null;
         if (docOpts && docOpts.accentColor) accentColor = docOpts.accentColor;
         if (docOpts && docOpts.theme) theme = resolveTheme(docOpts.theme);
         if (docOpts && docOpts.lodPolicy) lodPolicy = docOpts.lodPolicy;
+        if (!displayList) {
+          this.cancelPending();
+          hoverLine = null;
+          hoverTag.classList.remove("is-vis");
+          lastVisibleTiles = 0;
+          syncSpacer();
+          scroller.scrollTop = 0;
+          if (ctx) {
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.clearRect(0, 0, canvas.width || 0, canvas.height || 0);
+          }
+          return;
+        }
         syncSpacer();
         if (!sameDoc) scroller.scrollTop = 0;
         composite(true);
@@ -3424,8 +3644,11 @@
         scroller.removeEventListener("mousedown", onMouseDown);
         scroller.removeEventListener("mousemove", onMouseMove);
         scroller.removeEventListener("mouseleave", onMouseLeave);
-        window.removeEventListener("mouseup", onMouseUp);
-        tileCache.clear();
+        if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+          window.removeEventListener("mouseup", onMouseUp);
+        }
+        tileCache.dispose();
+        if (ownsRegistry) registry.dispose();
         releaseCanvasBackingStore(canvas);
         displayList = null;
         if (scroller.parentNode) scroller.parentNode.removeChild(scroller);
@@ -3562,7 +3785,7 @@
   if (typeof module !== "undefined" && module.exports) {
     module.exports = VizDoc;
   }
-  if (global && typeof global === "object") {
-    global.VizDoc = VizDoc;
+  if (typeof window !== "undefined") {
+    window.VizDoc = VizDoc;
   }
 })(typeof globalThis !== "undefined" ? globalThis : typeof window !== "undefined" ? window : this);

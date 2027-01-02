@@ -34,49 +34,34 @@ faces.
 
 ```shell
 python3 explorations/code-viz-atlas/build_atlas.py --refresh-fixtures
-python3 -m unittest discover -s explorations/code-viz-atlas -p 'test_*.py'
+make code-viz-check
 ```
 
 ## Design Principles
 
 Every plate, miniature thumbnail, tooltip, color scale, and zoom transition in this
-exploration follows the seven invariants recorded in
+exploration follows the seven invariants in
 [design-principles.md](design-principles.md):
 
-1. **Zoomability:** Hovering any file opens an anchored high-fidelity Tall
-   Long-Thumbnail preview (never auto-opening a modal on hover).
-   Clicking a file mark pins the preview, and clicking the thumbnail document (or
-   clicking the pinned mark again) expands that thumbnail via a continuous FLIP morph
-   into a near-full-height (`94 vh`) Full-Document Reader displaying the complete
-   syntax-highlighted source code, rendered `PT Serif` Markdown prose (including tables
-   and collapsible frontmatter), or structured data—flanked by the same thumbnail as an
-   interactive scroll minimap on the left and clickable outline and dependency
-   navigation on the right.
-   Every plate stage also supports live `1× → 4×` Canvas2D vector zoom and drag-to-pan.
-2. **Proportional Prominence:** Headings, primary declarations (`struct`, `trait`,
-   `enum`, `theorem`, `sorry`), and structural hubs carry visual weight while paragraph
-   lines, code fences inside doc thumbnails, and passive leaves recede.
-3. **Immediate Visibility:** A live file-type distribution bar, Retina-legible miniature
-   headings, inline landmark declaration names, and whole-repo accounting surface real
-   information immediately at rest.
-4. **Calm 2-Slot Stage Docking and Safe-Triangle Reachability:** Preview cards park in
-   one calm plate corner (`tooltip_dock.js`) with `0.00 px` movement while sweeping
-   sibling items, zero border repulsion, and a safe-triangle hover corridor so moving
-   across intervening marks onto the tooltip always reaches its expandable VizDoc
-   thumbnail.
-5. **Identity-Preserving Hover and Unified Motion:** Every DOM control, distribution
-   segment, and Canvas2D plate across both atlases shares `metabrowser`’s motion tokens
-   (`--viz-hover-duration: 120ms`, `--viz-layout-duration: 180ms`,
-   `--transition-fast: 150ms`, `--motion-reveal: 180ms`, `--viz-data-mark-hover-filter`)
-   via `canvas_motion.js`, deepening or lifting a mark’s own hue without recoloring and
-   respecting `prefers-reduced-motion`.
-6. **Typography and Architectural Geometry:** `Source Sans 3` (with `tabular-nums`) for
-   all data information, telemetry, UI chrome, chrome prose, tables, and filenames;
-   `PT Serif` strictly for rendered document text and appropriate editorial titles;
-   system monospace for source code; and square `0 px` frames with rounded corners
-   reserved for semantic filter pills and compact tags.
-7. **Unified OKLCH Color System:** Light and Dark UI tokens, syntax colors, file-age
-   recency ramps, and 57-family file-type colors aligned with `metabrowser`.
+1. **Zoomability:** Deliberate multi-level expansion from plate mark to anchored preview
+   to full-document Reader (`VizDoc` L1–L4), plus live `1× → 4×` Canvas2D vector zoom
+   and pan.
+2. **Proportional Prominence:** Headings, primary declarations, and structural hubs
+   carry full ink while body prose, code fences, and zero-edge leaves recede.
+3. **Immediate Visibility:** File-type distribution bars, Retina micro-text thresholds
+   (`VizDoc.createLodPolicy`), KPI strips, and whole-repo accounting without silent
+   random capping.
+4. **Calm 2-Slot Stage Docking and Safe-Triangle Reachability:** Stable corner-docked
+   previews (`tooltip_dock.js`) with a velocity-gated safe-triangle hover corridor so
+   thumbnails stay reachable without focus hijacks.
+5. **Identity-Preserving Hover and Unified Motion:** Token-driven hover and layout
+   transitions (`canvas_motion.js` and `atlas.css`) aligned with `metabrowser`,
+   deepening or lifting a mark’s own hue without recoloring.
+6. **Typography and Architectural Geometry:** `Source Sans 3` (`tabular-nums`) for data
+   and UI chrome, `PT Serif` for rendered document prose and editorial titles, monospace
+   for code, and square `0 px` architectural frames.
+7. **Unified OKLCH Color System:** Light and Dark UI, syntax, file-age, and file-type
+   colors (57 file-type families plus `other`, 58 entries) aligned with `metabrowser`.
 
 ## The 13 Visual Plates
 
@@ -129,17 +114,19 @@ visuals can migrate into `fdu` or `metabrowser` without untangling a monolith:
 | --- | --- | --- |
 | `extract_fdu_graph.py` | Standalone stdlib `fdu.graph/1` extractor over `crates/` and the full repo | Swap 1:1 with native `fdu-core` graph JSON emission once schema stabilizes |
 | `atlas_data.py` | Pure graph enrichment (Tarjan SCC, watershed mass, git history, doc/data/source previews, Lean 4 dataset) | Reusable pre-render projection layer over any `fdu.graph/1` input |
-| `metabrowser_palette.py` | Self-contained 57-family OKLCH Light and Dark color registry snapshot | Replace with live `metabrowser` registry import when embedded there |
+| `metabrowser_palette.py` | Self-contained OKLCH Light and Dark color registry snapshot (57 file-type families plus `other`, 58 entries) | Replace with live `metabrowser` registry import when embedded there |
 | `vizdoc.js`, `vizdoc.mjs`, `vizdoc.d.ts` | Standalone, zero-dependency five-scale Retina document renderer (`DisplayList` IR `vizdoc-ir/1`, `LodPolicy`, `SurfaceBudget`, `L1 CardAtlas`, `L2 FitStrip`, `L3 TileRibbon`, `L4 DomReader` helpers) with Node ESM facade and TypeScript definitions | Extract directly as a standalone package or JavaScript-only `metabrowser` plugin |
 | `metabrowser-plugin-example/` | Runnable JavaScript-only `metabrowser` Plugin SDK adapter (`plugin.toml`, `index.js`, `styles.css`, `README.md`) implementing staged-handoff `cancelPending()` and `dispose()` | Copy `vizdoc.js` beside `plugin.toml` to load directly inside `metabrowser` |
 | `test_vizdoc.mjs` | Deterministic Node structural contract test suite for `vizdoc.js` | Keep alongside `vizdoc.js` as its standalone contract gate |
-| `atlas_views_a.js`–`d.js` | Pure Canvas2D renderers with uniform signature `(ctx, w, h, ds, state, pal) -> { hitTest, onClick?, onDrag? }` plus `drawLongThumbnail` and `hoverFill` | Lift any individual plate function and shared helpers directly into production UI |
+| `tooltip_dock.js` and `test_tooltip_dock.mjs` | Shared Calm 2-Slot Stage Dock and velocity-gated Safe-Triangle hover corridor guard with Node contract tests | Reuse across dense interactive Canvas2D visualizations |
+| `canvas_motion.js` and `test_canvas_motion.mjs` | Shared 60 fps dual-buffer Canvas2D cross-dissolve compositor reading `--viz-hover-duration` and `--viz-layout-duration` tokens with Node contract tests | Reuse across Canvas2D plates for uniform `metabrowser` motion |
+| `atlas_views_a.js` to `atlas_views_d.js` | Pure Canvas2D renderers with uniform signature `(ctx, w, h, ds, state, pal) -> { hitTest, onClick?, onDrag? }` plus `drawLongThumbnail` and `hoverFill` | Lift any individual plate function and shared helpers directly into production UI |
 | `atlas_app.js` and `atlas.css` | Interactive shell, file-type bar, anchored pointer-excluded tooltips, Deep Content Reader, and `1× → 4×` vector zoom/pan | Reference implementation of the interaction primitives in `design-principles.md` |
 | `build_atlas.py` | Atomic standalone HTML assembler (zero runtime external dependencies) | Optional static bundle exporter |
 | `code_river.js` and `test_code_river.mjs` | Standalone reusable ThemeRiver / Code River storyline engine (`silhouette`, `wiggle`, `stacked`, `normalized`, composable overlays, and `drawMiniRiver`) with Node contract tests | Reuse across any repository timeline or depth-stratified composition view |
 | `extract_mathlib4.py` and `build_mathlib4_atlas.py` | Hardened `mathlib4` Lean 4 module-system DAG, declaration anatomy, and 37k-PR git-history extractor plus standalone HTML builder | Standalone `mathlib4` exploration pipeline |
 | `mathlib4_views_a.js`, `mathlib4_views_b.js`, `mathlib4_app.js` | Six specialized `mathlib4` plates (M1–M6) wired to `CodeRiver` and `VizDoc` L2/L3/L4 Lean 4 source inspection | Lift individual plates or `CodeRiver` overlays directly into production UI |
-| `test_atlas.py` and `test_mathlib4_atlas.py` | Stdlib end-to-end and security smoke tests verifying extraction, `.git/config` hardening, path containment, assembly, `test_vizdoc.mjs`, `test_code_river.mjs`, and path hygiene | Keep alongside promoted modules as contract tests |
+| `test_atlas.py` and `test_mathlib4_atlas.py` | Stdlib end-to-end and security smoke tests verifying extraction, `.git/config` hardening, path containment, assembly, Node contract suites (`test_vizdoc.mjs`, `test_code_river.mjs`, `test_tooltip_dock.mjs`, `test_canvas_motion.mjs`), and design-system checks | Keep alongside promoted modules as contract tests |
 
 Generated artifacts (`fixtures/` and `dist/`) are ignored by Git and regenerated on
 demand.

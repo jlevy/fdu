@@ -7,7 +7,19 @@
 ((global) => {
   "use strict";
 
-  const DATA = JSON.parse(document.getElementById("mathlib4-data").textContent);
+  function boot() {
+  const dataEl = document.getElementById("mathlib4-data");
+  if (!dataEl) return;
+  let DATA;
+  try {
+    DATA = JSON.parse(dataEl.textContent || "{}");
+  } catch (err) {
+    const heroMeta = document.getElementById("hero-meta");
+    if (heroMeta) {
+      heroMeta.textContent = `Failed to parse embedded Mathlib4 dataset: ${err && err.message ? err.message : String(err)}`;
+    }
+    return;
+  }
   const M = global.MathlibViews || {};
   const VZ = global.VizDoc || null;
   const vizRegistry = VZ ? VZ.createRegistry() : null;
@@ -61,6 +73,7 @@
   // Lazy decompression of embedded gzipped flagship mathlib4 .lean source archive
   let contentArchive = null;
   let contentPromise = null;
+  let contentArchiveError = null;
   async function loadContentArchive() {
     if (contentArchive) return contentArchive;
     if (contentPromise) return contentPromise;
@@ -68,45 +81,29 @@
     const b64 = el ? el.textContent.trim() : "";
     if (!b64) {
       contentArchive = {};
+      contentArchiveError = null;
       return contentArchive;
+    }
+    if (typeof DecompressionStream !== "function") {
+      contentArchiveError = "Browser does not support DecompressionStream('gzip'); showing extracted Lean 4 skeleton.";
+      return {};
     }
     contentPromise = (async () => {
       try {
         const binStr = atob(b64);
         const bytes = new Uint8Array(binStr.length);
         for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-        if (typeof DecompressionStream !== "undefined") {
-          const ds = new DecompressionStream("gzip");
-          const writer = ds.writable.getWriter();
-          const reader = ds.readable.getReader();
-          const chunks = [];
-          const drainPromise = (async () => {
-            while (true) {
-              const { value, done } = await reader.read();
-              if (done) break;
-              if (value) chunks.push(value);
-            }
-          })();
-          await writer.write(bytes);
-          await writer.close();
-          await drainPromise;
-          let totalLen = 0;
-          for (const c of chunks) totalLen += c.byteLength;
-          const merged = new Uint8Array(totalLen);
-          let off = 0;
-          for (const c of chunks) {
-            merged.set(c, off);
-            off += c.byteLength;
-          }
-          const jsonStr = new TextDecoder("utf-8").decode(merged);
-          contentArchive = JSON.parse(jsonStr);
-          return contentArchive;
-        }
-      } catch (_err) {
-        // Fallback below
+        const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+        const jsonStr = await new Response(stream).text();
+        contentArchive = JSON.parse(jsonStr);
+        contentArchiveError = null;
+        return contentArchive;
+      } catch (err) {
+        contentArchiveError = `Embedded Lean 4 source archive could not be decompressed (${err && err.message ? err.message : "unknown error"}); showing extracted skeleton.`;
+        console.warn("Failed to decompress mathlib4 source archive:", err);
+        contentPromise = null;
+        return {};
       }
-      contentArchive = {};
-      return contentArchive;
     })();
     return contentPromise;
   }
@@ -348,11 +345,24 @@
     bindClick(legEl);
   }
 
-  // Synchronized Timeline Playhead Controls
+  // Synchronized Timeline Playhead Controls (rAF delta-time loop, stops cleanly on manual scrub)
   const timeSlider = document.getElementById("time-slider");
   const timeLabel = document.getElementById("time-label");
   const timePlayBtn = document.getElementById("time-play-btn");
-  let playTimer = null;
+  let playRaf = null;
+  let playLastTs = 0;
+
+  function stopPlay() {
+    if (playRaf != null) {
+      cancelAnimationFrame(playRaf);
+      playRaf = null;
+    }
+    playLastTs = 0;
+    if (timePlayBtn) {
+      timePlayBtn.textContent = "▶ Play History";
+      timePlayBtn.classList.remove("is-on");
+    }
+  }
 
   function updateTimeReadout() {
     if (!timeLabel) return;
@@ -367,6 +377,7 @@
 
   if (timeSlider) {
     timeSlider.addEventListener("input", () => {
+      stopPlay();
       state.timeT = Math.max(0.02, Math.min(1.0, Number(timeSlider.value) / 100));
       updateTimeReadout();
       redrawAll();
@@ -374,40 +385,44 @@
   }
   if (timePlayBtn) {
     timePlayBtn.addEventListener("click", () => {
-      if (playTimer != null) {
-        clearInterval(playTimer);
-        playTimer = null;
-        timePlayBtn.textContent = "▶ Play History";
+      if (playRaf != null) {
+        stopPlay();
         return;
       }
       if (state.timeT >= 0.99) state.timeT = 0.04;
       timePlayBtn.textContent = "❚❚ Pause";
-      playTimer = setInterval(() => {
-        state.timeT = Math.min(1.0, state.timeT + 0.015);
+      timePlayBtn.classList.add("is-on");
+      playLastTs = performance.now();
+      const tick = (now) => {
+        const dt = Math.min(0.12, Math.max(0, (now - playLastTs) / 1000));
+        playLastTs = now;
+        state.timeT = Math.min(1.0, state.timeT + dt * 0.16);
         updateTimeReadout();
         redrawAll();
         if (state.timeT >= 1.0) {
-          clearInterval(playTimer);
-          playTimer = null;
-          timePlayBtn.textContent = "▶ Play History";
+          stopPlay();
+          return;
         }
-      }, 95);
+        playRaf = requestAnimationFrame(tick);
+      };
+      playRaf = requestAnimationFrame(tick);
     });
   }
 
   // Theme Toggle
   const themeBtn = document.getElementById("theme-btn");
+  function applyTheme(dark) {
+    isDark = !!dark;
+    document.documentElement.dataset.theme = isDark ? "dark" : "light";
+    if (themeBtn) themeBtn.textContent = isDark ? "☀ Light" : "☾ Dark";
+    renderContinentBar();
+    redrawAll("layout");
+    if (readerOpen && readerActiveFile) {
+      renderReaderChrome(readerActiveFile, readerActiveRawText);
+    }
+  }
   if (themeBtn) {
-    themeBtn.addEventListener("click", () => {
-      isDark = !isDark;
-      document.documentElement.dataset.theme = isDark ? "dark" : "light";
-      themeBtn.textContent = isDark ? "☀ Light" : "☾ Dark";
-      renderContinentBar();
-      redrawAll("layout");
-      if (readerOpen && readerActiveFile) {
-        renderReaderChrome(readerActiveFile, readerActiveRawText);
-      }
-    });
+    themeBtn.addEventListener("click", () => applyTheme(!isDark));
   }
 
   // =========================================================================
@@ -620,10 +635,17 @@
     });
   }
   if (hoverThumbCol) {
-    hoverThumbCol.addEventListener("click", (ev) => {
+    const activateThumb = (ev) => {
       ev.stopPropagation();
       if (hoverActiveFile) {
         openLeanReader(hoverActiveFile.i);
+      }
+    };
+    hoverThumbCol.addEventListener("click", activateThumb);
+    hoverThumbCol.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        activateThumb(ev);
       }
     });
   }
@@ -656,6 +678,56 @@
   let readerActiveLineCount = 1;
   let readerRailMode = "ribbon"; // "ribbon" (L3 TileRibbon) | "fit" (L2 FitStrip)
   let readerRibbonHandle = null;
+  let readerFitGeom = null;
+
+  function ensureReaderFitVp() {
+    if (!readerFitWrap) return null;
+    let vp = document.getElementById("reader-fit-vp");
+    if (!vp) {
+      vp = document.createElement("div");
+      vp.id = "reader-fit-vp";
+      vp.className = "reader-minimap-vp";
+      readerFitWrap.appendChild(vp);
+    }
+    return vp;
+  }
+
+  function computeReaderVisibleLines() {
+    const total = Math.max(1, readerActiveLineCount);
+    if (!readerMain) return { topLine: 1, bottomLine: Math.min(total, 40), totalLines: total };
+    const scrollH = Math.max(1, readerMain.scrollHeight);
+    const clientH = Math.max(1, readerMain.clientHeight);
+    const maxScr = Math.max(0, scrollH - clientH);
+    const fracVis = Math.min(1, clientH / scrollH);
+    const visLines = Math.max(1, Math.round(total * fracVis));
+    const frac0 = maxScr > 0 ? Math.max(0, Math.min(1, readerMain.scrollTop / maxScr)) : 0;
+    const topLine = Math.max(1, Math.round(1 + frac0 * Math.max(0, total - visLines)));
+    const bottomLine = Math.min(total, Math.max(topLine + 4, topLine + visLines - 1));
+    return { topLine, bottomLine, totalLines: total };
+  }
+
+  function syncReaderLineWindow() {
+    if (!readerOpen || !readerActiveFile) return;
+    const win = computeReaderVisibleLines();
+    if (readerRailMode === "ribbon" && readerRibbonHandle) {
+      readerRibbonHandle.setLineWindow(win);
+      return;
+    }
+    if (readerRailMode === "fit" && readerFitWrap) {
+      const vp = ensureReaderFitVp();
+      if (!vp) return;
+      const mh = readerFitWrap.clientHeight || 360;
+      const cTop = readerFitGeom ? readerFitGeom.contentTop : 18;
+      const cBot = readerFitGeom ? readerFitGeom.contentBottom : mh - 15;
+      const cH = Math.max(20, cBot - cTop);
+      const fTop = Math.max(0, Math.min(1, (win.topLine - 1) / Math.max(1, win.totalLines)));
+      const fBot = Math.max(fTop, Math.min(1, win.bottomLine / Math.max(1, win.totalLines)));
+      const vpH = Math.max(14, Math.min(cH, (fBot - fTop) * cH));
+      const vpTop = Math.max(cTop, Math.min(Math.max(cTop, cBot - vpH), cTop + fTop * cH));
+      vp.style.height = `${Math.round(vpH)}px`;
+      vp.style.top = `${Math.round(vpTop)}px`;
+    }
+  }
 
   function highlightLeanCodeSegment(seg) {
     let out = escHtml(seg);
@@ -774,8 +846,14 @@
     return parts.join("");
   }
 
-  function mountLeanCodeDom(rawText) {
+  function mountLeanCodeDom(rawText, noticeText) {
     readerMain.innerHTML = "";
+    if (noticeText) {
+      const notice = document.createElement("div");
+      notice.className = "src-notice-bar";
+      notice.textContent = noticeText;
+      readerMain.appendChild(notice);
+    }
     const lines = rawText.split("\n");
     readerActiveLineCount = Math.max(1, lines.length);
     const maxHighlight = VZ ? VZ.SYNTAX_HIGHLIGHT_MAX_BYTES : 262144;
@@ -859,11 +937,12 @@
       });
       if (readerRibbonHandle) {
         readerRibbonHandle.setDoc(dl, { theme: pal, lodPolicy: lod, accentColor: accent });
+        syncReaderLineWindow();
       }
     } else if (readerFitCanvas) {
       if (readerRibbonHost) readerRibbonHost.style.display = "none";
       if (readerFitWrap) readerFitWrap.style.display = "block";
-      VZ.renderFitStrip(readerFitCanvas, dl, pal, lod, {
+      readerFitGeom = VZ.renderFitStrip(readerFitCanvas, dl, pal, lod, {
         width: 166,
         height: Math.max(360, readerMain.clientHeight - 24),
         dpr,
@@ -877,6 +956,7 @@
         footerLeft: `↓${f.inD} ↑${f.outD}`,
         footerRight: `L${f.depth}`,
       });
+      syncReaderLineWindow();
     }
   }
 
@@ -906,7 +986,8 @@
     if (seq !== readerOpenSeq || !readerOpen) return;
     readerActiveRawText = rawText;
 
-    mountLeanCodeDom(rawText);
+    const archNotice = f.hasFull && contentArchiveError ? contentArchiveError : null;
+    mountLeanCodeDom(rawText, archNotice);
     readerMain.scrollTop = 0;
     requestAnimationFrame(() => {
       if (seq !== readerOpenSeq || !readerOpen) return;
@@ -1004,23 +1085,40 @@
     });
   }
 
-  // Sync L4 Reader scroll -> L3 Ribbon LineWindow
+  // Interactive L2 FitStrip drag-scrubbing + L4 Reader scroll -> L2/L3 LineWindow sync
+  if (readerFitWrap) {
+    let fitDragging = false;
+    const scrubFit = (clientY) => {
+      const r = readerFitWrap.getBoundingClientRect();
+      const cTop = readerFitGeom ? readerFitGeom.contentTop : 18;
+      const cBot = readerFitGeom ? readerFitGeom.contentBottom : r.height - 15;
+      const cH = Math.max(20, cBot - cTop);
+      const frac = Math.max(0, Math.min(1, (clientY - r.top - cTop) / cH));
+      const total = Math.max(1, readerActiveLineCount);
+      scrollReaderToLine(Math.round(1 + frac * (total - 1)));
+      syncReaderLineWindow();
+    };
+    readerFitWrap.addEventListener("pointerdown", (ev) => {
+      fitDragging = true;
+      if (readerFitWrap.setPointerCapture) readerFitWrap.setPointerCapture(ev.pointerId);
+      scrubFit(ev.clientY);
+    });
+    readerFitWrap.addEventListener("pointermove", (ev) => {
+      if (fitDragging) scrubFit(ev.clientY);
+    });
+    readerFitWrap.addEventListener("pointerup", () => { fitDragging = false; });
+    readerFitWrap.addEventListener("pointercancel", () => { fitDragging = false; });
+  }
+
   if (readerMain) {
     let scrollSyncRaf = null;
     readerMain.addEventListener("scroll", () => {
-      if (scrollSyncRaf != null || !readerRibbonHandle || !readerActiveFile) return;
+      if (scrollSyncRaf != null || !readerActiveFile) return;
       scrollSyncRaf = requestAnimationFrame(() => {
         scrollSyncRaf = null;
-        if (!readerRibbonHandle || !readerActiveFile) return;
-        const maxScr = Math.max(1, readerMain.scrollHeight - readerMain.clientHeight);
-        const frac0 = readerMain.scrollTop / maxScr;
-        const fracVis = Math.min(1, readerMain.clientHeight / Math.max(1, readerMain.scrollHeight));
-        const total = Math.max(1, readerActiveLineCount);
-        const topLine = Math.max(1, Math.round(frac0 * total * (1 - fracVis * 0.5) + 1));
-        const bottomLine = Math.min(total, Math.max(topLine + 5, Math.round(topLine + total * fracVis)));
-        readerRibbonHandle.setLineWindow({ topLine, bottomLine, totalLines: total });
+        syncReaderLineWindow();
       });
-    });
+    }, { passive: true });
   }
 
   // =========================================================================
@@ -1053,6 +1151,8 @@
     let spy = 0;
     let lastApi = null;
     let rafId = null;
+    let leaveTimer = null;
+    let destroyed = false;
     let pendingTransition = "none";
 
     function clampPan(w, h) {
@@ -1102,7 +1202,7 @@
           tw: cw,
           th: ch,
           resized,
-          transition: playTimer ? "none" : mode,
+          transition: playRaf != null ? "none" : mode,
           paint,
         });
       } else {
@@ -1141,11 +1241,16 @@
     }
 
     function onMouseMove(ev) {
+      if (leaveTimer != null) {
+        clearTimeout(leaveTimer);
+        leaveTimer = null;
+      }
       if (scrubbing && lastApi && typeof lastApi.onDrag === "function") {
         const dx = ev.clientX - dsx;
         const dy = ev.clientY - dsy;
         if (!dragMoved && Math.abs(dx) + Math.abs(dy) <= 3) return;
         dragMoved = true;
+        stopPlay();
         const { mx, my } = toModel(ev);
         if (lastApi.onDrag(mx, my)) {
           updateTimeReadout();
@@ -1157,6 +1262,7 @@
         const dx = ev.clientX - dsx;
         const dy = ev.clientY - dsy;
         if (Math.abs(dx) + Math.abs(dy) > 3) dragMoved = true;
+        hideTooltipNow();
         panX = spx + dx;
         panY = spy + dy;
         scheduleDraw();
@@ -1230,8 +1336,10 @@
     function onMouseLeave() {
       if (hoverPanelHovered) return;
       scheduleHideTooltip();
-      setTimeout(() => {
-        if (!hoverPanelHovered && (!hoverPanel || !hoverPanel.classList.contains("is-vis"))) {
+      if (leaveTimer != null) clearTimeout(leaveTimer);
+      leaveTimer = setTimeout(() => {
+        leaveTimer = null;
+        if (!destroyed && !hoverPanelHovered && (!hoverPanel || !hoverPanel.classList.contains("is-vis"))) {
           if (state.hoverId != null || state.hoverSeries != null) {
             state.hoverId = null;
             state.hoverSeries = null;
@@ -1291,9 +1399,9 @@
     }
 
     function onWheel(ev) {
-      if (!ev.ctrlKey && !ev.metaKey && Math.abs(ev.deltaY) < 4) return;
       if (ev.ctrlKey || ev.metaKey) {
         ev.preventDefault();
+        hideTooltipNow();
         const r = canvas.getBoundingClientRect();
         const sx = ev.clientX - r.left;
         const sy = ev.clientY - r.top;
@@ -1317,6 +1425,7 @@
       plate,
       draw: drawNow,
       setZoom(nextZ) {
+        hideTooltipNow();
         const r = stage.getBoundingClientRect();
         const cx = r.width * 0.5;
         const cy = r.height * 0.5;
@@ -1327,6 +1436,7 @@
         drawNow();
       },
       resetZoom() {
+        hideTooltipNow();
         zoom = 1;
         panX = 0;
         panY = 0;
@@ -1334,6 +1444,11 @@
       },
       getZoom: () => zoom,
       destroy() {
+        destroyed = true;
+        if (leaveTimer != null) {
+          clearTimeout(leaveTimer);
+          leaveTimer = null;
+        }
         if (rafId != null) cancelAnimationFrame(rafId);
         rafId = null;
         if (compositor) compositor.destroy();
@@ -1650,10 +1765,16 @@
     closeLeanReader,
     redrawAll,
     setDark(dark) {
-      isDark = !!dark;
-      document.documentElement.dataset.theme = isDark ? "dark" : "light";
-      renderContinentBar();
-      redrawAll("layout");
+      applyTheme(dark);
     },
   };
-})(window);
+  }
+
+  if (typeof document !== "undefined") {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", boot, { once: true });
+    } else {
+      boot();
+    }
+  }
+})(typeof window !== "undefined" ? window : globalThis);

@@ -30,6 +30,7 @@
 
   /* ── Metabrowser Accent, Link & Semantic Status Tokens ──────────────── */
   --accent: oklch(54.14% 0.1337 246.71);   /* --link */
+  --on-accent: #ffffff;                    /* WCAG AA+ ink on --accent */
   --accent-soft: oklch(93.46% 0.0305 255.11); /* --viz-toggle-on-bg / --status-info-bg */
   --accent-border: oklch(71.9% 0.113 254.1); /* --viz-toggle-on-border */
   --lean: oklch(60.80% 0.1801 263.14);     /* metabrowser Lean family OKLCH light */
@@ -62,6 +63,7 @@
   --shadow-sm: 0 1px 2px oklch(0% 0 0 / 0.04);
   --shadow-md: 0 2px 6px oklch(0% 0 0 / 0.10);
   --shadow-lg: 0 4px 16px oklch(0% 0 0 / 0.14);
+  --shadow-pinned: 0 6px 22px oklch(0% 0 0 / 0.18);
 
   /* ── Typography — Metabrowser / KPress Stacks ("Serif Is for Documents") ─
    *   --font-sans  (Source Sans 3 + tabular-nums): all data information,
@@ -133,6 +135,7 @@
 
   /* ── Metabrowser Accent & Status Tokens (Dark Theme) ────────────────── */
   --accent: oklch(75% 0.1241 246.71);      /* --link */
+  --on-accent: oklch(18.2% 0 89.9);        /* Dark ink on bright Dark-mode --accent (WCAG AAA) */
   --accent-soft: oklch(32% 0.07 255.11);   /* --status-info-bg */
   --accent-border: oklch(50% 0.12 255.11);
   --lean: oklch(73.80% 0.1347 263.14);     /* metabrowser Lean family OKLCH dark */
@@ -156,18 +159,19 @@
   --tok-keyword: oklch(72.51% 0.1402 22.4);
   --tok-title: oklch(75.8% 0.123 297.54);
   --tok-string: oklch(81.7% 0.1216 151);
-
-  /* Lift rather than deepen on dark surfaces (Metabrowser static/styles.css) */
-  --viz-data-mark-hover-filter: brightness(1.3) saturate(1.25);
   --tok-number: oklch(80.432% 0.11214 55.64);
   --tok-key: oklch(77.22% 0.0993 248.34);
   --tok-comment: oklch(74.1% 0.019 256.7);
   --code-bg: oklch(25% 0.017 264.2);
 
+  /* ── Dark Motion & Hover Filter Override (Metabrowser static/styles.css) */
+  --viz-data-mark-hover-filter: brightness(1.3) saturate(1.25);
+
   /* ── Metabrowser Elevation Stops (Dark Theme) ───────────────────────── */
   --shadow-sm: 0 1px 2px oklch(0% 0 0 / 0.30);
   --shadow-md: 0 2px 8px oklch(0% 0 0 / 0.35);
   --shadow-lg: 0 8px 24px oklch(0% 0 0 / 0.45);
+  --shadow-pinned: 0 10px 28px oklch(0% 0 0 / 0.55);
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -238,12 +242,29 @@ code {
   height: 24px;
   border-radius: var(--radius-tag);
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   display: grid;
   place-items: center;
   font-size: 11px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+}
+
+:is(
+  .btn,
+  .seg-btn,
+  .cat-pill,
+  .zoom-btn,
+  .jump-link,
+  .dist-item,
+  .reader-outline-btn,
+  .reader-dep-btn,
+  .reader-close,
+  .select,
+  .hover-thumb-col
+):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .seg {
@@ -738,7 +759,7 @@ code {
   border-radius: var(--radius-chrome);
   box-shadow: var(--shadow-lg);
   overflow: hidden;
-  max-width: 536px;
+  max-width: min(536px, calc(100vw - 20px));
   opacity: 0;
   visibility: hidden;
   will-change: transform, opacity;
@@ -764,7 +785,7 @@ code {
 
 .hover-panel.is-pinned {
   border-color: var(--accent);
-  box-shadow: 0 6px 22px oklch(0% 0 0 / 0.18);
+  box-shadow: var(--shadow-pinned);
 }
 
 .hover-panel.is-snap {
@@ -1277,7 +1298,7 @@ code {
   top: 56px;
   right: 14px;
   z-index: 310;
-  width: 320px;
+  width: min(320px, calc(100vw - 24px));
   max-height: calc(100vh - 76px);
   overflow-y: auto;
   background: var(--surface);
@@ -1779,8 +1800,11 @@ code {
   font-size: 11.5px;
   color: var(--text-muted);
   margin-bottom: 6px;
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
+
+.ht-path:empty { display: none; }
 
 .ht-meta {
   font-size: 12px;

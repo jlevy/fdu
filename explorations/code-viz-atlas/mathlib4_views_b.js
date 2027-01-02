@@ -560,10 +560,13 @@
       // 1. Topological Stratum Badge (L0..L6 square tag)
       const badgeW = 24;
       const badgeH = Math.max(8, Math.min(11, rowH - 2));
-      const depthCol = oklchDepthHeat(Math.min(1, (hub.depth || 0) / Math.max(1, maxDepth)), pal.isDark);
+      const depthFrac = Math.min(1, (hub.depth || 0) / Math.max(1, maxDepth));
+      const depthCol = oklchDepthHeat(depthFrac, pal.isDark);
       ctx.fillStyle = hub.depth === 0 ? (pal.isDark ? "#ef4444" : "#b91c1c") : depthCol;
       ctx.fillRect(rx, midY - badgeH * 0.5, badgeW, badgeH);
-      ctx.fillStyle = pal.isDark ? "#0f172a" : "#ffffff";
+      // Match badge foreground ink to OKLCH lightness (L >= 0.62 -> dark ink, else white) for WCAG AA+ contrast
+      const badgeL = hub.depth === 0 ? 0.50 : pal.isDark ? 0.42 + depthFrac * 0.30 : 0.76 - depthFrac * 0.24;
+      ctx.fillStyle = badgeL >= 0.62 ? "#0f172a" : "#ffffff";
       ctx.font = `700 ${Math.max(7, fontSz - 1.2).toFixed(1)}px ${pal.fontMono}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
@@ -584,7 +587,7 @@
 
       // 2. Module Name (strip redundant "Mathlib." prefix cleanly for crisp density)
       const shortMod = String(hub.mod || hub.p || "").replace(/^Mathlib\./, "");
-      ctx.fillStyle = isHov ? pal.text : pal.text;
+      ctx.fillStyle = pal.text;
       ctx.font = `${isHov ? 700 : 600} ${fontSz.toFixed(1)}px ${pal.fontMono}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
@@ -858,7 +861,7 @@
               html:
                 `<div><b>Mathlib.${escHtml(aR.label)}</b> imports <b>Mathlib.${escHtml(aC.label)}</b>: <b>${cnt.toLocaleString()}</b> file imports (<b>${sharePct}%</b> of ${escHtml(aR.label)}'s outgoing cross-area imports)</div>` +
                 `<div style="margin-top:3px">${triTag}</div>` +
-                `<div style="margin-top:3px;color:var(--text-meta)">Reverse direction (${escHtml(aC.label)} → ${escHtml(aR.label)}): <b>${revCnt.toLocaleString()}</b> imports</div>`,
+                `<div style="margin-top:3px;color:var(--text-sec)">Reverse direction (${escHtml(aC.label)} → ${escHtml(aR.label)}): <b>${revCnt.toLocaleString()}</b> imports</div>`,
             },
           });
         }

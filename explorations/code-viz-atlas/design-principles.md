@@ -59,14 +59,13 @@ to Principle 2 (**Prominence Is Proportional**):
   and top family legend at rest so the color language requires no guesswork.
 - **Customizable Level-of-Detail (LOD) Micro-Rendering:** Do not hardcode a single
   cutoff where text turns into gray bars.
-  Expose independent resolution thresholds (`DOC_LOD_PRESETS`: `Retina Text`,
-  `Ultra Micro`, `Editorial Sketch`) controlling when titles (`minTitlePx`), section
-  headings (`minHeadingPx`), body prose (`minBodyPx`), table headers and cells
-  (`minTableTextPx`), inline figures and diagrams (`minImageBoxPx`), and code lines
-  (`minCodeTextPx`) resolve as real Retina micro-text (down to `2.0–2.6 px` CSS using
-  O(1) character clipping) versus clean sketch wireframes.
-  Pack vertical minimaps monotonically across the full line span with zero blank voids
-  and synchronize the viewport indicator against actual rendered source line ranges.
+  Expose independent physical-pixel resolution rules (`VizDoc.LOD_PRESETS`: `retina`,
+  `ultra`, `sketch` via `createLodPolicy(preset, dpr)`) controlling per-element
+  `sketchPhysPx`, `textPhysPx`, and shared `rampPhysPx` across `title`, `frontmatter`,
+  `heading`, `codeLandmark`, `table`, `diagram`, `prose`, and `code` (resolving down to
+  `1.8–2.2 px` CSS at `2×` DPR using O(1) character clipping `clipMicro`). Pack vertical
+  minimaps monotonically across the full line span with zero blank voids and synchronize
+  the viewport indicator against actual rendered source line ranges.
 - **Prominent Key Metadata:** Surface high-signal metadata fields—lines, symbol counts,
   direct coupling, blast radius, cycle or `sorry` alerts, and key YAML frontmatter
   fields (`status`, `verdict`, `outcome`, `date`, `bead`, `regime`)—in structured KPI
