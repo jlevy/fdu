@@ -1,0 +1,54 @@
+---
+type: is
+id: is-01mb9rm05j3p8mkpkp1etse8a9
+title: "Address PR #528 Reviews A-D (A1-A11, B1-B13, C1-C8, D1-D3) + Stack #529 Radical Simplifications"
+kind: task
+status: in_progress
+priority: 1
+version: 37
+delegate: antigravity-7b791e1d@spud10.local
+labels: []
+dependencies: []
+parent_id: is-01mb9h7rhcj4yvgc22c8t11rzj
+child_order_hints:
+  - is-01mb9rmhyfw0ck5m27425fcf0z
+  - is-01mb9rmjc9d0g6wcadq1x0xgn1
+  - is-01mb9rmjwxxzyc7t10bezr6v21
+  - is-01mb9rmn9x5mf9cakz0wzpmp4y
+  - is-01mb9rmqj0naxtqcht7pf2m7ne
+  - is-01mb9rmt0wycpj0h5nrjyxgdbd
+  - is-01mb9rmva5qtw7g20cyn22t1gy
+  - is-01mb9rmw793sn1gxmj0nmjg1a9
+  - is-01mb9rmx54fjwk3d2cjnvk08vz
+  - is-01mb9rmy46yn8fq7hv7f2791tv
+  - is-01mb9rmz6wjreasmjrbrvqe98k
+  - is-01mb9rn0dz5pf2rg4v3vrfwhby
+  - is-01mb9rn1zqa0dfmyc1pbjbxzdr
+  - is-01mb9rn46meqtv806ws5gpdvp6
+  - is-01mb9rn6hdgq6fzbxpfcpatxa8
+  - is-01mb9rn80yfxz6gq230tnchsyj
+  - is-01mb9rna5km168vtjfbhjw8ftg
+  - is-01mb9rndm1dhpzcxcatm3s5wke
+  - is-01mb9rngyh0xffkcp3g0z0s40e
+  - is-01mb9rnnae9a2svg3t0kaq3dz9
+  - is-01mb9rnt64txy1j6ywnvyhcgga
+  - is-01mb9rnzepgs683pehzee7jj4k
+  - is-01mb9rp084xp51msfcebc7pm5h
+  - is-01mb9rp2gpeb2kghzwqcynvhg7
+  - is-01mb9rp4z510n0nesz67kdbqae
+  - is-01mb9rpd4xvrgqbhn55ye5w935
+  - is-01mb9rpe7gc7cj0qf5zb14rsm3
+  - is-01mb9rpgkgvq0ha6debnxqsyhh
+  - is-01mb9rphwhdbe5nszx7yytkk5j
+  - is-01mb9rpmsggv0msvpkeccw488h
+  - is-01mb9rpqm6yfe65rr9q4ae29q5
+  - is-01mb9rpxwg0tjjggk0hj1rqrj0
+  - is-01mb9rq0835kjwbfrgwqxavzqw
+  - is-01mb9rq1zdrce38gx94jpka5v9
+  - is-01mb9rq3f320z272ndryx5r9fm
+hold: null
+hold_until: null
+created_at: 2027-01-01T23:16:06.449Z
+updated_at: 2027-01-01T23:18:35.147Z
+started_at: 2027-01-01T23:18:35.146Z
+---
