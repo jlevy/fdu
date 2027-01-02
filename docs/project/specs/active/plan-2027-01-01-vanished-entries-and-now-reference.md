@@ -5,7 +5,7 @@
 **Author:** fdu project, incorporating design motivation from `@Jhon-L-Smith` (#517,
 #518)
 
-**Status:** Ready for Implementation (Reviews A and B addressed)
+**Status:** Ready for Implementation (Reviews A, B, and C addressed)
 
 ## Overview
 
@@ -102,8 +102,8 @@ fresh snapshot:
 | Same, then `observe_path_entering(&abs_dir)` returns `Ok((EntryKind::Dir, ..))` or other `Err(e)` | Raced back to directory or real I/O failure: keep `Error::io` | Incomplete; no fresh snapshot | Unchanged |
 | Narrowed-population `look_up_control` probe before `list_directory` hits `NotADirectory` | Return `Ok(None)` so `list_directory` classifies the path via the rows above | Decided by `list_directory` outcome | Unchanged |
 | Listed child `stat` hits `NotFound` (`missing_as_none`, `linux_dents::observe`) | Omit listed child (existing `fdu-k2l5` behavior) | Complete | `+1` (buffered in `linux_dents::Counts`) |
-| `read_control_source` hits `NotFound` on exact `.gitignore` (`ControlSpelling::Exact`) | Exact listed file vanished: omit/retract the `.gitignore` entry before publishing the row and emit `Op::ControlRemove` if a prior control existed | Complete | `+1` |
-| `read_control_source` hits `NotFound` on a case variant (`ControlSpelling::Variant`, e.g., `.GITIGNORE` probing canonical `.gitignore`) | Decide rule removal and entry retention separately: drop prior control rule if held, and verify/retain the actual listed variant row without deleting a live `.GITIGNORE` file | Complete | `+1` |
+| `read_control_source` hits `NotFound` on exact `.gitignore` (`ControlSpelling::Exact`) | First-read miss in the listing: omit/retract the `.gitignore` entry before publishing the row and emit `Op::ControlRemove` if a prior control existed. If the same listing already read and used a control source for this directory, keep `Error::io` (earlier sibling classifications cannot be undone) | Complete on first-read miss; incomplete with no fresh snapshot if contradicting an earlier read in the same listing | `+1` on recoverable first-read miss |
+| `read_control_source` hits `NotFound` on a case variant (`ControlSpelling::Variant`, e.g., `.GITIGNORE` probing canonical `.gitignore`) | Decide rule removal and entry retention separately: verify/retain the actual listed variant row without deleting a live `.GITIGNORE` file. On a first-read miss in the listing, drop any prior control rule; if an earlier read in the same listing already used `.gitignore`, keep the live variant row and keep `Error::io` | Complete on first-read miss; incomplete with no fresh snapshot if contradicting an earlier read in the same listing | `+1` on recoverable first-read miss |
 
 #### Route Mechanics
 
@@ -122,7 +122,11 @@ fresh snapshot:
     (`ignored_heads.remove(path) || parent_ignored(parent)`—never calling mutating
     `SummaryControls::classify`), clear `controls.parent = None` when removing from
     `ignored_heads`, and decrement `self.all.dirs` (and `controls.unignored.dirs` when
-    unignored) with `saturating_sub(1)`.
+    unignored) with `saturating_sub(1)`. For an admitted non-directory replacement on
+    the streaming summary route, retract the old directory contribution (`Op::Remove`)
+    once before counting the replacement under its new kind (`Op::Upsert`), while index
+    replacement on reconcile, revalidate, and opened routes keeps the
+    single-`Op::Upsert` rule below.
 - **Detached cold walks (`scan.rs`, `index.rs` — `FullIndex` and `FoldedIndex`):**
   - Send
     `WalkMessage::DirectoryVanished { path: PathBuf, replacement: Option<(EntryKind, Attrs)> }`
@@ -192,7 +196,7 @@ fresh snapshot:
 | Grammar (`parse_instant`) | Public `pub fn parse_instant(input: &str) -> Result<SystemTime>` in `query_values.rs`, re-exported from `fdu_core::query`. Accepts RFC 3339 with explicit offset (`2026-08-10T18:22:31Z`) and `@<seconds>[.<nanos>]`. Rejects empty strings, relative ages (`7d`, `2h`), `"now"`, and malformed stamps with instant-specific hints (never mentioning `2h` or `now`). Fixes the `parse_timestamp` UTF-8 slice panic (`query_values.rs:444-454`) with `value.is_ascii()`. |
 | Range and tick precision | Rejects any instant whose `SystemTime` fails `system_time_to_nanos(instant).is_some()`, checking signed `i64`-nanosecond bounds uniformly across Unix and Windows before `UNIX_EPOCH.checked_sub` so pre-1677 (`1600-01-01T00:00:00Z`), post-2262 (`2300-01-01T00:00:00Z`), and the `i64::MIN` endpoint (`@-9223372036.854775808` — either handled in `system_time_to_nanos` or rejected cleanly) behave identically on every OS and never yield `age_reference_ns: null`. On Windows, sub-100 ns fractions follow `SystemTime`’s 100 ns `FILETIME` tick resolution (documented and tested at `@0.000000001`). Existing unpinned `Request::new` Rust callers keep their current behavior. |
 | Request plumbing (`fdu-core`) | Add `pub now: Option<&'a str>` on `#[non_exhaustive] ReadSpec<'a>`, `pub const fn now_axis(&self) -> &'static str` on `AxisNames` (`"--now"` vs `"now"`), private `now_pinned: bool` on `Request` (set when `ReadSpec.now.is_some()`), and `RequestError::WatchNow` on `#[non_exhaustive] RequestError` refused in `Request::validate_delivery` whenever `delivery.watch.is_some()`. Route `parse_instant` errors through `named_refusal(..., axes.now_axis())`. |
-| `OpenedIndex` `ReportRequest` | Add `pub age_reference: Option<SystemTime>` (default `None`) on `#[non_exhaustive] ReportRequest` (`engine_contract.rs:1215`). In `opened/read.rs::read_request`, pass `request.age_reference.unwrap_or(request.now)` as `Request.now` while keeping `request.now` as `generated_at`. |
+| `OpenedIndex` `ReportRequest` | Add `pub age_reference: Option<SystemTime>` (default `None`) on `#[non_exhaustive] ReportRequest` (`engine_contract.rs:1215`). In `opened/read.rs::read_request`, pass `request.age_reference.unwrap_or(request.now)` as `Request.now` while keeping `request.now` as `generated_at`. During opened projection validation, apply the same `system_time_to_nanos(instant).is_some()` representability check to any explicit `age_reference = Some(instant)` regardless of view (including non-`ages` views), while leaving `age_reference = None` and unpinned `Request::new` unchanged. |
 | Provenance separation | `provenance.scan_started_at` and `provenance.generated_at` stay real wall-clock instants (or `projection.generated_at` on `OpenedIndex` `ReportProjection`) regardless of `--now` / `Query.now`. |
 | CLI (`crates/fdu`) | Add `--now <TIMESTAMP>` on `pub struct Cli` (`self.now.as_deref()` in `Cli::spec`), placed under **Selection** in the Six Axes table (`docs/project/architecture/fdu-design-principles.md`). Update `--help`, `--docs`, `SKILL.md`, `docs/usage.md` (documenting `ctime` versus `--time=modified` with `--now`), and `docs/machine-output.md` (`age_reference_ns`). On `main`, `cli_graph_extraction.rs::ALLOWED` refuses `--now` alongside `--since`/`--before`/`--time`; once `#525` admits `--since`/`--before`/`--time` on `--extract`, add `"now"` to `ALLOWED` and forward `spec.read.now` (matching `graph_export.rs:280`), while `--capabilities` keeps refusing `--now`. |
 | Python (`crates/fdu-py`) | Append `now` (`str` or `None`, default `None`) after the existing positional fields on `Query` (`_models.py`), forward it in `_query_kwargs` (`_api.py`), pop `"now"` into the `ReportProjection` wire dict (`opened.py`), propagate the resolved instant into `ReportRequest.age_reference` (`opened_binding.rs::parse_report`), thread it into `ReadSpec` (`src/lib.rs`), and add `--now` to `tests/parity/py/parity_cli.py`. Test watch refusal at `index.watch(WatchOptions(query=Query(now=...)))`, where `fdu-core` validation runs. |
@@ -243,20 +247,25 @@ Give each distinct failure mode one focused regression test:
 - **Part 1 (`#250`):**
   - Cold walks (`scan_into_index` at 1 and 4 workers including `--ignored=exclude` and
     `--ignored=only`, `scan_into_folded_index`, `scan_summary_fold`): directory vanish
-    (`NotFound`), ordinary `ENOTDIR` replacement, dangling-symlink `NotFound`
-    replacement, vanished-parent `ENOTDIR` (assert `complete == false` and no fresh
-    snapshot), directory-named-`.gitignore` replaced by `.gitignore` file (assert
-    `complete == false` and no fresh snapshot), root `NotFound`/`NotADirectory` failure,
-    folded-tree `newest_activity` repair on both clocks when the newest surviving file
-    is outside the retained set, and parent-before-discovery flush regression test.
+    (`NotFound`), ordinary `ENOTDIR` replacement (asserting `dirs == 0` and `files == 1`
+    on a single-child replacement fixture across `SummaryFold` and index routes),
+    dangling-symlink `NotFound` replacement, vanished-parent `ENOTDIR` (assert
+    `complete == false` and no fresh snapshot), directory-named-`.gitignore` replaced by
+    `.gitignore` file (assert `complete == false` and no fresh snapshot), root
+    `NotFound`/`NotADirectory` failure, folded-tree `newest_activity` repair on both
+    clocks when the newest surviving file is outside the retained set, and
+    parent-before-discovery flush regression test.
   - `reconcile_target_inner`, `reconcile_direct_parallel` (verifying single-`Op::Upsert`
     replacement survives `apply_deferred_reconcile` sorting), `pub fn revalidate`
     (verifying identical replay at `batch_size = 1` and large `batch_size` with
     `stale = 0`), and `OpenedIndex` discovery (verifying full `max_files` budget refusal
     and concurrent recreation returning `DiscoveryAnswer::Stale`).
-  - Control-file races: exact `.gitignore` vanish (zero phantom entry, no stale rules)
-    and `.gitignore` + `.GITIGNORE` coexistence with only canonical `.gitignore` removed
-    (`.GITIGNORE` retained).
+  - Control-file races: exact `.gitignore` vanish (zero phantom entry, no stale rules),
+    `.gitignore` + `.GITIGNORE` coexistence with canonical `.gitignore` removed before
+    being read (first-read miss: complete, `.GITIGNORE` retained), and the order where
+    `.gitignore` is read first and then vanishes before `.GITIGNORE` probes it
+    (contradicting an earlier read in the same listing: `.GITIGNORE` retained,
+    `complete == false`, no fresh snapshot).
   - Monotonic `ScanReport` / `ProgressTally` assertions alongside exact surviving
     `Index` and report totals; clean snapshot write and `--stale-ok` reload without
     phantom dirs.
@@ -280,7 +289,9 @@ Give each distinct failure mode one focused regression test:
   - `ReportRequest.age_reference` and Python `OpenedIndex.read(ReportProjection(...))`
     tests confirming unified `since`/`before`/`age_reference_ns`/`age_ns`/`ages` while
     `provenance.generated_at` remains `projection.generated_at` (and wall clock on CLI,
-    `fdu.report()`, and `Index.report()`).
+    `fdu.report()`, and `Index.report()`), plus typed
+    `ReportRequest.age_reference = Some(...)` refusal on out-of-range instants across
+    non-`ages` views while `None` stays unchanged.
   - Same-build snapshot reuse with two different `--now` pins asserting identical scan
     totals alongside shifted ages and windows; deterministic `--time=modified` CLI
     golden replayed cleanly through `make parity-check`.
