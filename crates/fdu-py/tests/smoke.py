@@ -39,6 +39,7 @@ from fdu import (
     InvalidArgumentError,
     Query,
     Selection,
+    TimeBasis,
     View,
     WatchOptions,
 )
@@ -673,41 +674,95 @@ def main() -> None:
         raise AssertionError("an opened read must refuse a zero page denominator")
 
     # Query.now pins age_reference_ns across fdu.report(), Index.report(), and
-    # OpenedIndex.read(ReportProjection(...)), keeps provenance.generated_at at real wall
-    # clock (or projection.generated_at), and is refused by index.watch(WatchOptions(...)).
+    # OpenedIndex.read(ReportProjection(...)), resolves relative since/before windows and
+    # age bands against that instant, keeps provenance.generated_at at real wall clock (or
+    # projection.generated_at), and is refused on invalid input and index.watch(...).
     pin_str = "2020-01-01T00:00:00Z"
     pin_ns = 1_577_836_800_000_000_000
+    old_mtime_s = 1_577_831_400  # 2019-12-31T22:30:00Z (90m before pin_str -> "1h to 1d")
+    old_age_ns = 5_400_000_000_000
     wall_before = datetime.now(tz=UTC)
-    pinned_one_shot = fdu.report(
-        opened_root,
-        query=Query(views=(View.SUMMARY, View.AGES), now=pin_str),
-        cache=CachePolicy.OFF,
-    )
-    assert pinned_one_shot.as_dict()["age_reference_ns"] == pin_ns
-    assert pinned_one_shot.provenance.generated_at >= wall_before - timedelta(seconds=2)
 
-    pinned_idx = fdu.open(opened_root, cache=CachePolicy.OFF)
-    held_report = pinned_idx.report(Query(views=(View.SUMMARY, View.AGES), now=pin_str))
-    assert held_report.as_dict()["age_reference_ns"] == pin_ns
-    assert held_report.provenance.generated_at >= wall_before - timedelta(seconds=2)
-    try:
-        with pinned_idx.watch(WatchOptions(query=Query(now=pin_str))):
-            pass
-    except InvalidArgumentError as error:
-        assert "now" in str(error) and "watch" in str(error), error
-    else:
-        raise AssertionError("index.watch must refuse Query(now=...)")
+    with tempfile.TemporaryDirectory() as pinned_tmp:
+        pinned_dir = pathlib.Path(pinned_tmp)
+        old_file = pinned_dir / "old.txt"
+        old_file.write_bytes(b"pinned-old")
+        os.utime(old_file, (old_mtime_s, old_mtime_s))
+        (pinned_dir / "recent.txt").write_bytes(b"pinned-recent")
 
-    proj_gen = datetime(2026, 6, 1, 0, 0, 0, tzinfo=UTC)
-    proj_res = opened.read(
-        ReportProjection(
-            query=Query(views=(View.SUMMARY, View.AGES), now=pin_str),
-            generated_at=proj_gen,
+        pinned_query = Query(
+            views=(View.FILES, View.AGES),
+            selection=Selection(
+                kinds=(EntryKind.FILE,),
+                time=TimeBasis.MODIFIED,
+                since="2h",
+                before="30m",
+            ),
+            now=pin_str,
         )
-    )
-    proj_report = proj_res.results[0].value
-    assert proj_report.as_dict()["age_reference_ns"] == pin_ns
-    assert proj_report.provenance.generated_at == proj_gen
+        pinned_one_shot = fdu.report(pinned_dir, query=pinned_query, cache=CachePolicy.OFF)
+        assert pinned_one_shot.as_dict()["age_reference_ns"] == pin_ns
+        assert pinned_one_shot.provenance.generated_at >= wall_before - timedelta(seconds=2)
+        one_shot_files = pinned_one_shot.as_dict()["reports"][0]["files"]
+        assert [row["path"] for row in one_shot_files] == ["old.txt"]
+        assert one_shot_files[0]["age_ns"] == old_age_ns
+
+        pinned_idx = fdu.open(pinned_dir, cache=CachePolicy.OFF)
+        held_report = pinned_idx.report(pinned_query)
+        assert held_report.as_dict()["age_reference_ns"] == pin_ns
+        assert held_report.provenance.generated_at >= wall_before - timedelta(seconds=2)
+        held_files = held_report.as_dict()["reports"][0]["files"]
+        assert [row["path"] for row in held_files] == ["old.txt"]
+        assert held_files[0]["age_ns"] == old_age_ns
+        try:
+            with pinned_idx.watch(WatchOptions(query=Query(now=pin_str))):
+                pass
+        except InvalidArgumentError as error:
+            assert "now" in str(error) and "watch" in str(error), error
+        else:
+            raise AssertionError("index.watch must refuse Query(now=...)")
+
+        proj_gen = datetime(2026, 6, 1, 0, 0, 0, tzinfo=UTC)
+        with OpenedIndex.open(pinned_dir) as pinned_opened:
+            p_state = pinned_opened.state()
+            p_cursor = p_state.change_cursor
+            for _ in range(40):
+                if p_state.state.coverage.kind is CoverageKind.COMPLETE:
+                    break
+                p_cursor = pinned_opened.changes(p_cursor, timeout=0.25).cursor
+                p_state = pinned_opened.state()
+            assert p_state.state.coverage.kind is CoverageKind.COMPLETE, p_state
+
+            proj_res = pinned_opened.read(
+                ReportProjection(query=pinned_query, generated_at=proj_gen)
+            )
+            proj_report = proj_res.results[0].value
+            proj_dict = proj_report.as_dict()
+            assert proj_dict["age_reference_ns"] == pin_ns
+            assert proj_report.provenance.generated_at == proj_gen
+            proj_files = proj_dict["reports"][0]["files"]
+            assert [row["path"] for row in proj_files] == ["old.txt"]
+            assert proj_files[0]["age_ns"] == old_age_ns
+            proj_bands = {band["band"]: band["files"] for band in proj_dict["reports"][1]["bands"]}
+            assert (
+                proj_bands["1h to 1d"] == 1
+                and proj_bands["under 1h"] == 0
+                and proj_bands["over 3y"] == 0
+                and proj_bands["future"] == 0
+            ), proj_bands
+
+            # Relative / invalid `Query(now="2h")` is refused across all three Python routes.
+            for call in (
+                lambda: fdu.report(pinned_dir, query=Query(now="2h"), cache=CachePolicy.OFF),
+                lambda: pinned_idx.report(Query(now="2h")),
+                lambda: pinned_opened.read(ReportProjection(query=Query(now="2h"))),
+            ):
+                try:
+                    call()
+                except InvalidArgumentError as error:
+                    assert "now" in str(error) and "`now`" not in str(error), error
+                else:
+                    raise AssertionError("relative Query(now='2h') must raise InvalidArgumentError")
 
     # Version and cursor identities are scoped to one opened session. Crossing them
     # between roots must remain a typed recovery condition rather than a generic native

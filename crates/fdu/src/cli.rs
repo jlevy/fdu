@@ -343,7 +343,10 @@ WHAT WAS WRITTEN RECENTLY
   --view summary, and where the selection admits files alone each is what --kind
   file with the --since/--before window it names selects. Machine output adds each
   band's edges and the cumulative total of it and every newer band. Without --kind
-  file a window admits whole directories, which the bands never do.
+  file a window admits whole directories, which the bands never do. Pass
+  --now <TIMESTAMP> (RFC 3339 with offset or @<seconds>) to pin the reference
+  instant for relative windows and ages without moving wall-clock provenance
+  (one-shot reports only).
 
 HOW FULL THE DISK IS
   fdu PATH --view volumes

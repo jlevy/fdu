@@ -670,8 +670,11 @@ fdu PATH --stale-ok --cache-dir DIR --kind file --since 2026-11-11T08:00:00Z --b
 fdu PATH --stale-ok --cache-dir DIR --kind dir --include node_modules --long
 ```
 
-Give the later windows absolute bounds: a relative bound is measured from each command’s
-own instant, not from the walk.
+Give the later windows absolute bounds, or pass `--now <TIMESTAMP>` (RFC 3339 with an
+offset, or `@<seconds>`) to pin the reference instant for relative `--since`/`--before`
+bounds, rendered ages, and `--view ages` without altering `provenance.generated_at` or
+`provenance.scan_started_at`. Pair `--now` with `--time modified` on freshly created
+test fixtures whose `ctime` is wall-clock now; `--now` is incompatible with `--watch`.
 DIR belongs outside PATH. The default, `~/.cache/fdu` on macOS and Linux and
 `%LOCALAPPDATA%/fdu` on Windows, is inside `~`, and on macOS and Linux inside
 `~/.cache`, so a snapshot left there is itself a file written in the window, on the
@@ -1250,7 +1253,10 @@ WHAT WAS WRITTEN RECENTLY
   --view summary, and where the selection admits files alone each is what --kind
   file with the --since/--before window it names selects. Machine output adds each
   band's edges and the cumulative total of it and every newer band. Without --kind
-  file a window admits whole directories, which the bands never do.
+  file a window admits whole directories, which the bands never do. Pass
+  --now <TIMESTAMP> (RFC 3339 with offset or @<seconds>) to pin the reference
+  instant for relative windows and ages without moving wall-clock provenance
+  (one-shot reports only).
 
 HOW FULL THE DISK IS
   fdu PATH --view volumes

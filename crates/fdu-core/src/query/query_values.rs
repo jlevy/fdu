@@ -448,16 +448,19 @@ fn parse_epoch_inner(input: &str, value: &str, check_nanos_range: bool) -> Resul
         return Err(when_error(input, "expected only digits in the fractional seconds after `@`"));
     }
 
-    let seconds: u64 = digits
-        .parse()
-        .map_err(|_| when_error(input, "epoch seconds are outside the representable range"))?;
+    let range_hint = if check_nanos_range {
+        "instant is outside the representable nanosecond range"
+    } else {
+        "epoch seconds are outside the representable range"
+    };
+    let seconds: u64 = digits.parse().map_err(|_| when_error(input, range_hint))?;
     let nanos = fraction_to_nanos(fraction);
 
     if check_nanos_range {
         let total_nanos = u128::from(seconds) * u128::from(NANOS_PER_SEC) + u128::from(nanos);
         let max_nanos = u128::try_from(i64::MAX).unwrap_or(u128::MAX);
         if total_nanos > max_nanos {
-            return Err(when_error(input, "instant is outside the representable nanosecond range"));
+            return Err(when_error(input, range_hint));
         }
     }
 
@@ -467,16 +470,7 @@ fn parse_epoch_inner(input: &str, value: &str, check_nanos_range: bool) -> Resul
     } else {
         UNIX_EPOCH.checked_add(magnitude)
     };
-    instant.ok_or_else(|| {
-        when_error(
-            input,
-            if check_nanos_range {
-                "instant is outside the representable nanosecond range"
-            } else {
-                "epoch seconds are outside the representable range"
-            },
-        )
-    })
+    instant.ok_or_else(|| when_error(input, range_hint))
 }
 
 /// Interpret fractional digits as nanoseconds, padding or truncating to nine.
@@ -581,11 +575,15 @@ fn epoch_offset(seconds: i64, nanos: u32) -> Option<SystemTime> {
     if seconds >= 0 {
         return UNIX_EPOCH.checked_add(Duration::new(u64::try_from(seconds).ok()?, nanos));
     }
-    // Nanoseconds always run forward from the second, so a negative second with a
-    // fraction is one second further back plus the fraction forward.
+    // Subtract a single `Duration` from `UNIX_EPOCH` so sub-100 ns fractions on Windows
+    // truncate toward zero (matching `@<seconds>.<frac>`) rather than truncating toward
+    // `-∞` and overflowing `i64::MIN` at `1677-09-21T00:12:43.145224193Z` (A1).
     let magnitude = u64::try_from(seconds.checked_neg()?).ok()?;
-    let before = UNIX_EPOCH.checked_sub(Duration::from_secs(magnitude))?;
-    before.checked_add(Duration::from_nanos(u64::from(nanos)))
+    if nanos == 0 {
+        UNIX_EPOCH.checked_sub(Duration::from_secs(magnitude))
+    } else {
+        UNIX_EPOCH.checked_sub(Duration::new(magnitude - 1, NANOS_PER_SEC - nanos))
+    }
 }
 
 /// Parse a fixed-width numeric field, rejecting signs and stray characters.
@@ -1102,23 +1100,40 @@ mod tests {
         assert!(parse_instant("@-9223372036.854775808").is_err());
         assert!(parse_instant("1677-09-21T00:12:43.145224192Z").is_err());
 
-        // Both signed endpoints within `-i64::MAX..=i64::MAX` survive conversion to nanos.
-        let min_ok = parse_instant("@-9223372036.854775807").expect("min representable");
+        // Both signed endpoints within `-i64::MAX..=i64::MAX` survive conversion to nanos
+        // in both `@epoch` and RFC 3339 spellings, and pre-epoch sub-100ns fractions agree
+        // between RFC 3339 and `@epoch` on every platform (A1).
+        let min_ok = parse_instant("@-9223372036.854775807").expect("min representable epoch");
+        let min_rfc =
+            parse_instant("1677-09-21T00:12:43.145224193Z").expect("min representable rfc3339");
+        assert_eq!(min_ok, min_rfc);
         assert!(system_time_to_nanos(min_ok).is_some());
-        let max_ok = parse_instant("@9223372036.854775807").expect("max representable");
+        let max_ok = parse_instant("@9223372036.854775807").expect("max representable epoch");
+        let max_rfc =
+            parse_instant("2262-04-11T23:47:16.854775807Z").expect("max representable rfc3339");
+        assert_eq!(max_ok, max_rfc);
         assert!(system_time_to_nanos(max_ok).is_some());
+        assert_eq!(
+            parse_instant("1969-12-31T23:59:59.000000001Z").expect("pre-epoch rfc3339"),
+            parse_instant("@-0.999999999").expect("pre-epoch epoch"),
+            "RFC 3339 and @epoch must truncate pre-epoch sub-100ns ticks identically"
+        );
 
-        // Pre-1677 and post-2262 timestamps emit the identical range error on Unix and Windows.
+        // Pre-1677, post-2262, and u64-overflowing `@epoch` inputs all emit the identical
+        // nanosecond range error on Unix and Windows (A4).
         let low = parse_instant("1600-01-01T00:00:00Z").expect_err("pre-1677");
         let high = parse_instant("2300-01-01T00:00:00Z").expect_err("post-2262");
+        let huge_epoch = parse_instant("@99999999999999999999").expect_err("u64 overflow");
         let (
             Error::InvalidValue { hint: low_hint, .. },
             Error::InvalidValue { hint: high_hint, .. },
-        ) = (low, high)
+            Error::InvalidValue { hint: huge_hint, .. },
+        ) = (low, high, huge_epoch)
         else {
             panic!("expected InvalidValue range errors");
         };
         assert_eq!(low_hint, high_hint);
+        assert_eq!(low_hint, huge_hint);
     }
 
     #[test]

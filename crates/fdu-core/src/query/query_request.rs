@@ -1321,6 +1321,9 @@ impl Request {
     /// - A snapshot nothing verified ([`RequestError::WatchCacheOnly`]): the window between
     ///   the snapshot and the session's start is never observed, so the first answer would
     ///   describe a tree that may have moved and every later one would build on it.
+    /// - A pinned reference instant ([`RequestError::WatchNow`]): a watch session advances
+    ///   its age reference on each repaint, so pinning `now` / `--now` is incompatible with
+    ///   watching.
     ///
     /// Each was a guard on one surface, which is why a library caller and a Python caller
     /// could ask for what the command line refuses.
@@ -4043,13 +4046,14 @@ mod tests {
             .expect("a one-shot report is exactly what a snapshot answers");
     }
 
-    /// The order the three watch rules speak in, when a request breaks more than one.
+    /// The order the four watch rules speak in, when a request breaks more than one.
     ///
     /// The command line and the Python API both render the first refusal and stop, so this
-    /// decides which of three true statements a caller is told, and a rule moved within
+    /// decides which of several true statements a caller is told, and a rule moved within
     /// `validate_delivery` would silently change that. Scope first, because it is a fact
     /// about what a watcher can observe at all; then content, which is about what stays
-    /// current; then the cache policy, which is about the window before the watch started.
+    /// current; then the cache policy, which is about the window before the watch started;
+    /// then a pinned reference instant, which conflicts with advancing repaint clocks.
     #[test]
     fn the_watch_rules_speak_in_one_order() {
         let cache_only_watch = Delivery {
@@ -4063,27 +4067,37 @@ mod tests {
             batch_size: ScanConfig::default().batch_size,
             order: crate::ScanOrder::default(),
         };
+        let live_watch = Delivery { stale_ok: false, ..cache_only_watch.clone() };
+        let pinned_read = ReadSpec { now: Some("2026-08-10T18:22:31Z"), ..ReadSpec::new() };
         let everything = RequestSpec {
             scan_depth: Some("2"),
             analyze: Some("lines"),
+            read: pinned_read,
             ..RequestSpec::new(root())
         };
         let steps = [
-            (everything, RequestError::WatchScope),
+            (everything, &cache_only_watch, RequestError::WatchScope),
             (
                 RequestSpec { scan_depth: None, ..everything },
+                &cache_only_watch,
                 RequestError::WatchContent { named: AnalysisSet::LINES_ONLY, views: Vec::new() },
             ),
             (
                 RequestSpec { scan_depth: None, analyze: None, ..everything },
+                &cache_only_watch,
                 RequestError::WatchCacheOnly,
             ),
+            (
+                RequestSpec { scan_depth: None, analyze: None, ..everything },
+                &live_watch,
+                RequestError::WatchNow,
+            ),
         ];
-        for (spec, expected) in steps {
-            assert_eq!(built(&spec).validate_delivery(&cache_only_watch), Err(expected));
+        for (spec, delivery, expected) in steps {
+            assert_eq!(built(&spec).validate_delivery(delivery), Err(expected));
         }
         built(&RequestSpec::new(root()))
-            .validate_delivery(&Delivery { stale_ok: false, ..cache_only_watch })
+            .validate_delivery(&live_watch)
             .expect("nothing left to refuse");
     }
 

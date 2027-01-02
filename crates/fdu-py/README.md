@@ -374,8 +374,13 @@ entries the row counts, of any kind, never the report root’s own time, and `No
 it counts nothing. Its `newest_file_time_ns` keeps the newest regular file alone.
 `Report.age_reference_ns` is the instant every age is measured from, including negative
 future ages and pre-epoch mtime, and `Report.age_reference_at` is that instant as a
-`datetime`. A `Watch.report()` measures from the instant it is called; the windows its
-query selects by stay as the query resolved them.
+`datetime`. Set `Query(now=...)` (an RFC 3339 timestamp with explicit offset or
+`@<seconds>`) to pin that reference instant for relative `since`/`before` windows,
+rendered ages, and `View.AGES` across `fdu.report()`, `Index.report()`, and
+`OpenedIndex.read(ReportProjection(...))` without moving wall-clock provenance
+(`provenance.generated_at` / `scan_started_at`). A `Watch.report()` measures from the
+instant it is called and refuses `Query(now=...)`; the windows its query selects by stay
+as the query resolved them.
 `time_at` and `age_reference_at` are timezone-aware UTC `datetime` values derived from
 the exact nanoseconds, floored to the microsecond.
 An unrepresentable reference yields `None` age.
