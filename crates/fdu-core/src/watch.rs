@@ -5103,31 +5103,35 @@ mod tests {
             verified.ops
         );
 
-        // B1: When a parent directory becomes a regular file, looking up `.gitignore` for
-        // a deleted `.GITIGNORE` variant hits `NotADirectory` on Unix and must escalate to
-        // `InvalidateSubtree` rather than silently succeeding as `ControlRemove`.
+        // B1 / C2: When a parent directory becomes a regular file, `look_up_control`
+        // (via both `read_directory_control_or_removal` and `resolve_listed_control` on
+        // `.GITIGNORE`) hits `NotADirectory` on Unix and must return an error rather than
+        // swallowing it as `ControlRead::None`.
         #[cfg(unix)]
         {
             fs::write(root.join("d"), b"not-a-dir").expect("file d");
-            let mut variant_intent = CoalescedIntent::default();
-            variant_intent.pending.insert(
-                PathBuf::from("d/.GITIGNORE"),
-                Pending::Verify { relist_if_dir: false, renamed: false, attributes_changed: false },
-            );
-            let verified = verify_paths(
-                &root,
-                WatchConfig::default(),
-                &variant_intent,
+            let err = crate::scan::read_directory_control_or_removal(
                 &ScanConfig::default(),
+                &root,
+                Path::new("d/.gitignore"),
+            )
+            .expect_err("NotADirectory on parent must error in read_directory_control_or_removal");
+            assert!(
+                matches!(&err, Error::Io { source, .. } if source.kind() == std::io::ErrorKind::NotADirectory),
+                "expected NotADirectory Io error, got {err:?}"
+            );
+            let resolved = crate::scan::resolve_listed_control(
+                &ScanConfig::default(),
+                &root,
+                Path::new("d/.GITIGNORE"),
+                std::ffi::OsStr::new(".GITIGNORE"),
+                EntryKind::File,
+                false,
             );
             assert!(
-                verified.ops.iter().any(|op| matches!(
-                    op,
-                    Op::InvalidateSubtree { path, reason: InvalidateReason::VerificationFailed }
-                        if path == Path::new("d")
-                )),
-                "NotADirectory on parent during variant control lookup must invalidate parent: {:?}",
-                verified.ops
+                matches!(&resolved.error, Some(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotADirectory),
+                "expected NotADirectory error from resolve_listed_control, got {:?}",
+                resolved.error
             );
         }
     }

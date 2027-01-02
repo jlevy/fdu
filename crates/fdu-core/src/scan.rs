@@ -7709,6 +7709,20 @@ fn reconcile_target_inner(
                                 }
                             }
                             report.scan.errors.push(Error::io(&abs_dir, error));
+                            // Emit `Op::ControlRemove` with the pre-open `control_baseline`
+                            // BEFORE `remove_known_children` flushes child removals (which
+                            // bump `rel_dir.children_revision` and would invalidate a
+                            // `ControlOnly` `.gitignore`'s `absence_guard_identity`, C1).
+                            // `Op::ControlRemove` never mutates `children_revision`.
+                            if let Some(baseline) = control_baseline {
+                                batch.push(ObservationOp::if_state(
+                                    Op::ControlRemove { path: control_path },
+                                    baseline,
+                                ));
+                                if batch.len() >= config.batch_size.max(1) {
+                                    flush_reconcile_batch(target, &mut batch, sink, &mut report)?;
+                                }
+                            }
                             remove_known_children(
                                 target,
                                 &rel_dir,
@@ -7717,13 +7731,6 @@ fn reconcile_target_inner(
                                 sink,
                                 &mut report,
                             )?;
-                            if let Some(baseline) = control_baseline {
-                                batch.push(ObservationOp::if_state(
-                                    Op::ControlRemove { path: control_path },
-                                    baseline,
-                                ));
-                                flush_reconcile_batch(target, &mut batch, sink, &mut report)?;
-                            }
                         }
                         UnopenedDirectory::Vanished => {
                             if let Some(table) = controls.as_mut() {
@@ -16115,5 +16122,108 @@ mod tests {
         assert_eq!(gone.control_vanished.as_deref(), Some(Path::new(".gitignore")));
         assert_eq!(crate::counters::test_thread_snapshot().vanished_entries, 1);
         crate::counters::enable(false);
+    }
+
+    #[test]
+    fn reconcile_keep_error_drops_control_only_gitignore_without_stale_loop() {
+        // C1: Under `HiddenPolicy::prune_hidden()`, `.gitignore` is `ControlOnly` (absent
+        // from entries, guarded by `d.children_revision`). When `d` fails `list_directory`
+        // (`KeepError`) while holding a known child, removing the child must not invalidate
+        // `ControlRemove`'s `absence_guard_identity` at `batch_size = 1` or default batch size,
+        // across both root `reconcile` (`pending_upsert = Some`) and shared
+        // `reconcile_pending_handle` (`pending_upsert = None`, must settle without re-queueing).
+        for batch_size in [1_usize, 1024] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path().canonicalize().expect("canonical");
+            fs::create_dir(root.join("d")).expect("dir d");
+            write_file(&root.join("d/.gitignore"), b"*.ign\n");
+            write_file(&root.join("d/known.txt"), b"known");
+
+            let config = ScanConfig {
+                threads: Some(1),
+                hidden: Some(std::sync::Arc::new(crate::HiddenPolicy::prune_hidden([""; 0]))),
+                batch_size,
+                ..ScanConfig::default()
+            };
+
+            // 1. Exclusive root `reconcile` (`pending_upsert = Some` on `d`).
+            {
+                let (mut index, rep0) = scan_into_index(&root, &config).expect("initial scan");
+                assert!(rep0.is_complete(), "{:?}", rep0.errors);
+                assert!(index.kind(Path::new("d/.gitignore")).is_none(), "ControlOnly is absent");
+                assert!(index.control_table().contains(Path::new("d/.gitignore")));
+                assert!(index.kind(Path::new("d/known.txt")).is_some());
+
+                let d_abs = root.join("d");
+                let hook = install_walk_hook(&root, move |point| {
+                    if let WalkHookPoint::DirectoryOpen(path) = point
+                        && path == d_abs
+                    {
+                        return Some(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+                    }
+                    None
+                });
+                let rep = reconcile(&mut index, &config, &mut |_| {}).expect("reconcile");
+                drop(hook);
+
+                assert!(!rep.scan.is_complete(), "PermissionDenied must mark incomplete");
+                assert_eq!(
+                    rep.apply.stale, 0,
+                    "reconcile batch_size={batch_size}: ControlRemove must not fail absence_guard"
+                );
+                assert!(index.kind(Path::new("d/known.txt")).is_none());
+                assert!(
+                    !index.control_table().contains(Path::new("d/.gitignore")),
+                    "reconcile batch_size={batch_size}: stale ControlOnly rules must be dropped"
+                );
+            }
+
+            // 2. Shared `reconcile_pending_handle` on invalidated `d`: must settle with
+            //    `stale == 0` and empty `pending_invalidations` instead of retrying forever.
+            {
+                let (index, rep0) = scan_into_index(&root, &config).expect("initial scan");
+                assert!(rep0.is_complete(), "{:?}", rep0.errors);
+                let handle = IndexHandle::new(index);
+                handle
+                    .apply(&Observation::new(vec![Op::InvalidateSubtree {
+                        path: PathBuf::from("d"),
+                        reason: crate::InvalidateReason::VerificationFailed,
+                    }]))
+                    .expect("invalidate");
+
+                let d_abs = root.join("d");
+                let hook = install_walk_hook(&root, move |point| {
+                    if let WalkHookPoint::DirectoryOpen(path) = point
+                        && path == d_abs
+                    {
+                        return Some(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+                    }
+                    None
+                });
+                let rep = reconcile_pending_handle(&handle, &config, &mut |_| {})
+                    .expect("reconcile_pending_handle");
+                drop(hook);
+
+                let pending = handle.take_pending_invalidations().expect("pending");
+                assert!(!rep.is_complete(), "PermissionDenied must mark partial");
+                assert_eq!(
+                    rep.apply.stale, 0,
+                    "pending_handle batch_size={batch_size}: stale must be 0"
+                );
+                assert!(
+                    pending.is_empty(),
+                    "pending_handle batch_size={batch_size}: unreadable dir must settle: {pending:?}"
+                );
+                assert_eq!(
+                    handle.freshness_at(Path::new("d")).expect("freshness"),
+                    crate::Freshness::Partial
+                );
+                assert!(handle.kind(Path::new("d/known.txt")).expect("kind").is_none());
+                assert!(
+                    !handle.has_control(Path::new("d/.gitignore")).expect("has_control"),
+                    "pending_handle batch_size={batch_size}: stale ControlOnly rules must be dropped"
+                );
+            }
+        }
     }
 }
