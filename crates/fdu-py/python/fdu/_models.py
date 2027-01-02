@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Never, cast, overload
 from . import _native
 
 if TYPE_CHECKING:
-    from ._api import PortablePath, PortablePathPrefix
+    from ._api import PortablePath
 
 type JsonScalar = bool | int | float | str | None
 type JsonValue = JsonScalar | list[JsonValue] | dict[str, JsonValue]
@@ -615,7 +615,10 @@ class NamePredicateKind(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class NamePredicate:
-    """One file-name predicate within :attr:`Filter.names`."""
+    """One file-name predicate within :attr:`Filter.names`.
+
+    Syntax rules are validated authoritatively by ``fdu-core`` when compiled or evaluated.
+    """
 
     kind: NamePredicateKind
     value: str
@@ -624,22 +627,6 @@ class NamePredicate:
         raw_value = cast(object, self.value)
         if not isinstance(raw_value, str):
             raise TypeError("NamePredicate.value must be a str")
-        if self.kind is NamePredicateKind.TERMINAL_SUFFIX:
-            value = self.value
-            if not value.startswith("."):
-                raise ValueError("terminal_suffix must start with a dot")
-            if value != value.lower():
-                raise ValueError("terminal_suffix must be lowercase")
-            if len(value) < 2 or "/" in value or "\\" in value or "." in value[1:]:
-                raise ValueError("terminal_suffix must be a canonical terminal suffix")
-        elif self.kind is NamePredicateKind.LOGICAL_EXTENSION:
-            if not self.value.startswith(".") or len(self.value) < 2:
-                raise ValueError("logical_extension must start with a dot and be non-empty")
-            if "/" in self.value or "\\" in self.value:
-                raise ValueError("logical_extension must not contain path separators")
-        elif self.kind is NamePredicateKind.EXACT_NAME:
-            if not self.value or "/" in self.value or "\\" in self.value:
-                raise ValueError("exact_name must be a non-empty basename without path separators")
 
     @classmethod
     def logical_extension(cls, value: str) -> NamePredicate:
@@ -701,11 +688,11 @@ class IgnoredFrom:
 
     @classmethod
     def unknown(cls) -> IgnoredFrom:
-        return cls(IgnoredFromState.UNKNOWN)
+        return _IGNORED_FROM_UNKNOWN
 
     @classmethod
     def not_ignored(cls) -> IgnoredFrom:
-        return cls(IgnoredFromState.NOT_IGNORED)
+        return _IGNORED_FROM_NOT_IGNORED
 
     @classmethod
     def at_depth(cls, depth: int) -> IgnoredFrom:
@@ -716,12 +703,16 @@ class IgnoredFrom:
         if value is None:
             return None
         if value == "unknown":
-            return cls.unknown()
+            return _IGNORED_FROM_UNKNOWN
         if value == "not_ignored":
-            return cls.not_ignored()
+            return _IGNORED_FROM_NOT_IGNORED
         if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-            return cls.at_depth(value)
+            return cls(IgnoredFromState.DEPTH, value)
         raise TypeError(f"invalid ignored_from wire value: {value!r}")
+
+
+_IGNORED_FROM_UNKNOWN = IgnoredFrom(IgnoredFromState.UNKNOWN)
+_IGNORED_FROM_NOT_IGNORED = IgnoredFrom(IgnoredFromState.NOT_IGNORED)
 
 
 _I64_MIN = -(2**63)
@@ -771,8 +762,7 @@ class Filter:
     kinds: tuple[EntryKind, ...] = ()
     ignored: IgnoredEntries | None = None
     subtree: SubtreeScope | None = None
-    path_prefix: PortablePathPrefix | str | None = None
-    directory_metrics: DirectoryMetricBasis | None = None
+    directory_metrics: DirectoryMetricBasis = DirectoryMetricBasis.OWN
     ancestor_names: tuple[str, ...] = ()
     names: tuple[NamePredicate, ...] = ()
     kind_ids: tuple[str, ...] = ()
@@ -796,23 +786,17 @@ class Filter:
         _validate_size_bound("max_size", self.max_size)
         _validate_time_bound("since", self.since)
         _validate_time_bound("before", self.before)
-        if len(set(self.ancestor_names)) != len(self.ancestor_names):
-            raise ValueError("ancestor_names entries must be unique")
-        if any(
-            not name or name in {".", ".."} or "/" in name or "\\" in name
-            for name in self.ancestor_names
-        ):
-            raise ValueError("ancestor_names entries must be exact path-component names")
-        terminals = [
-            pred.value for pred in self.names if pred.kind is NamePredicateKind.TERMINAL_SUFFIX
-        ]
-        if len(set(terminals)) != len(terminals):
-            raise ValueError("terminal_suffix predicates must be unique")
 
 
 @dataclass(frozen=True, slots=True)
 class Selection:
-    """Rows selected from an already-built index."""
+    """Rows selected from an already-built index.
+
+    Pass ``filter=Filter(...)`` to access the unified filter predicates (``max_size``,
+    ``subtree``, ``directory_metrics``, ``ancestor_names``, ``names``, ``kind_ids``,
+    ``family_ids``, ``group_ids``), or use the pre-0.9.0 direct fields (which default to
+    :attr:`DirectoryMetricBasis.SUBTREE` for report views).
+    """
 
     include: tuple[str, ...] = ()
     exclude: tuple[str, ...] = ()
@@ -846,15 +830,6 @@ class Selection:
     type_mix: int | Bound | str | None = None
     #: Unified :class:`Filter` alternative to setting direct filter fields on ``Selection``.
     filter: Filter | None = None
-    max_size: int | str | None = None
-    subtree: SubtreeScope | None = None
-    path_prefix: PortablePathPrefix | str | None = None
-    directory_metrics: DirectoryMetricBasis | None = None
-    ancestor_names: tuple[str, ...] = ()
-    names: tuple[NamePredicate, ...] = ()
-    kind_ids: tuple[str, ...] = ()
-    family_ids: tuple[str, ...] = ()
-    group_ids: tuple[str, ...] = ()
     #: Extension granularity for ``View.EXTENSIONS`` (default ``ExtensionLevel.RAW``).
     extension_level: ExtensionLevel = ExtensionLevel.RAW
     #: Opt in to 0-based ``ignored_from`` ancestor depth on list and tree rows.
@@ -868,11 +843,6 @@ class Selection:
             ("include", self.include),
             ("exclude", self.exclude),
             ("kinds", self.kinds),
-            ("ancestor_names", self.ancestor_names),
-            ("names", self.names),
-            ("kind_ids", self.kind_ids),
-            ("family_ids", self.family_ids),
-            ("group_ids", self.group_ids),
         ):
             if isinstance(value, str):
                 raise TypeError(f"{name} takes a tuple of values; wrap the single value in a tuple")
@@ -885,7 +855,6 @@ class Selection:
             if isinstance(value, int) and value < 0:
                 raise ValueError(f"{name} must be non-negative or Bound.ALL")
         _validate_size_bound("min_size", self.min_size)
-        _validate_size_bound("max_size", self.max_size)
         _validate_time_bound("since", self.since)
         _validate_time_bound("before", self.before)
         if not isinstance(cast(object, self.include_ignored_from), bool):
@@ -896,21 +865,12 @@ class Selection:
                     self.include,
                     self.exclude,
                     self.min_size is not None,
-                    self.max_size is not None,
                     self.size != _DEFAULT_SIZE,
                     self.since is not None,
                     self.before is not None,
                     self.time is not None,
                     self.kinds,
                     self.ignored is not None,
-                    self.subtree is not None,
-                    self.path_prefix is not None,
-                    self.directory_metrics is not None,
-                    self.ancestor_names,
-                    self.names,
-                    self.kind_ids,
-                    self.family_ids,
-                    self.group_ids,
                 )
             )
             if has_direct:
@@ -926,21 +886,13 @@ class Selection:
             include=self.include,
             exclude=self.exclude,
             min_size=self.min_size,
-            max_size=self.max_size,
             size=self.size,
             since=self.since,
             before=self.before,
             time=self.time,
             kinds=self.kinds,
             ignored=self.ignored,
-            subtree=self.subtree,
-            path_prefix=self.path_prefix,
-            directory_metrics=self.directory_metrics,
-            ancestor_names=self.ancestor_names,
-            names=self.names,
-            kind_ids=self.kind_ids,
-            family_ids=self.family_ids,
-            group_ids=self.group_ids,
+            directory_metrics=DirectoryMetricBasis.SUBTREE,
         )
 
 

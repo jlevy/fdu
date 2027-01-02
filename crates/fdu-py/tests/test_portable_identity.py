@@ -132,6 +132,10 @@ def test_unix_backslash_round_trip_without_aliasing(tmp_path: Path) -> None:
     root.mkdir()
     (root / "a\\b.py").write_bytes(b"bs")
     (root / "a%5Cb.py").write_bytes(b"lit5c")
+    (root / "d\\sub").mkdir()
+    (root / "d\\sub" / "in_bs.txt").write_bytes(b"11")
+    (root / "d%5Csub").mkdir()
+    (root / "d%5Csub" / "in_lit.txt").write_bytes(b"2222")
 
     with opened.OpenedIndex.open(root) as index:
         _wait_ready(index)
@@ -141,18 +145,27 @@ def test_unix_backslash_round_trip_without_aliasing(tmp_path: Path) -> None:
 
         row_bs = by_native[Path("a\\b.py")]
         row_lit = by_native[Path("a%5Cb.py")]
+        dir_bs = by_native[Path("d\\sub")]
+        dir_lit = by_native[Path("d%5Csub")]
         assert row_bs.portable_path == "a%5Cb.py"
         assert row_lit.portable_path == "a%255Cb.py"
+        assert row_bs.portable_path.to_native_path() == Path("a\\b.py")
+        assert row_lit.portable_path.to_native_path() == Path("a%5Cb.py")
 
         resp = index.read(
             opened.Lookup(row_bs.portable_path),
             opened.Lookup(row_lit.portable_path),
             opened.Lookup("a\\b.py"),
             opened.Lookup("a%5Cb.py"),
+            opened.DirectoryRollUp.portable(dir_bs.portable_path),
+            opened.DirectoryRollUp.native("d%5Csub"),
+            opened.Tree.portable(dir_bs.portable_path),
+            opened.Tree.native("d%5Csub"),
         )
+        r = resp.results
         paths = [
             res.value.value.path
-            for res in resp.results
+            for res in r[:4]
             if isinstance(res, opened.LookupResult) and res.value.value is not None
         ]
         assert paths == [
@@ -161,6 +174,97 @@ def test_unix_backslash_round_trip_without_aliasing(tmp_path: Path) -> None:
             Path("a\\b.py"),
             Path("a%5Cb.py"),
         ]
+        assert isinstance(r[4], opened.RollUpResult) and r[4].value.value is not None
+        assert r[4].value.value.all.bytes == 2
+        assert isinstance(r[5], opened.RollUpResult) and r[5].value.value is not None
+        assert r[5].value.value.all.bytes == 4
+        assert isinstance(r[6], opened.TreeResult) and r[6].value.value is not None
+        assert [row.path for row in r[6].value.value.rows] == [Path("d\\sub/in_bs.txt")]
+        assert isinstance(r[7], opened.TreeResult) and r[7].value.value is not None
+        assert [row.path for row in r[7].value.value.rows] == [Path("d%5Csub/in_lit.txt")]
+
+        receipt = index.refresh([row_bs.portable_path, dir_bs.portable_path])
+        assert set(receipt.accepted) == {Path("a\\b.py"), Path("d\\sub")}
+        index.prioritize([dir_bs.portable_path, dir_lit.portable_path])
+
+
+def test_python_portable_path_parity_mode_equality_and_safety(tmp_path: Path) -> None:
+    from pathlib import PurePosixPath
+
+    # Subclass preservation (B4) and to_native_path() (A2).
+    class SubPortable(PortablePath):
+        pass
+
+    base = PortablePath.parse("dir/a%25b.py")
+    sub = SubPortable(base)
+    assert type(sub) is SubPortable
+    assert base.to_native_path() == Path("dir/a%b.py")
+    assert PortablePath("").to_native_path() == Path("")
+
+    # Mode-aware equality and hashing on Lookup, DirectoryRollUp, and Tree (B1).
+    lp = opened.Lookup.portable("a%25b.py")
+    ln = opened.Lookup("a%25b.py")
+    ln2 = opened.Lookup.native("a%25b.py")
+    assert lp != ln
+    assert ln == ln2
+    assert hash(ln) == hash(ln2)
+    assert len({lp, ln, ln2}) == 2
+
+    rp = opened.DirectoryRollUp.portable("dir%25one")
+    rn = opened.DirectoryRollUp("dir%25one")
+    rn2 = opened.DirectoryRollUp.native("dir%25one")
+    assert rp != rn and rn == rn2 and len({rp, rn, rn2}) == 2
+
+    tp = opened.Tree.portable("dir%25one")
+    tn = opened.Tree("dir%25one")
+    tn2 = opened.Tree.native("dir%25one")
+    assert tp != tn and tn == tn2 and len({tp, tn, tn2}) == 2
+
+    # .native() rejects PortablePath and preserves "" (A3).
+    for cls in (opened.Lookup, opened.DirectoryRollUp, opened.Tree):
+        with pytest.raises(TypeError, match="PortablePath"):
+            cls.native(base)  # type: ignore[arg-type]
+    assert opened.DirectoryRollUp() == opened.DirectoryRollUp.native()
+    assert opened.DirectoryRollUp.native("").path == ""
+    assert opened.Tree() == opened.Tree.native()
+    assert opened.Tree.native("").path == ""
+    assert opened.Lookup.native("").path == ""
+
+    # FileRow.portable_path and TreeNode.portable_path parity (A2).
+    root = tmp_path / "report_root"
+    root.mkdir()
+    (root / "a%b.py").write_bytes(b"111")
+    report = fdu.report(root, query=fdu.Query(views=(fdu.View.FILES, fdu.View.TREE)))
+    files_sec, tree_sec = report.sections
+    assert isinstance(files_sec, fdu.FilesSection) and len(files_sec.files) == 1
+    assert isinstance(files_sec.files[0].portable_path, PortablePath)
+    assert files_sec.files[0].portable_path == "a%25b.py"
+    assert isinstance(tree_sec, fdu.TreeSection) and tree_sec.tree is not None
+    assert tree_sec.tree.portable_path == ""
+    assert len(tree_sec.tree.children) == 1
+    assert tree_sec.tree.children[0].portable_path == "a%25b.py"
+
+    # PathLike accepted (B4), extra wire-dict keys rejected (A8), NUL rejected (B2),
+    # and oversized invalid portable diagnostic bounded (C4).
+    with opened.OpenedIndex.open(root) as index:
+        _wait_ready(index)
+        res = index.read(opened.Lookup(PurePosixPath("a%b.py"))).results[0]
+        assert isinstance(res, opened.LookupResult) and res.value.value is not None
+        assert res.value.value.path == Path("a%b.py")
+
+        with pytest.raises(ValueError, match="exactly one"):
+            index._native.read([{"kind": "lookup", "path": {"portable": "a%25b.py", "extra": 1}}])
+
+        receipt = index.refresh(["a\0b"])
+        assert receipt.accepted == ()
+        assert len(receipt.rejected) == 1
+        assert receipt.rejected[0].reason is opened.RefreshRejection.OUTSIDE_ROOT
+        assert receipt.state.coverage.kind is opened.CoverageKind.COMPLETE
+        assert receipt.state.freshness is opened.Freshness.FRESH
+
+    with pytest.raises(InvalidArgumentError) as caught:
+        PortablePath.parse("\x01" * 100_000 + "\0")
+    assert len(str(caught.value)) < 2_048
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Unix raw non-UTF-8 byte filenames")

@@ -988,6 +988,12 @@ impl PortablePath {
         crate::path_identity::decode_portable_path(self)
     }
 
+    /// Derive the canonical portable form of a relative native [`Path`].
+    #[must_use]
+    pub fn from_native_path(path: &Path) -> Self {
+        crate::path_identity::portable_path(path)
+    }
+
     /// The canonical POSIX-relative form, for transport and ordering only.
     pub fn as_str(&self) -> &str {
         &self.0
@@ -1094,6 +1100,20 @@ impl From<&Path> for EntryPath {
 impl std::borrow::Borrow<str> for PortablePath {
     fn borrow(&self) -> &str {
         &self.0
+    }
+}
+
+impl AsRef<str> for PortablePath {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::str::FromStr for PortablePath {
+    type Err = Error;
+
+    fn from_str(input: &str) -> Result<Self> {
+        Self::parse(input)
     }
 }
 
@@ -1208,13 +1228,14 @@ pub enum ContinuePolicy {
 ///
 /// Non-exhaustive, so a later projection, such as a lookup of many paths, is an additive
 /// change: a match outside this crate carries a wildcard arm, and every variant is still
-/// built as written. [`Self::Lookup`], [`Self::LookupMany`], [`Self::Tree`], and
-/// [`Self::Continue`] are non-exhaustive too, so a field one gains later is an additive
-/// change: code outside the engine builds them with [`Self::lookup`],
-/// [`Self::lookup_many`], [`Self::tree`], [`Self::continue_from`], and
-/// [`Self::continue_with_policy`], and matches them with `..`. A later field is set
-/// through a new constructor that takes it: outside this crate a built variant's field is
-/// reached only through a pattern (`if let … = &mut`), never assigned by name.
+/// built as written. [`Self::Lookup`], [`Self::LookupMany`], [`Self::RollUp`],
+/// [`Self::Tree`], and [`Self::Continue`] are non-exhaustive too, so a field one gains
+/// later, such as a tree page's row shape, is an additive change: code outside the engine
+/// builds them with [`Self::lookup`], [`Self::lookup_many`], [`Self::rollup`],
+/// [`Self::tree`], [`Self::continue_from`], and [`Self::continue_with_policy`], and
+/// matches them with `..`. A later field is set through a new constructor that takes it:
+/// outside this crate a built variant's field is reached only through a pattern
+/// (`if let … = &mut`), never assigned by name.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 #[allow(clippy::large_enum_variant)]

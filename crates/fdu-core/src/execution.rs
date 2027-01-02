@@ -755,7 +755,7 @@ fn run_root(
             // nothing per entry beyond what it reduces (review D4 on #192). Over several
             // roots a watch for the other roots runs beside it, and every directory is
             // stated so the watch sees its identity, as the index tiers state it.
-            let (mut scan, diagnostics, reached) = if let Some((roots, own)) = aliases {
+            let (scan, diagnostics, reached) = if let Some((roots, own)) = aliases {
                 let mut watch = FoldAliases::new(roots, own);
                 let (scan, diagnostics) = crate::scan::scan_summary_fold_identified(
                     &root,
@@ -781,7 +781,52 @@ fn run_root(
                 }
             };
             let complete = scan.is_complete();
-            let (summary, ignore_rules, ignored_unverified) = fold.finish(&root, &scan.errors)?;
+            let (summary, ignore_rules, ignored_unverified, scan, diagnostics, reached) =
+                if complete {
+                    let (summary, ignore_rules, ignored_unverified) =
+                        fold.finish(&root, &scan.errors)?;
+                    (summary, ignore_rules, ignored_unverified, scan, diagnostics, reached)
+                } else {
+                    // Partial walks require retained directory topology to match
+                    // `Index::set_initial_scan_freshness` without issuing automount-unsafe
+                    // post-walk `symlink_metadata` calls on live paths. Fall back to one
+                    // automount-safe index walk and project the same `SummaryPart`.
+                    let (index, mut fallback_scan, fallback_diag) = if collect_scan_diagnostics {
+                        let (index, fallback_scan, diag) =
+                            crate::scan::scan_into_index_with_diagnostics(&root, &scan_config)?;
+                        (index, fallback_scan, Some(diag))
+                    } else {
+                        let (index, fallback_scan) =
+                            crate::scan::scan_into_index(&root, &scan_config)?;
+                        (index, fallback_scan, None)
+                    };
+                    let fallback_reached = entered(&index);
+                    let summary = crate::query::unfiltered_summary(
+                        &index,
+                        crate::index::EntryId::ROOT,
+                        std::path::Path::new(""),
+                    );
+                    let ignore_rules = if index.observes_controls() {
+                        crate::control::ControlCoverage::Observed(
+                            index.control_table().observation(),
+                        )
+                    } else {
+                        crate::control::ControlCoverage::NotObserved
+                    };
+                    let ignored_unverified =
+                        index.observes_controls() && !index.all_controls_known();
+                    let _ = &mut fallback_scan;
+                    (
+                        summary,
+                        ignore_rules,
+                        ignored_unverified,
+                        fallback_scan,
+                        fallback_diag,
+                        fallback_reached,
+                    )
+                };
+            let mut scan = scan;
+            let complete = scan.is_complete();
             let performance = walked(&scan);
             let part = SummaryPart {
                 status: TreeStatus::of_walk(&root, &mut scan),
@@ -1700,6 +1745,8 @@ fn live_directory_identity(path: &Path) -> Option<(u64, u64)> {
 struct SummaryFold {
     /// Every entry the walk retained.
     all: SummaryRow,
+    /// Scan-depth boundary, when the walk stops descending at a fixed entry level.
+    max_depth: Option<usize>,
     /// The classifier, when the scan observes `.gitignore`.
     controls: Option<SummaryControls>,
     /// The first file the root total could not hold, which fails the report.
@@ -1786,6 +1833,7 @@ impl SummaryFold {
     fn new(config: &crate::ScanConfig) -> Self {
         Self {
             all: SummaryRow::default(),
+            max_depth: config.max_depth,
             controls: config.read_controls.then(|| SummaryControls {
                 table: crate::control::ControlTable::with_limits(config.control_limits),
                 ignored_heads: std::collections::HashSet::new(),
@@ -1819,7 +1867,14 @@ impl SummaryFold {
                                 .map_or(attrs.times(), |seen| seen.max(attrs.times())),
                         );
                     }
-                    EntryKind::Dir => self.all.dirs += 1,
+                    EntryKind::Dir => {
+                        self.all.dirs += 1;
+                        if let Some(limit) = self.max_depth
+                            && path.components().count() >= limit
+                        {
+                            self.all.incomplete_dirs += 1;
+                        }
+                    }
                     EntryKind::Symlink => self.all.symlinks += 1,
                     EntryKind::Other => self.all.others += 1,
                 }
@@ -1862,54 +1917,24 @@ impl SummaryFold {
     ///
     /// `errors` are the walk's, normalized, as the index records them.
     fn finish(
-        mut self,
+        self,
         root: &std::path::Path,
         errors: &[Error],
     ) -> Result<(SummaryRow, crate::control::ControlCoverage, bool)> {
         if let Some(error) = self.unrepresentable {
             return Err(error);
         }
-        let mut root_complete = true;
-        if !errors.is_empty() {
-            let mut failed_dirs = std::collections::BTreeSet::new();
-            let mut unscoped = false;
-            for error in errors {
-                match crate::Issue::from_error_under(root, error).path {
-                    Some(path) if !path.is_absolute() && !path.as_os_str().is_empty() => {
-                        let mut boundary = path;
-                        while !root
-                            .join(&boundary)
-                            .symlink_metadata()
-                            .is_ok_and(|meta| meta.is_dir())
-                        {
-                            if !boundary.pop() {
-                                break;
-                            }
-                        }
-                        if boundary.as_os_str().is_empty() {
-                            root_complete = false;
-                        } else {
-                            failed_dirs.insert(boundary);
-                        }
-                    }
-                    _ => {
-                        unscoped = true;
-                        break;
-                    }
-                }
-            }
-            if unscoped {
-                root_complete = false;
-                self.all.incomplete_dirs = self.all.dirs;
-            } else {
-                self.all.incomplete_dirs =
-                    u64::try_from(failed_dirs.len()).unwrap_or(u64::MAX).min(self.all.dirs);
-            }
-        }
-        self.all.children_complete = Some(root_complete);
+        let mut all_row = self.all;
+        let root_complete = if errors.is_empty() {
+            self.max_depth != Some(0)
+        } else {
+            all_row.incomplete_dirs = all_row.dirs;
+            false
+        };
+        all_row.children_complete = Some(root_complete);
         let Some(controls) = self.controls else {
             return Ok((
-                SummaryRow { ignored: None, ..self.all },
+                SummaryRow { ignored: None, ..all_row },
                 crate::control::ControlCoverage::NotObserved,
                 false,
             ));
@@ -1921,19 +1946,19 @@ impl SummaryFold {
             errors.iter().any(|error| crate::control::unreadable_control(root, error).is_some());
         let verified = controls.table.refused_len() == 0 && !unreadable;
         let all = crate::index::RollUpScalars {
-            files: self.all.files,
-            dirs: self.all.dirs,
-            symlinks: self.all.symlinks,
-            others: self.all.others,
-            incomplete_dirs: self.all.incomplete_dirs,
-            bytes: self.all.bytes,
-            allocated: self.all.allocated,
-            newest_mtime_ns: self.all.newest_file.map_or(0, |times| times.modified),
-            newest_changed_ns: self.all.newest_file.map_or(0, |times| times.changed),
+            files: all_row.files,
+            dirs: all_row.dirs,
+            symlinks: all_row.symlinks,
+            others: all_row.others,
+            incomplete_dirs: all_row.incomplete_dirs,
+            bytes: all_row.bytes,
+            allocated: all_row.allocated,
+            newest_mtime_ns: all_row.newest_file.map_or(0, |times| times.modified),
+            newest_changed_ns: all_row.newest_file.map_or(0, |times| times.changed),
         };
         let summary = SummaryRow {
             ignored: verified.then(|| crate::query::IgnoredTally::between(all, controls.unignored)),
-            ..self.all
+            ..all_row
         };
         Ok((
             summary,
@@ -4777,7 +4802,13 @@ mod tests {
             sources.iter().map(|source| Pattern::parse(source).expect("pattern")).collect()
         };
         let window = |since, before| TimeWindow { since, before };
-        let with = |filter: Filter| Selection { filter, ..Selection::default() };
+        let with = |filter: Filter| Selection {
+            filter: Filter {
+                directory_metrics: crate::query::DirectoryMetricBasis::Subtree,
+                ..filter
+            },
+            ..Selection::default()
+        };
         let modified = || Filter { time: crate::TimeBasis::Modified, ..Filter::default() };
         vec![
             ("a minimum size", with(Filter { min_size: Some(1_000), ..Filter::default() })),

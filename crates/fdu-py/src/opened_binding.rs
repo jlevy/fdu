@@ -21,7 +21,7 @@ use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyList, PyModule};
 
-use fdu_core::query::{Filter, PortablePathPrefix, Query};
+use fdu_core::query::{Filter, Query};
 use fdu_core::{
     ChangeCancel, ChangeDetail, ChangeOutcome, ChangePoll, ChangeRequest, ContinuationId,
     ContinuePolicy, CountResult, Coverage, CoverageReason, EffectiveChange, EngineVersion,
@@ -69,9 +69,9 @@ fn opened_py_err(error: fdu_core::Error) -> PyErr {
         | fdu_core::Error::OpenedWorkerPanicked { .. }
         | fdu_core::Error::OpenedWorkerFailed { .. }
         | fdu_core::Error::OpenedWorkerSpawn { .. } => OpenedIndexError::new_err(error.to_string()),
-        fdu_core::Error::UnsupportedFlatSelection
-        | fdu_core::Error::TreeDepthZero
-        | fdu_core::Error::InvalidPortablePath { .. } => PyValueError::new_err(error.to_string()),
+        fdu_core::Error::UnsupportedFlatSelection | fdu_core::Error::TreeDepthZero => {
+            PyValueError::new_err(error.to_string())
+        }
         other => super::to_py_err(other),
     }
 }
@@ -99,53 +99,51 @@ fn optional_strings(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<Vec<
     }
 }
 
-/// The selection axes one read names, still spelled as its caller wrote them.
+/// The selection and filter axes one read names, parsed once from a Python mapping.
 ///
 /// Held as owned values because the mapping they came out of is Python's and the request
-/// model borrows what it parses; nothing here is read except by [`opened_read`].
-struct SelectionValues {
-    include: Option<Vec<String>>,
-    exclude: Option<Vec<String>>,
-    min_size: Option<String>,
-    since: Option<String>,
-    before: Option<String>,
-    time: Option<String>,
-    kind: Option<Vec<String>>,
-    ignored: Option<String>,
-    depth: Option<String>,
-    limit: Option<String>,
-    breadth: Option<String>,
-    type_mix: Option<String>,
-    min_share: Option<String>,
-    sort: Option<String>,
-    reverse: bool,
-    size: Option<String>,
-    extra: super::ReadExtraArgs,
+/// model borrows what it parses; shared across `OpenedIndex`, `Index.report`,
+/// `Index.watch`, and `report_once` so the four surfaces never copy-paste argument lists.
+#[derive(Default)]
+pub(crate) struct SelectionValues {
+    pub include: Option<Vec<String>>,
+    pub exclude: Option<Vec<String>>,
+    pub min_size: Option<String>,
+    pub max_size: Option<String>,
+    pub since: Option<String>,
+    pub since_ns: Option<i64>,
+    pub before: Option<String>,
+    pub before_ns: Option<i64>,
+    pub time: Option<String>,
+    pub kind: Option<Vec<String>>,
+    pub ignored: Option<String>,
+    pub depth: Option<String>,
+    pub limit: Option<String>,
+    pub breadth: Option<String>,
+    pub type_mix: Option<String>,
+    pub min_share: Option<String>,
+    pub sort: Option<String>,
+    pub reverse: bool,
+    pub size: Option<String>,
+    pub extension_level: Option<String>,
+    pub include_ignored_from: bool,
+    pub subtree: Option<fdu_core::EntryPath>,
+    pub subtree_include_self: bool,
+    pub directory_metrics: Option<String>,
+    pub ancestor_names: Vec<String>,
+    pub logical_extensions: Vec<String>,
+    pub terminal_extensions: Vec<String>,
+    pub exact_names: Vec<String>,
+    pub kind_ids: Vec<String>,
+    pub family_ids: Vec<String>,
+    pub group_ids: Vec<String>,
 }
 
 impl SelectionValues {
     /// Every axis a selection or filter mapping may carry, or none at all when it is absent.
-    fn read(dict: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+    pub(crate) fn read(dict: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let Some(dict) = dict else {
-            return Ok(Self {
-                include: None,
-                exclude: None,
-                min_size: None,
-                since: None,
-                before: None,
-                time: None,
-                kind: None,
-                ignored: None,
-                depth: None,
-                limit: None,
-                breadth: None,
-                type_mix: None,
-                min_share: None,
-                sort: None,
-                reverse: false,
-                size: None,
-                extra: super::ReadExtraArgs::default(),
-            });
+            return Ok(Self::default());
         };
         let min_size = match dict.get_item("min_size")? {
             Some(value) if !value.is_none() => {
@@ -223,8 +221,11 @@ impl SelectionValues {
             include: optional_strings(dict, "include")?,
             exclude: optional_strings(dict, "exclude")?,
             min_size,
+            max_size,
             since: optional_string(dict, "since")?,
+            since_ns,
             before: optional_string(dict, "before")?,
+            before_ns,
             time: optional_string(dict, "time")?,
             kind,
             ignored: optional_string(dict, "ignored")?,
@@ -240,24 +241,18 @@ impl SelectionValues {
                 .transpose()?
                 .unwrap_or(false),
             size: optional_string(dict, "size")?,
-            extra: super::ReadExtraArgs {
-                max_size,
-                since_ns,
-                before_ns,
-                extension_level: optional_string(dict, "extension_level")?,
-                include_ignored_from,
-                subtree,
-                subtree_include_self,
-                path_prefix: optional_string(dict, "path_prefix")?,
-                directory_metrics: optional_string(dict, "directory_metrics")?,
-                ancestor_names: optional_strings(dict, "ancestor_names")?.unwrap_or_default(),
-                logical_extensions,
-                terminal_extensions,
-                exact_names,
-                kind_ids: optional_strings(dict, "kind_ids")?.unwrap_or_default(),
-                family_ids: optional_strings(dict, "family_ids")?.unwrap_or_default(),
-                group_ids: optional_strings(dict, "group_ids")?.unwrap_or_default(),
-            },
+            extension_level: optional_string(dict, "extension_level")?,
+            include_ignored_from,
+            subtree,
+            subtree_include_self,
+            directory_metrics: optional_string(dict, "directory_metrics")?,
+            ancestor_names: optional_strings(dict, "ancestor_names")?.unwrap_or_default(),
+            logical_extensions,
+            terminal_extensions,
+            exact_names,
+            kind_ids: optional_strings(dict, "kind_ids")?.unwrap_or_default(),
+            family_ids: optional_strings(dict, "family_ids")?.unwrap_or_default(),
+            group_ids: optional_strings(dict, "group_ids")?.unwrap_or_default(),
         })
     }
 }
@@ -277,24 +272,8 @@ fn opened_read(
         super::RequestBasis::Opened(types),
         views,
         format,
-        values.include,
-        values.exclude,
-        values.min_size.as_deref(),
-        values.since.as_deref(),
-        values.before.as_deref(),
-        values.time.as_deref(),
-        values.kind,
-        values.ignored.as_deref(),
-        values.depth.as_deref(),
-        values.limit.as_deref(),
-        values.breadth.as_deref(),
-        values.type_mix.as_deref(),
-        values.min_share.as_deref(),
-        values.sort.as_deref(),
-        values.reverse,
-        values.size.as_deref(),
         words_per_page,
-        values.extra,
+        values,
     )?
     .query)
 }
@@ -307,14 +286,21 @@ fn parse_filter(
     let Some(dict) = dict else {
         return Ok(Filter::default());
     };
-    Ok(opened_read(
-        Some(dict),
-        types,
+    let mut values = SelectionValues::read(Some(dict))?;
+    // `Filter` defaults to `DirectoryMetricBasis::Own` (while `Selection` defaults to
+    // `Subtree`), so a raw filter dict omitting `directory_metrics` keeps `Own`.
+    if values.directory_metrics.is_none() {
+        values.directory_metrics = Some("own".to_owned());
+    }
+    Ok(super::build_request(
+        now,
+        super::RequestBasis::Opened(types),
         None,
         None,
         fdu_core::query::Request::DEFAULTS.words_per_page,
-        now,
+        values,
     )?
+    .query
     .selection
     .filter)
 }
@@ -439,6 +425,11 @@ fn parse_report(
 
 pub(super) fn parse_entry_path(value: &Bound<'_, PyAny>) -> PyResult<EntryPath> {
     if let Ok(dict) = value.cast::<PyDict>() {
+        if dict.len() != 1 {
+            return Err(PyValueError::new_err(
+                "entry path mapping must specify exactly one of \"portable\" or \"native\"",
+            ));
+        }
         let portable = dict.get_item("portable")?;
         let native = dict.get_item("native")?;
         return match (portable, native) {
@@ -456,7 +447,15 @@ pub(super) fn parse_entry_path(value: &Bound<'_, PyAny>) -> PyResult<EntryPath> 
     Ok(EntryPath::Native(value.extract::<PathBuf>()?))
 }
 
-fn parse_entry_paths(values: &Bound<'_, PyList>) -> PyResult<Vec<EntryPath>> {
+fn parse_entry_paths(
+    values: &Bound<'_, PyList>,
+    limit: usize,
+    limit_error: impl FnOnce(usize, usize) -> fdu_core::Error,
+) -> PyResult<Vec<EntryPath>> {
+    let attempted = values.len();
+    if attempted > limit {
+        return Err(opened_py_err(limit_error(attempted, limit)));
+    }
     values.iter().map(|value| parse_entry_path(&value)).collect()
 }
 
@@ -523,7 +522,10 @@ fn parse_projection(
             let paths = required(&dict, "paths")?
                 .cast_into::<PyList>()
                 .map_err(|_| PyTypeError::new_err("lookup_many paths must be a list"))?;
-            let parsed = parse_entry_paths(&paths)?;
+            let parsed =
+                parse_entry_paths(&paths, fdu_core::MAX_LOOKUP_PATHS, |attempted, limit| {
+                    fdu_core::Error::LookupPathLimit { attempted, limit }
+                })?;
             let shape_str = dict
                 .get_item("shape")?
                 .filter(|value| !value.is_none())
@@ -616,6 +618,13 @@ fn parse_projections(
     values: &Bound<'_, PyList>,
     types: Option<&Arc<fdu_core::classify::TypeRegistry>>,
 ) -> PyResult<Vec<ReadProjection>> {
+    let attempted = values.len();
+    if attempted > fdu_core::MAX_READ_PROJECTIONS {
+        return Err(opened_py_err(fdu_core::Error::ReadProjectionLimit {
+            attempted,
+            limit: fdu_core::MAX_READ_PROJECTIONS,
+        }));
+    }
     let now = SystemTime::now();
     values.iter().map(|value| parse_projection(value, types.cloned(), now)).collect()
 }
@@ -898,13 +907,13 @@ fn entry_row<'py>(py: Python<'py>, entry: &EntryValue) -> PyResult<Bound<'py, Py
         (
             rollup.files,
             rollup.dirs,
-            rollup.symlinks,
-            rollup.others,
-            rollup.incomplete_dirs,
             rollup.bytes,
             rollup.allocated,
             rollup.newest_mtime_ns,
             rollup.newest_changed_ns,
+            rollup.symlinks,
+            rollup.others,
+            rollup.incomplete_dirs,
         )
     };
     let rollup = entry.rollup.map(|rollup| (summary(rollup.all), summary(rollup.unignored)));
@@ -1584,14 +1593,18 @@ impl PyOpenedIndex {
         py: Python<'py>,
         paths: &Bound<'py, PyList>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let paths = parse_entry_paths(paths)?;
+        let paths = parse_entry_paths(paths, fdu_core::MAX_REFRESH_PATHS, |attempted, limit| {
+            fdu_core::Error::RefreshPathLimit { attempted, limit }
+        })?;
         let result = py.detach(move || self.inner.refresh(&paths)).map_err(opened_py_err)?;
         refresh_result_dict(py, &result)
     }
 
     /// Reorder pending discovery toward a bounded set of relative paths.
     fn prioritize(&self, py: Python<'_>, paths: &Bound<'_, PyList>) -> PyResult<()> {
-        let paths = parse_entry_paths(paths)?;
+        let paths = parse_entry_paths(paths, fdu_core::MAX_PRIORITY_PATHS, |attempted, limit| {
+            fdu_core::Error::PriorityPathLimit { attempted, limit }
+        })?;
         py.detach(move || self.inner.prioritize(&paths)).map_err(opened_py_err)
     }
 
@@ -1622,10 +1635,17 @@ fn parse_portable_path(value: &str) -> PyResult<String> {
     PortablePath::parse(value).map(PortablePath::into_string).map_err(opened_py_err)
 }
 
-/// Validate a canonical portable path prefix string using `fdu_core::query::PortablePathPrefix::parse`.
+/// Decode a validated canonical portable path string back to its unique native relative path.
 #[pyfunction]
-fn parse_portable_path_prefix(value: &str) -> PyResult<String> {
-    PortablePathPrefix::parse(value).map(|prefix| prefix.as_str().to_owned()).map_err(opened_py_err)
+fn decode_portable_path(value: &str) -> PyResult<PathBuf> {
+    PortablePath::parse(value).map(|portable| portable.to_native_path()).map_err(opened_py_err)
+}
+
+/// Encode a native relative path to its canonical portable path string.
+#[pyfunction]
+#[allow(clippy::needless_pass_by_value)]
+fn encode_portable_path(path: PathBuf) -> String {
+    PortablePath::from_native_path(&path).into_string()
 }
 
 /// Register the opened-root class, its typed native errors, and the engine's bounds.
@@ -1633,7 +1653,8 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyOpenedIndex>()?;
     module.add_class::<PyChangeCancel>()?;
     module.add_function(wrap_pyfunction!(parse_portable_path, module)?)?;
-    module.add_function(wrap_pyfunction!(parse_portable_path_prefix, module)?)?;
+    module.add_function(wrap_pyfunction!(decode_portable_path, module)?)?;
+    module.add_function(wrap_pyfunction!(encode_portable_path, module)?)?;
     // Each bound under the engine's own name and value, so `fdu.opened` states them once
     // and a caller sizes requests from them instead of copying numbers (fdu-bosc).
     module.add("MAX_READ_PROJECTIONS", fdu_core::MAX_READ_PROJECTIONS)?;

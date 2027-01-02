@@ -31,7 +31,6 @@ from fdu import (
     IgnoredTally,
     NamePredicate,
     PortablePath,
-    PortablePathPrefix,
     Query,
     ScanOptions,
     Selection,
@@ -89,9 +88,9 @@ def test_public_defaults_match_cli_semantics() -> None:
     # `--no-gitignore`, and selects every entry whatever its classification.
     assert ScanOptions().read_controls is True
     assert Selection().ignored is None  # Inherit held population; new reports default to include.
-    assert _query_kwargs(Query())["ignored"] is None
+    assert _query_kwargs(Query())["selection"]["ignored"] is None
     only = Query(selection=Selection(ignored=IgnoredEntries.ONLY))
-    assert _query_kwargs(only)["ignored"] == "only"
+    assert _query_kwargs(only)["selection"]["ignored"] == "only"
     assert AnalysisOptions().analyze == Analysis.NONE
     # Empty means "let the analyzers choose", which is the CLI semantics this test is
     # named for: `--analyze code` with no `--view` reports languages, not tree.
@@ -158,47 +157,55 @@ def test_unified_filter_composes_predicates_for_flat_aggregate_and_selection() -
     sel = Selection(filter=filt)
     assert sel.effective_filter() == filt
     with pytest.raises(ValueError, match="not both"):
-        Selection(filter=filt, max_size=200)
+        Selection(filter=filt, min_size=200)
 
 
 @pytest.mark.parametrize(
-    ("make_bad", "message"),
+    ("bad", "message"),
     [
         (
-            lambda: Filter(
+            Filter(
                 names=(
                     NamePredicate.terminal_suffix(".rs"),
                     NamePredicate.terminal_suffix(".rs"),
                 )
             ),
-            "terminal_suffix predicates must be unique",
+            "terminal_extensions entries must be unique",
         ),
-        (lambda: NamePredicate.terminal_suffix("rs"), "must start with a dot"),
-        (lambda: NamePredicate.terminal_suffix(".RS"), "must be lowercase"),
-        (lambda: NamePredicate.terminal_suffix(".\u00c9e"), "must be lowercase"),
-        (lambda: NamePredicate.terminal_suffix("."), "canonical terminal suffix"),
-        (lambda: NamePredicate.terminal_suffix(".tar.gz"), "canonical terminal suffix"),
-        (lambda: NamePredicate.terminal_suffix(".a/b"), "canonical terminal suffix"),
-        (lambda: NamePredicate.terminal_suffix(".a\\b"), "canonical terminal suffix"),
+        (Filter(names=(NamePredicate.terminal_suffix("rs"),)), "must start with a dot"),
+        (Filter(names=(NamePredicate.terminal_suffix(".RS"),)), "must be lowercase"),
+        (Filter(names=(NamePredicate.terminal_suffix(".\u00c9e"),)), "must be lowercase"),
+        (Filter(names=(NamePredicate.terminal_suffix("."),)), "canonical terminal suffixes"),
+        (Filter(names=(NamePredicate.terminal_suffix(".tar.gz"),)), "canonical terminal suffixes"),
+        (Filter(names=(NamePredicate.terminal_suffix(".a/b"),)), "canonical terminal suffixes"),
+        (Filter(names=(NamePredicate.terminal_suffix(".a\\b"),)), "canonical terminal suffixes"),
+        (Filter(names=(NamePredicate.logical_extension(".rs."),)), "canonical logical extensions"),
+        (Filter(names=(NamePredicate.logical_extension("..rs"),)), "canonical logical extensions"),
+        (Filter(names=(NamePredicate.logical_extension(".c++"),)), "canonical logical extensions"),
         (
-            lambda: Filter(ancestor_names=("src", "src")),
-            "ancestor_names entries must be unique",
+            Filter(names=(NamePredicate.logical_extension(".a.b.c"),)),
+            "canonical logical extensions",
         ),
-        (
-            lambda: Filter(ancestor_names=("..", "..")),
-            "ancestor_names entries must be unique",
-        ),
-        (lambda: Filter(ancestor_names=("",)), "exact path-component names"),
-        (lambda: Filter(ancestor_names=(".",)), "exact path-component names"),
-        (lambda: Filter(ancestor_names=("..",)), "exact path-component names"),
-        (lambda: Filter(ancestor_names=("a/b",)), "exact path-component names"),
-        (lambda: Filter(ancestor_names=("a\\b",)), "exact path-component names"),
+        (Filter(names=(NamePredicate.exact_name("."),)), "exact basename components"),
+        (Filter(names=(NamePredicate.exact_name(".."),)), "exact basename components"),
+        (Filter(ancestor_names=("src", "src")), "ancestor_names entries must be unique"),
+        (Filter(ancestor_names=("..", "..")), "exact path-component names"),
+        (Filter(ancestor_names=("",)), "exact path-component names"),
+        (Filter(ancestor_names=(".",)), "exact path-component names"),
+        (Filter(ancestor_names=("..",)), "exact path-component names"),
+        (Filter(ancestor_names=("a/b",)), "exact path-component names"),
+        (Filter(ancestor_names=("a\\b",)), "exact path-component names"),
     ],
 )
-def test_unified_filter_refuses_what_could_never_match(make_bad: object, message: str) -> None:
-    assert callable(make_bad)
+def test_unified_filter_refuses_what_could_never_match(
+    tmp_path: Path, bad: Filter, message: str
+) -> None:
     with pytest.raises(ValueError, match=re.escape(message)):
-        make_bad()
+        fdu.report(
+            tmp_path,
+            Query(selection=Selection(filter=bad)),
+            cache=CachePolicy.OFF,
+        )
 
 
 def test_unified_filter_admits_canonical_suffixes_and_escaped_components() -> None:
@@ -310,12 +317,16 @@ def test_naive_datetimes_gain_an_explicit_local_offset() -> None:
     naive = datetime(2026, 8, 1, 12, 30)
     aware = datetime(2026, 8, 1, 12, 30, tzinfo=UTC)
     kwargs = _query_kwargs(Query(selection=Selection(since=naive, before=aware)))
-    since = datetime.fromisoformat(str(kwargs["since"]))
+    sel = cast(dict[str, object], kwargs["selection"])
+    since = datetime.fromisoformat(str(sel["since"]))
     assert since.tzinfo is not None
     assert since == naive.astimezone()
-    assert kwargs["before"] == "2026-08-01T12:30:00+00:00"
-    assert kwargs["time"] is None, "the library's default clock unless one is named"
-    modified = _query_kwargs(Query(selection=Selection(time=fdu.TimeBasis.MODIFIED)))
+    assert sel["before"] == "2026-08-01T12:30:00+00:00"
+    assert sel["time"] is None, "the library's default clock unless one is named"
+    modified = cast(
+        dict[str, object],
+        _query_kwargs(Query(selection=Selection(time=fdu.TimeBasis.MODIFIED)))["selection"],
+    )
     assert modified["time"] == "modified"
 
 
@@ -1470,7 +1481,4 @@ def test_ignored_from_and_extension_level_decode_on_report_sections() -> None:
         PortablePath.parse("c.txt"),
         PortablePath.parse("d.txt"),
     ]
-    assert str(PortablePathPrefix.parse("src/sub")) == "src/sub"
-    with pytest.raises(ValueError, match="truncated"):
-        PortablePathPrefix.parse("src/bad%2")
     assert IgnoredFromState.DEPTH.value == "depth"

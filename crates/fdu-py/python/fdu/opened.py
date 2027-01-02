@@ -8,6 +8,7 @@ journal, cache, or application-specific query layer.
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -22,7 +23,6 @@ from ._api import (
     FilesystemError,
     InvalidArgumentError,
     PortablePath,
-    PortablePathPrefix,
     _bound,
     _epoch_nanos,
     _filter_wire_fields,
@@ -142,7 +142,6 @@ __all__ = [
     "Page",
     "PartitionRollUpSummary",
     "PortablePath",
-    "PortablePathPrefix",
     "Projection",
     "ProjectionResult",
     "Query",
@@ -672,9 +671,37 @@ class Page:
             raise ValueError("page max_work must be positive")
 
 
-@dataclass(frozen=True, slots=True)
+def _native_path_arg(path: os.PathLike[str] | str) -> Path | str:
+    raw = cast(object, path)
+    if isinstance(raw, PortablePath):
+        raise TypeError(
+            "native() does not accept PortablePath; use portable() or path.to_native_path()"
+        )
+    if isinstance(raw, str):
+        return "" if raw == "" else Path(raw)
+    if isinstance(raw, os.PathLike):
+        fspath: object = os.fspath(cast(os.PathLike[Any], raw))
+        if isinstance(fspath, str):
+            return "" if fspath == "" else Path(fspath)
+        raise TypeError(f"path must resolve to str, got {type(fspath).__name__}")
+    raise TypeError(f"path must be PathLike or str, got {type(raw).__name__}")
+
+
+def _entry_path_key(path: object) -> tuple[bool, object]:
+    if isinstance(path, PortablePath):
+        return (True, str(path))
+    if isinstance(path, str):
+        return (False, "" if path == "" else Path(path))
+    if isinstance(path, os.PathLike):
+        fspath: object = os.fspath(cast(os.PathLike[Any], path))
+        if isinstance(fspath, str):
+            return (False, "" if fspath == "" else Path(fspath))
+    return (False, cast(object, path))
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class Lookup:
-    path: PortablePath | Path | str
+    path: PortablePath | os.PathLike[str] | str
     include_ignored_from: bool = False
 
     def __post_init__(self) -> None:
@@ -691,10 +718,22 @@ class Lookup:
         )
 
     @classmethod
-    def native(cls, path: Path | str, *, include_ignored_from: bool = False) -> Lookup:
+    def native(cls, path: os.PathLike[str] | str, *, include_ignored_from: bool = False) -> Lookup:
         """Look up by literal native path without percent-unescaping."""
 
-        return cls(Path(path), include_ignored_from=include_ignored_from)
+        return cls(_native_path_arg(path), include_ignored_from=include_ignored_from)
+
+    def __eq__(self, other: object) -> bool:
+        if type(self) is not type(other):
+            return NotImplemented
+        rhs = cast(Lookup, other)
+        return (
+            _entry_path_key(self.path) == _entry_path_key(rhs.path)
+            and self.include_ignored_from == rhs.include_ignored_from
+        )
+
+    def __hash__(self) -> int:
+        return hash((Lookup, _entry_path_key(self.path), self.include_ignored_from))
 
 
 @dataclass(frozen=True, slots=True)
@@ -712,9 +751,9 @@ class LookupMany:
             raise TypeError("LookupMany.shape must be a RowShape")
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class DirectoryRollUp:
-    path: PortablePath | Path | str = ""
+    path: PortablePath | os.PathLike[str] | str = ""
 
     @classmethod
     def portable(cls, path: PortablePath | str) -> DirectoryRollUp:
@@ -723,13 +762,21 @@ class DirectoryRollUp:
         return cls(path if isinstance(path, PortablePath) else PortablePath.parse(path))
 
     @classmethod
-    def native(cls, path: Path | str = "") -> DirectoryRollUp:
+    def native(cls, path: os.PathLike[str] | str = "") -> DirectoryRollUp:
         """Read roll-ups by literal native path without percent-unescaping."""
 
-        return cls(Path(path))
+        return cls(_native_path_arg(path))
+
+    def __eq__(self, other: object) -> bool:
+        if type(self) is not type(other):
+            return NotImplemented
+        return _entry_path_key(self.path) == _entry_path_key(cast(DirectoryRollUp, other).path)
+
+    def __hash__(self) -> int:
+        return hash((DirectoryRollUp, _entry_path_key(self.path)))
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class Tree:
     """One breadth-first page of the portable descendants of a directory.
 
@@ -739,7 +786,7 @@ class Tree:
     directory's whole subtree instead of filtering its row and descending anyway.
     """
 
-    path: PortablePath | Path | str = ""
+    path: PortablePath | os.PathLike[str] | str = ""
     page: Page = field(default_factory=Page)
     depth: int | Bound = 1
     include_ignored: bool = True
@@ -768,7 +815,7 @@ class Tree:
     @classmethod
     def native(
         cls,
-        path: Path | str = "",
+        path: os.PathLike[str] | str = "",
         *,
         page: Page | None = None,
         depth: int | Bound = 1,
@@ -778,11 +825,35 @@ class Tree:
         """List descendants of a directory named by literal native path."""
 
         return cls(
-            Path(path),
+            _native_path_arg(path),
             page=page if page is not None else Page(),
             depth=depth,
             include_ignored=include_ignored,
             include_ignored_from=include_ignored_from,
+        )
+
+    def __eq__(self, other: object) -> bool:
+        if type(self) is not type(other):
+            return NotImplemented
+        rhs = cast(Tree, other)
+        return (
+            _entry_path_key(self.path) == _entry_path_key(rhs.path)
+            and self.page == rhs.page
+            and self.depth == rhs.depth
+            and self.include_ignored == rhs.include_ignored
+            and self.include_ignored_from == rhs.include_ignored_from
+        )
+
+    def __hash__(self) -> int:
+        return hash(
+            (
+                Tree,
+                _entry_path_key(self.path),
+                self.page,
+                self.depth,
+                self.include_ignored,
+                self.include_ignored_from,
+            )
         )
 
     def __post_init__(self) -> None:
@@ -1242,7 +1313,7 @@ def _partition_rollup(value: object) -> PartitionRollUpSummary:
 
 _ENTRY_KINDS: dict[str, EntryKind] = {kind.value: kind for kind in EntryKind}
 
-type _RollUpWire = tuple[int, int, int, int, int, int, int, int | None, int | None]
+type _RollUpWire = tuple[int, int, int, int, int | None, int | None, int, int, int]
 type _ClassificationWire = tuple[str | None, str | None, str | None, str | None, str | None, str]
 type _EntryWire = tuple[
     str,
@@ -1255,31 +1326,6 @@ type _EntryWire = tuple[
     bool | None,
     str | int | None,
 ]
-
-
-def _rollup_from_tuple(wire: _RollUpWire) -> RollUpSummary:
-    (
-        files,
-        dirs,
-        symlinks,
-        others,
-        incomplete_dirs,
-        bytes_,
-        allocated,
-        newest_mtime_ns,
-        newest_changed_ns,
-    ) = wire
-    return RollUpSummary(
-        files=files,
-        dirs=dirs,
-        bytes=bytes_,
-        allocated=allocated,
-        newest_mtime_ns=newest_mtime_ns,
-        newest_changed_ns=newest_changed_ns,
-        symlinks=symlinks,
-        others=others,
-        incomplete_dirs=incomplete_dirs,
-    )
 
 
 def _entry(value: object) -> Entry:
@@ -1304,12 +1350,12 @@ def _entry(value: object) -> Entry:
         ignored,
         NameClassification(*classification) if classification is not None else None,
         (
-            PartitionRollUpSummary(_rollup_from_tuple(rollup[0]), _rollup_from_tuple(rollup[1]))
+            PartitionRollUpSummary(RollUpSummary(*rollup[0]), RollUpSummary(*rollup[1]))
             if rollup is not None
             else None
         ),
         complete,
-        IgnoredFrom.from_wire(ignored_from),
+        IgnoredFrom.from_wire(ignored_from) if ignored_from is not None else None,
     )
 
 
@@ -1645,13 +1691,18 @@ def _filter_wire(filt: Filter) -> dict[str, object]:
     return _filter_wire_fields(filt)
 
 
-def _entry_path_wire(path: PortablePath | Path | str) -> dict[str, object]:
+def _entry_path_wire(path: PortablePath | os.PathLike[str] | str) -> dict[str, object]:
     raw = cast(object, path)
     if isinstance(raw, PortablePath):
         return {"portable": str(raw)}
     if isinstance(raw, (Path, str)):
         return {"native": raw}
-    raise TypeError(f"path must be PortablePath, Path, or str, got {type(raw).__name__}")
+    if isinstance(raw, os.PathLike):
+        fspath: object = os.fspath(cast(os.PathLike[Any], raw))
+        if isinstance(fspath, str):
+            return {"native": fspath}
+        raise TypeError(f"path must resolve to str, got {type(fspath).__name__}")
+    raise TypeError(f"path must be PortablePath, PathLike, or str, got {type(raw).__name__}")
 
 
 def _projection_wire(projection: object) -> dict[str, object]:
@@ -1696,16 +1747,13 @@ def _projection_wire(projection: object) -> dict[str, object]:
         }
     if isinstance(projection, ReportProjection):
         query = _query_kwargs(projection.query)
-        views = query.pop("views")
-        words_per_page = query.pop("words_per_page")
-        format = query.pop("format")
         return {
             "kind": "report",
             "request": {
-                "selection": query,
-                "views": views,
-                "words_per_page": words_per_page,
-                "format": format,
+                "selection": query["selection"],
+                "views": query["views"],
+                "words_per_page": query["words_per_page"],
+                "format": query["format"],
                 "generated_at_ns": _epoch_nanos(projection.generated_at),
                 "max_work": projection.max_work,
             },
@@ -1875,6 +1923,10 @@ class OpenedIndex:
         every other projection still answers.
         """
 
+        if len(projections) > MAX_READ_PROJECTIONS:
+            raise OpenedIndexLimitError(
+                f"read request contains {len(projections)} projections; limit is {MAX_READ_PROJECTIONS}"
+            )
         raw = _opened_call(
             self._native.read,
             [_projection_wire(projection) for projection in projections],
@@ -1931,16 +1983,20 @@ class OpenedIndex:
             )
         )
 
-    def refresh(self, paths: Sequence[PortablePath | str | Path]) -> RefreshReceipt:
+    def refresh(self, paths: Sequence[PortablePath | str | os.PathLike[str]]) -> RefreshReceipt:
         """Verify a bounded path set and return one coherent interval receipt."""
 
-        if isinstance(paths, (str, Path)):
+        if isinstance(paths, (str, Path, os.PathLike)):
             raise TypeError("refresh takes a sequence of paths; wrap one path in a tuple")
+        if len(paths) > MAX_REFRESH_PATHS:
+            raise OpenedIndexLimitError(
+                f"refresh request contains {len(paths)} paths; limit is {MAX_REFRESH_PATHS}"
+            )
         return _refresh_receipt(
             _opened_call(self._native.refresh, [_entry_path_wire(path) for path in paths])
         )
 
-    def prioritize(self, paths: Sequence[PortablePath | str | Path]) -> None:
+    def prioritize(self, paths: Sequence[PortablePath | str | os.PathLike[str]]) -> None:
         """Move pending progressive discovery toward a bounded path set.
 
         Each call replaces the whole priority set rather than adding to it: the paths an
@@ -1951,8 +2007,12 @@ class OpenedIndex:
         its ancestors and its whole pending subtree ahead of other work.
         """
 
-        if isinstance(paths, (str, Path)):
+        if isinstance(paths, (str, Path, os.PathLike)):
             raise TypeError("prioritize takes a sequence of paths; wrap one path in a tuple")
+        if len(paths) > MAX_PRIORITY_PATHS:
+            raise OpenedIndexLimitError(
+                f"priority request contains {len(paths)} paths; limit is {MAX_PRIORITY_PATHS}"
+            )
         _opened_call(self._native.prioritize, [_entry_path_wire(path) for path in paths])
 
     def close(self) -> None:

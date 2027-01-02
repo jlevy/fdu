@@ -1364,8 +1364,8 @@ fn emit_file_row(sink: &mut impl Sink, row: &FileRow, context: RowContext) {
     sink.event(Event::BeginMap(Shape::Block));
     emit_root_field(sink, row.root, several);
     emit_path_fields(sink, &row.path);
-    let portable = row.portable_path();
-    emit_str_field(sink, "portable_path", portable.as_str());
+    let portable = crate::path_identity::portable_path_cow(&row.path);
+    emit_str_field(sink, "portable_path", portable.as_ref());
     emit_str_field(sink, "kind", kind_label(row.kind));
     emit_u64_field(sink, "bytes", row.bytes);
     emit_u64_field(sink, "allocated", row.allocated);
@@ -1871,8 +1871,8 @@ fn emit_tree(sink: &mut impl Sink, root: &TreeNode, context: RowContext) {
                 sink.event(Event::BeginMap(Shape::Block));
                 emit_str_field(sink, "name", &node.name);
                 emit_path_fields(sink, &node.path);
-                let portable = node.portable_path();
-                emit_str_field(sink, "portable_path", portable.as_str());
+                let portable = crate::path_identity::portable_path_cow(&node.path);
+                emit_str_field(sink, "portable_path", portable.as_ref());
                 emit_str_field(sink, "kind", kind_label(node.kind));
                 emit_field(sink, Field::nullable("entry_ignored"), true, |sink| {
                     emit_scalar(sink, node.entry_ignored.map_or(Scalar::Null, Scalar::Bool));
@@ -2818,6 +2818,7 @@ impl TextTree {
             let name = paint("(total)", STYLE_NAME, self.options.color);
             let line = TextRow {
                 bytes: grand,
+                shares_grand: true,
                 ignored: total.ignored,
                 age: ages.next(),
                 name,
@@ -2853,10 +2854,11 @@ impl TextTree {
         while let Some((node, depth)) = stack.pop() {
             let line = TextRow {
                 bytes: pick(self.size, node.bytes, node.allocated),
+                shares_grand: matches!(node.kind, EntryKind::Dir | EntryKind::File),
                 ignored: node.ignored,
                 age: ages.next(),
                 name: human_name(&node.name, node.kind, node.entry_ignored, color),
-                files: (node.kind != EntryKind::File).then_some(node.files),
+                files: (node.kind == EntryKind::Dir).then_some(node.files),
             };
             self.render_row(out, &line, grand, depth, ages.width);
             stack.extend(node.children.iter().rev().map(|child| (child, depth + 1)));
@@ -2878,6 +2880,7 @@ impl TextTree {
         let count = row.files.map_or_else(String::new, |files| {
             format!(" {} {}", human_count(files), plural(files, "file", "files"))
         });
+        let share_total = if row.shares_grand { grand } else { 0 };
         let bar_prefix = if bar_size == 0 {
             String::new()
         } else {
@@ -2885,7 +2888,7 @@ impl TextTree {
                 "{}  ",
                 usage_bar(
                     row.bytes,
-                    grand,
+                    share_total,
                     row.ignored.map(|value| pick(size, value.bytes, value.allocated)),
                     color,
                     bar_size,
@@ -2896,7 +2899,7 @@ impl TextTree {
         let _ = writeln!(
             out,
             "{bar_prefix}{}  {}  {}  {indent}{}{}{}",
-            percentage_cell(row.bytes, grand, 0, 5, color),
+            percentage_cell(row.bytes, share_total, 0, 5, color),
             tree_size_cell(row.bytes, 10, color),
             right_cell(age, age_width, *style, color),
             row.name,
@@ -2921,6 +2924,8 @@ impl TextTree {
 struct TextRow {
     /// The row's size in the section's metric.
     bytes: u64,
+    /// Whether this row's bytes participate in the regular-file `grand` denominator.
+    shares_grand: bool,
     /// Its ignored part, for the bar and the suffix.
     ignored: Option<IgnoredTally>,
     /// Its age cell and style.
@@ -4715,7 +4720,7 @@ mod tests {
                 filter: crate::query::Filter {
                     kinds: vec![EntryKind::Dir],
                     size: SizeMetric::Apparent,
-                    ..crate::query::Filter::default()
+                    ..Selection::default().filter
                 },
                 ..Selection::default()
             },
@@ -4968,7 +4973,7 @@ mod tests {
             selection: crate::query::Selection {
                 filter: crate::query::Filter {
                     size: crate::query::SizeMetric::Apparent,
-                    ..crate::query::Filter::default()
+                    ..Selection::default().filter
                 },
                 ..crate::query::Selection::default()
             },
@@ -5037,7 +5042,7 @@ mod tests {
             selection: Selection {
                 filter: crate::query::Filter {
                     size: SizeMetric::Apparent,
-                    ..crate::query::Filter::default()
+                    ..Selection::default().filter
                 },
                 ..Selection::default()
             },
@@ -5617,7 +5622,7 @@ mod tests {
             let query = Query {
                 views: vec![ViewSpec::Files],
                 selection: Selection {
-                    filter: crate::query::Filter { time, ..crate::query::Filter::default() },
+                    filter: crate::query::Filter { time, ..Selection::default().filter },
                     ..Selection::default()
                 },
                 ..Query::default()
@@ -5704,7 +5709,7 @@ mod tests {
                 filter: crate::query::Filter {
                     ignored,
                     size: SizeMetric::Apparent,
-                    ..crate::query::Filter::default()
+                    ..Selection::default().filter
                 },
                 limit: Some(Bound::All),
                 ..Selection::default()
@@ -6781,7 +6786,7 @@ mod tests {
             selection: Selection {
                 filter: crate::query::Filter {
                     size: SizeMetric::Apparent,
-                    ..crate::query::Filter::default()
+                    ..Selection::default().filter
                 },
                 depth: Some(Bound::Limit(0)),
                 ..Selection::default()
@@ -7245,7 +7250,7 @@ mod tests {
             selection: Selection {
                 filter: crate::query::Filter {
                     size: SizeMetric::Apparent,
-                    ..crate::query::Filter::default()
+                    ..Selection::default().filter
                 },
                 min_share: Some(ShareThreshold::parse("10%").expect("share")),
                 ..Selection::default()
@@ -7281,7 +7286,7 @@ mod tests {
                 selection: Selection {
                     filter: crate::query::Filter {
                         size: SizeMetric::Apparent,
-                        ..crate::query::Filter::default()
+                        ..Selection::default().filter
                     },
                     min_share: Some(ShareThreshold::parse("10%").expect("share")),
                     limit: Some(crate::query::Bound::Limit(limit)),
