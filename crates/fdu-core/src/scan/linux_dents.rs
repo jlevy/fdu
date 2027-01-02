@@ -234,6 +234,7 @@ impl<'a> Iterator for Listing<'a> {
 struct Counts {
     entries: u64,
     stats: u64,
+    vanished_entries: u64,
     enumeration_calls: u64,
     /// The entries the listing may read, or `None` for all of them ([`super::EntryCap`]).
     allowed: Option<u64>,
@@ -310,6 +311,7 @@ impl Reader {
             c.dir_opens += 1;
             c.dir_entries += counts.entries;
             c.stats += counts.stats;
+            c.vanished_entries += counts.vanished_entries;
             c.dir_enumeration_calls += counts.enumeration_calls;
         });
         Some(Listing { names: &self.names[..self.filled], entries: self.entries.drain(..) })
@@ -594,6 +596,7 @@ fn observe(
             gate.confirm_after_failure()?;
             // ENOENT: the entry vanished between the listing and the stat.
             if error.raw_os_error() == Some(libc::ENOENT) {
+                counts.vanished_entries += 1;
                 return Ok(None);
             }
             return Ok(Some(Outcome::Failed(error)));
@@ -1597,6 +1600,7 @@ mod tests {
 
     #[test]
     fn counters_move_once_per_successful_listing() {
+        static DECLINED_STATX: StatxSupport = StatxSupport::new();
         let _serial = crate::counters::test_serial();
         crate::counters::enable(true);
         let directory = tempfile::tempdir().expect("temporary directory");
@@ -1645,6 +1649,62 @@ mod tests {
         let (listed, opens, entries, stats, calls) = counted(&wide, INDEX);
         assert_eq!((listed, opens, entries, stats), (3_000, 1, 3_000, 3_000));
         assert!(calls >= 4, "a wide directory takes several calls, not {calls}");
+
+        // A child that vanishes between `getdents64` and `statx` counts once on a
+        // complete native listing, and zero times when a later failure declines the
+        // listing for portable retry (so the portable retry counts only what it sees).
+        let churn = directory.path().join("churn");
+        fs::create_dir(&churn).expect("churn directory");
+        fs::write(churn.join("keep"), b"keep").expect("kept file");
+        fs::write(churn.join("gone"), b"gone").expect("vanishing file");
+        let gone = churn.join("gone");
+        let mut vanish_reader = Reader::new();
+        vanish_reader.before_stat = Some(Box::new(move |name: &OsStr| {
+            if name == "gone" {
+                let _ = fs::remove_file(&gone);
+            }
+        }));
+        crate::counters::test_thread_reset();
+        let listed = vanish_reader.read(&churn, INDEX).expect("complete native listing").count();
+        let counts = crate::counters::test_thread_snapshot();
+        assert_eq!(listed, 1);
+        assert_eq!(counts.vanished_entries, 1);
+
+        // Declined native listing (simulated `ENOSYS` on `statx` probe): buffered
+        // `vanished_entries` from an earlier child must not leak before portable retry.
+        let decline_dir = directory.path().join("decline");
+        fs::create_dir(&decline_dir).expect("decline directory");
+        fs::write(decline_dir.join("a"), b"a").expect("file a");
+        fs::write(decline_dir.join("b"), b"b").expect("file b");
+        let a_path = decline_dir.join("a");
+        let b_path = decline_dir.join("b");
+        let mut decline_reader = Reader::new();
+        decline_reader.statx = &DECLINED_STATX;
+        decline_reader.probe_errno = Some(libc::ENOSYS);
+        decline_reader.before_stat = Some(Box::new(move |name: &OsStr| {
+            if name == "a" {
+                let _ = fs::remove_file(&a_path);
+            } else if name == "b" {
+                let _ = fs::remove_file(&b_path);
+            }
+        }));
+        crate::counters::test_thread_reset();
+        assert!(
+            decline_reader.read(&decline_dir, INDEX).is_none(),
+            "an unavailable statx probe declines the listing for portable retry"
+        );
+        let declined_counts = crate::counters::test_thread_snapshot();
+        assert_eq!(
+            (
+                declined_counts.dir_opens,
+                declined_counts.dir_entries,
+                declined_counts.stats,
+                declined_counts.vanished_entries,
+                declined_counts.dir_enumeration_calls,
+            ),
+            (0, 0, 0, 0, 0),
+            "a declined native listing leaves every counter untouched for portable retry"
+        );
         crate::counters::enable(false);
     }
 

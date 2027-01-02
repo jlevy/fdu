@@ -646,6 +646,21 @@ impl InternedPartitionRollUp {
         self.newest_activity = self.newest_activity.max(attrs.times());
     }
 
+    /// Retract one empty directory's own directory count (`dirs -= 1`), leaving
+    /// `newest_activity` for [`DetachedIndexBuilder::finish`] to recompute before
+    /// bottom-up propagation.
+    fn sub_dir_own(&mut self, ignored: bool) {
+        if ignored {
+            let _ = self.unignored.get_or_insert_with(|| Box::new(self.all.clone()));
+            self.all.dirs = self.all.dirs.saturating_sub(1);
+        } else {
+            self.all.dirs = self.all.dirs.saturating_sub(1);
+            if let Some(unignored) = self.unignored.as_deref_mut() {
+                unignored.dirs = unignored.dirs.saturating_sub(1);
+            }
+        }
+    }
+
     /// Fold one symlink or special entry's own contribution (activity only).
     fn add_nonfile_own(&mut self, attrs: &Attrs) {
         self.newest_activity = self.newest_activity.max(attrs.times());
@@ -2018,13 +2033,22 @@ impl IndexHandle {
         observation: &Observation,
         discovery: DiscoveryCommit,
     ) -> crate::Result<ApplyOutcome> {
+        self.apply_discovery_bounded(observation, discovery, None)
+    }
+
+    pub(crate) fn apply_discovery_bounded(
+        &self,
+        observation: &Observation,
+        discovery: DiscoveryCommit,
+        max_files: Option<u64>,
+    ) -> crate::Result<ApplyOutcome> {
         let prepared = prepare_observation(observation)?;
         let outcome = self.write_index()?.commit_prepared_with(
             prepared,
             true,
             Some(discovery),
             None,
-            None,
+            max_files,
             true,
         )?;
         record_batch(BatchProvenance::Opened, observation.len(), outcome.stats);
@@ -2409,6 +2433,9 @@ pub(crate) struct DetachedIndexBuilder {
     /// Directories whose name one listing repeated. The walker lists each of them, and
     /// everything below it, once per observation.
     repeated_directories: Vec<PathBuf>,
+    /// Parents that retracted a vanished or replaced child directory and therefore need
+    /// their direct `newest_activity` recomputed before bottom-up propagation.
+    retracted_parents: Vec<EntryId>,
     inserted: u64,
     /// The root's apparent and allocated bytes so far, which [`add_file_sizes`] refuses
     /// to carry past `u64::MAX` before any roll-up merges a file.
@@ -2513,6 +2540,7 @@ impl DetachedIndexBuilder {
             index,
             directory_ids: HashMap::from([(PathBuf::new(), (EntryId::ROOT, Arc::default()))]),
             repeated_directories: Vec::new(),
+            retracted_parents: Vec::new(),
             inserted: 0,
             total_bytes: 0,
             total_allocated: 0,
@@ -2722,6 +2750,106 @@ impl DetachedIndexBuilder {
         Ok(())
     }
 
+    /// Retract a previously listed directory that vanished before its own listing could
+    /// open, optionally recording an admitted non-directory replacement under the parent's
+    /// governing control chain.
+    ///
+    /// Frees the retired directory's arena slot without adding it to the free list so that
+    /// later allocations still obey `parent.idx() < child.idx()` during bottom-up roll-up
+    /// propagation in [`Self::finish`].
+    pub(crate) fn retract_or_replace_directory(
+        &mut self,
+        path: &Path,
+        replacement: Option<(EntryKind, Attrs)>,
+    ) -> crate::Result<()> {
+        let Some((id, chain)) = self.directory_ids.remove(path) else {
+            if self.repeated_directories.iter().any(|repeated| path.starts_with(repeated)) {
+                return Ok(());
+            }
+            return Err(crate::Error::UnknownAncestry {
+                path: path.to_path_buf(),
+                reconcile_from: PathBuf::new(),
+            });
+        };
+        let (parent, name, old_ignored) = {
+            let entry = self.index.entry(id);
+            debug_assert!(entry.kind.is_dir(), "directory_ids tracks directories only");
+            debug_assert!(
+                entry.directory().children.ids().next().is_none(),
+                "a directory that failed to open has no detached children"
+            );
+            (
+                entry.parent.expect("only non-root directories can vanish"),
+                entry.name.to_os_string(),
+                entry.ignored,
+            )
+        };
+
+        self.index.remove_detached_child(parent, id, &name);
+        self.index.retire_detached_slot(id);
+        self.index.entry_mut(parent).rollup_mut().sub_dir_own(old_ignored);
+        self.retracted_parents.push(parent);
+
+        let Some((kind, attrs)) = replacement else {
+            return Ok(());
+        };
+        debug_assert!(!kind.is_dir(), "ENOTDIR replacement must be a non-directory");
+
+        let parent_ignored = self.index.entry(parent).ignored;
+        let ignored = if !parent_ignored && !chain.is_empty() {
+            let parent_path = path.parent().unwrap_or_else(|| Path::new(""));
+            let mut ignored = false;
+            crate::control::with_directory_components(parent_path, |directory| {
+                ignored =
+                    chain.is_ignored_within(directory, name.as_encoded_bytes(), kind.is_dir());
+                Ok(())
+            })?;
+            ignored
+        } else {
+            parent_ignored
+        };
+
+        crate::counters::bump(|counts| counts.upserts += 1);
+        if kind == EntryKind::File {
+            add_file_sizes(&mut self.total_bytes, &mut self.total_allocated, &attrs, || {
+                path.to_path_buf()
+            })?;
+        }
+        if let (EntryKind::File, Some(tree)) = (kind, &mut self.tree) {
+            crate::counters::bump(|counts| counts.rollup_merges += 1);
+            self.index.entry_mut(parent).rollup_mut().add_file_direct(&attrs, ignored);
+            let mut offered_name = name;
+            tree.offer(parent, &mut offered_name, attrs, ignored);
+            self.inserted = self.inserted.saturating_add(1);
+            return Ok(());
+        }
+        let ext_id = (kind == EntryKind::File && self.tree.is_none()).then(|| {
+            crate::classify::ext_bucket_with(&name, |bucket| self.index.intern_ext(bucket))
+        });
+        let child_id = self.index.alloc(Entry::new_detached(
+            NewEntry {
+                parent: Some(parent),
+                name,
+                ext_id,
+                ignored,
+                source: Source::Scanned,
+                kind,
+                attrs,
+            },
+            true,
+        ));
+        self.index.insert_detached_child_sorted(parent, child_id);
+        crate::counters::bump(|counts| counts.rollup_merges += 1);
+        let parent_rollup = self.index.entry_mut(parent).rollup_mut();
+        match kind {
+            EntryKind::File => parent_rollup.add_file_entry(&attrs, ext_id, ignored),
+            EntryKind::Symlink | EntryKind::Other => parent_rollup.add_nonfile_own(&attrs),
+            EntryKind::Dir => unreachable!("replacement is non-directory"),
+        }
+        self.inserted = self.inserted.saturating_add(1);
+        Ok(())
+    }
+
     /// Allocate the files a folded index kept, now that the walk is over and the heap of
     /// the largest is final, and hand the index what it folded.
     ///
@@ -2746,15 +2874,41 @@ impl DetachedIndexBuilder {
                 true,
             ));
             self.index.push_detached_child(parent, id);
-            gained.push(parent.idx());
+            gained.push(parent);
         }
         gained.sort_unstable();
         gained.dedup();
-        for slot in gained {
-            let parent = EntryId::at(slot, 0);
+        for parent in gained {
             self.index.sort_detached_children(parent);
         }
         self.index.folded = Some(folded);
+    }
+
+    /// Recompute direct `newest_activity` on every parent that retracted a vanished or
+    /// replaced child directory, combining the parent's existing direct file maxima
+    /// (which already cover both retained and folded direct files) with surviving
+    /// non-file direct children before bottom-up descendant propagation runs.
+    fn repair_retracted_parent_activity(&mut self) {
+        if self.retracted_parents.is_empty() {
+            return;
+        }
+        self.retracted_parents.sort_unstable();
+        self.retracted_parents.dedup();
+        for parent in self.retracted_parents.drain(..) {
+            let mut activity = NO_ACTIVITY;
+            let all = &self.index.entry(parent).rollup().all;
+            if all.files > 0 {
+                activity = activity
+                    .max(Times { modified: all.newest_mtime_ns, changed: all.newest_changed_ns });
+            }
+            for child in self.index.child_ids(parent) {
+                let child_entry = self.index.entry(child);
+                if child_entry.kind != EntryKind::File {
+                    activity = activity.max(child_entry.attrs.times());
+                }
+            }
+            self.index.entry_mut(parent).rollup_mut().newest_activity = activity;
+        }
     }
 
     /// Complete the private baseline after every directory listing has arrived.
@@ -2762,15 +2916,20 @@ impl DetachedIndexBuilder {
         if let Some(tree) = self.tree.take() {
             self.keep_largest_files(tree);
         }
+        self.repair_retracted_parent_activity();
         // Parents are allocated before descendants, so reverse arena order is a valid
         // bottom-up traversal. Direct contributions were merged during the pipelined
         // build; only completed directory descendants remain to propagate here.
         for slot in (1..self.index.arena.len()).rev() {
-            let id = EntryId::at(slot, 0);
-            if !self.index.entry(id).kind.is_dir() {
+            let Some((id, parent)) = (match &self.index.arena[slot] {
+                Slot::Occupied(entry) if entry.kind.is_dir() => Some((
+                    EntryId::at(slot, entry.generation),
+                    entry.parent.expect("every non-root entry has a parent"),
+                )),
+                Slot::Occupied(_) | Slot::Free { .. } => None,
+            }) else {
                 continue;
-            }
-            let parent = self.index.entry(id).parent.expect("every non-root entry has a parent");
+            };
             // The directory's own count was merged when its parent listing arrived.
             crate::counters::bump(|counts| counts.rollup_merges += 1);
             self.index.merge_detached_descendants(parent, id);
@@ -6148,7 +6307,13 @@ impl Index {
                 Op::ControlUpsert { .. } | Op::ControlRemove { .. } => {
                     return Err(crate::Error::InvalidControlPath(path.to_path_buf()));
                 }
-                Op::Remove { .. } | Op::InvalidateSubtree { .. } => {
+                // A mid-walk vanish retraction falls back to the general preparation lane,
+                // matching the existing kind-replacement fallback below.
+                Op::Remove { .. } => {
+                    replaces_kind = true;
+                    continue;
+                }
+                Op::InvalidateSubtree { .. } => {
                     return Err(crate::Error::UnsupportedScanConfig(
                         "scanner batches contain discoveries only",
                     ));
@@ -6729,6 +6894,63 @@ impl Index {
         };
         children.push(child);
         Self::bump_children_revision(entry);
+    }
+
+    fn remove_detached_child(&mut self, parent: EntryId, child: EntryId, name: &OsStr) {
+        let position = {
+            let DirectoryChildren::Sorted(children) = &self.entry(parent).directory().children
+            else {
+                unreachable!("detached directories retain sorted child storage")
+            };
+            children
+                .binary_search_by(|candidate| self.entry(*candidate).name().cmp(name))
+                .ok()
+                .filter(|&pos| children[pos] == child)
+                .or_else(|| children.iter().position(|&candidate| candidate == child))
+        };
+        if let Some(pos) = position {
+            let entry = self.entry_mut(parent);
+            let DirectoryChildren::Sorted(children) = &mut entry.directory_mut().children else {
+                unreachable!("detached directories retain sorted child storage")
+            };
+            children.remove(pos);
+            Self::bump_children_revision(entry);
+        }
+    }
+
+    fn insert_detached_child_sorted(&mut self, parent: EntryId, child: EntryId) {
+        let name = self.entry(child).name.clone();
+        let position = {
+            let DirectoryChildren::Sorted(children) = &self.entry(parent).directory().children
+            else {
+                unreachable!("detached directories retain sorted child storage")
+            };
+            match children.binary_search_by(|candidate| self.entry(*candidate).name().cmp(&name)) {
+                Ok(pos) | Err(pos) => pos,
+            }
+        };
+        let entry = self.entry_mut(parent);
+        let DirectoryChildren::Sorted(children) = &mut entry.directory_mut().children else {
+            unreachable!("detached directories retain sorted child storage")
+        };
+        children.insert(position, child);
+        Self::bump_children_revision(entry);
+    }
+
+    /// Free a live entry's slot during detached construction without adding it to the
+    /// free list, so later allocations never take a slot index smaller than their parent's
+    /// (`merge_detached_descendants` requires `parent.idx() < child.idx()`).
+    fn retire_detached_slot(&mut self, id: EntryId) {
+        let next_generation = match &self.arena[id.idx()] {
+            Slot::Occupied(entry) if entry.generation == id.generation => {
+                entry.generation.checked_add(1).unwrap_or(entry.generation)
+            }
+            Slot::Occupied(_) | Slot::Free { .. } => {
+                panic!("internal entry handle must be live: {id:?}")
+            }
+        };
+        self.arena[id.idx()] = Slot::Free { generation: next_generation, next_free: None };
+        self.live -= 1;
     }
 
     /// Put a detached directory's children back in name order after entries were
