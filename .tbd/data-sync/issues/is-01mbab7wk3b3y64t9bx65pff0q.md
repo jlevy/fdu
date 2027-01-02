@@ -3,9 +3,9 @@ type: is
 id: is-01mbab7wk3b3y64t9bx65pff0q
 title: "PR #531 (merge-ready): plan: add vanished-entry handling and three-surface reference time spec (fdu-bl80)"
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 5
+version: 6
 spec_path: docs/project/specs/active/plan-2027-01-01-vanished-entries-and-now-reference.md
 delegate: antigravity-36c26c3e@spud10.local
 labels: []
@@ -17,7 +17,12 @@ child_order_hints:
   - is-01mbag816mtgzsv0p0v6xmf2nf
 hold: null
 hold_until: null
+review: null
 created_at: 2027-01-02T04:41:32.512Z
-updated_at: 2027-01-02T06:09:00.115Z
+updated_at: 2027-01-02T06:21:08.674Z
 started_at: 2027-01-02T04:58:43.838Z
+closed_at: 2027-01-02T06:21:08.674Z
+close_reason: "PR #531 fully reviewed across Rounds A, B, and C, CI 21/21 green at 071621189, merge-ready (awaiting user merge confirmation)"
+resolution: null
+duplicate_of: null
 ---
