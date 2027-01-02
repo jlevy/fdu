@@ -3,9 +3,9 @@ type: is
 id: is-01mba9m71rqrhy5p195awy63y9
 title: "Phase 1: producer-level vanished-entry handling and Counts.vanished_entries (#250)"
 kind: task
-status: in_progress
+status: closed
 priority: 2
-version: 6
+version: 7
 spec_path: docs/project/specs/active/plan-2027-01-01-vanished-entries-and-now-reference.md
 delegate: antigravity-36c26c3e@spud10.local
 labels: []
@@ -17,9 +17,14 @@ child_order_hints:
   - is-01mbb422jmsy83vz4kd9v2ndgc
 hold: null
 hold_until: null
+review: null
 created_at: 2027-01-02T04:13:19.259Z
-updated_at: 2027-01-02T13:32:01.341Z
+updated_at: 2027-01-02T18:31:10.065Z
 started_at: 2027-01-02T05:51:01.903Z
+closed_at: 2027-01-02T18:31:10.065Z
+close_reason: "Merged to main via PR #532 (Closes #250, superseded #517)"
+resolution: null
+duplicate_of: null
 ---
 Handle non-root NotFound retraction, NotADirectory re-stat replacement, and control NotFound at the scan/reconcile/opened producer boundary across Summary, Tree, FullIndex, reconcile/refresh, and OpenedIndex; add Counts.vanished_entries to FDU_COUNTERS=1 diagnostics. Zero schema or SemVer break. Credit @Jhon-L-Smith (#517).
 
