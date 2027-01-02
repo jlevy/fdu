@@ -1,8 +1,10 @@
 # Machine Output and Directory Inventories
 
 All reports use `fdu.report/15`, including metadata-only and content-analyzed reports.
-Cache status uses `fdu.cache/4`, raw watch changes use `fdu.stream/3`, and graph exports
-use `fdu.graph/1`. Check `schema` and `section_versions` before decoding.
+Cache status uses `fdu.cache/4`, raw watch changes use `fdu.stream/3`, graph exports use
+`fdu.graph/1` (unfiltered) or negotiated `fdu.graph/2` (filtered or metric-enriched),
+and scan-free capability discovery uses `fdu.capabilities/1`. Check `schema` and
+`section_versions` before decoding.
 See the
 [schema version rubric](project/guides/release-process.md#machine-output-schema-versions)
 for compatibility and version decisions.
@@ -556,13 +558,16 @@ fdu --capabilities --format=yaml
 ```
 
 `fdu --capabilities` prints a scan-free machine-readable descriptor generated from the
-same `fdu-core` declarations as Python `fdu.capabilities()` and `fdu._native.contract()`
-without requiring or reading any `PATH`. It reports `schema` (`"fdu.capabilities/1"`),
-`core_version`, `cli_version`, `schemas` (`report`, `report_envelope_version`,
-`report_section_versions`, `graph`, `stream`, `cache`, `capabilities`), compiled
-`build_features` (`watch`, `structure`), `graph_projections`, `graph_encodings`,
-`structure_dialects`, `ignore_modes`, vocabulary lists, and `limits` (including
-`extraction_defaults`).
+same `fdu-core` declarations as Python `fdu.capabilities()` without requiring or reading
+any `PATH`. It reports `schema` (`"fdu.capabilities/1"`), `core_version`, optional
+CLI-only `cli_version` (present on `fdu --capabilities`, omitted from library
+`Capabilities::render_json()` and Python `fdu.capabilities()`), `schemas` (`report`,
+`report_envelope_version`, `report_section_versions`, `graph`, `stream`, `cache`,
+`capabilities`), compiled `build_features` (`watch`, `structure`), `graph_extract_modes`
+(`["metadata-graph", "graph"]` when `structure` is compiled in, otherwise
+`["metadata-graph"]`), `graph_metrics` (`true`), `graph_encodings`,
+`structure_dialects`, `ignore_modes`, `cache_policies`, `analysis`, `views`, `formats`,
+and `extraction_defaults`.
 
 See [the graph extraction guide](project/guides/graph-extraction.md) for Rust, Python,
 and CLI examples, [the usage guide](usage.md) for filter grammar and examples, and

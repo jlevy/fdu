@@ -916,12 +916,15 @@ verification costs, atomic writes, and cleanup rules.
 fdu . --extract=graph                                        # all supported languages, JSONL
 fdu . --extract=graph --format=json                          # standalone JSON document
 fdu . --extract=graph --graph-lang=python,typescript,rust    # dialect filter
-fdu . --extract=graph --graph-max-file-bytes=1048576         # tighter per-file size cap
+fdu . --extract=graph --graph-metrics --ignored=exclude      # single-pass fdu.graph/2 with metrics
+fdu . --extract=graph --graph-max-file-bytes=1048576 --graph-max-files=5000
 fdu . --extract=metadata-graph --format=json                 # paths and metadata only
+fdu --capabilities --format=json                             # scan-free capability descriptor
 ```
 
-`--extract=graph` streams `fdu.graph/1` records containing every retained directory,
-file, declaration entity, and written relationship (`imports`, `inherits`, `implements`)
+`--extract=graph` streams `fdu.graph/1` (unfiltered) or negotiated `fdu.graph/2`
+(filtered or with `--graph-metrics`) records containing retained directories, files,
+declaration entities, and written relationships (`imports`, `inherits`, `implements`)
 across Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4 using pure-Rust
 in-process parsers. `--extract=metadata-graph` exports directory and file metadata only,
 reading no source bodies, and works even in builds without the `structure` build
@@ -930,11 +933,13 @@ feature.
 `--graph-lang` accepts `python` (`py`), `javascript` (`js`), `jsx`, `typescript` (`ts`),
 `tsx`, `rust` (`rs`), and `lean` (`lean4`). Scope flags (`--scan-depth`,
 `--one-filesystem`, `--no-gitignore`, `--gitignore-budget`, `--gitignore-line-limit`),
-cache flags (`--cache`, `--stale-ok`, `--cache-dir`), `--format=json|jsonl`,
-`--allow-partial`, `--color`, and `--quiet` apply; view, selection, `--analyze`, and
-`--watch` flags are refused so a graph covers the full retained scope.
-Check the terminal `summary.complete` and `summary.coverage` fields; an incomplete
-export exits 2 unless `--allow-partial` is set.
+selection filters (`--ignored`, `--include`, `--exclude`, `--min-size`, `--max-size`,
+`--size`, `--since`, `--before`, `--time`, `--kind`, `--subtree`), `--graph-metrics`
+(with `--analyze` and `--workers`), `--graph-max-file-bytes`, `--graph-max-files`, cache
+flags (`--cache`, `--stale-ok`, `--cache-dir`), `--format=json|jsonl`,
+`--allow-partial`, `--color`, and `--quiet` apply; report-display and `--watch` flags
+are refused. Check the terminal `summary.complete` and `summary.coverage` fields; an
+incomplete export exits 2 unless `--allow-partial` is set.
 
 See [machine output](machine-output.md#code-structure-graphs-fdugraph1) for the wire
 schema and [graph extraction](project/guides/graph-extraction.md) for Python and Rust

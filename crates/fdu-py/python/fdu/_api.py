@@ -9,7 +9,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Literal, cast
+from typing import Any, Literal, Protocol, cast
 
 from . import _native
 from ._models import (
@@ -811,6 +811,12 @@ def _report_from_handle(handle: _native.OneShot) -> Report:
     )
 
 
+class BinaryWritable(Protocol):
+    """Minimal binary writable sink accepted by streaming graph export methods."""
+
+    def write(self, data: bytes, /) -> int: ...
+
+
 class PreparedGraph:
     """One native inventory with ordinary reports and explicit graph file writers."""
 
@@ -836,6 +842,24 @@ class PreparedGraph:
     ) -> None:
         """Publish a new graph file with the captured directory and regular-file rows."""
         _call(self._inner.write_metadata, destination, format=str(format))
+
+    def write_metadata_to(
+        self,
+        destination: BinaryWritable,
+        *,
+        format: Literal["json", "jsonl", Format.JSON, Format.JSONL] = "jsonl",
+    ) -> None:
+        """Stream captured directory and regular-file metadata to a borrowed binary writable sink.
+
+        ``destination`` must expose a callable binary ``write(bytes) -> int`` method (text
+        streams are rejected). ``fdu`` borrows ``destination`` for the duration of the call,
+        releases the GIL while formatting, flushes bounded chunks (at most 64 KiB each),
+        handles short writes, refuses zero-byte writes, calls ``flush()`` when present, and
+        never closes ``destination``.
+        """
+        sink_exc = _call(self._inner.write_metadata_to, destination, format=str(format))
+        if sink_exc is not None:
+            raise sink_exc
 
     def write_graph(
         self,
@@ -887,6 +911,58 @@ class PreparedGraph:
             max_total_entities=limits.max_total_entities if limits is not None else None,
             max_total_relations=limits.max_total_relations if limits is not None else None,
         )
+        return GraphExportReport(**values)
+
+    def write_graph_to(
+        self,
+        destination: BinaryWritable,
+        *,
+        format: Literal["json", "jsonl", Format.JSON, Format.JSONL] = "jsonl",
+        include_structure: bool = True,
+        include_metrics: bool = False,
+        languages: Sequence[str] | None = None,
+        filter: Filter | None = None,
+        schema: str | None = None,
+        limits: ExtractionLimits | None = None,
+    ) -> GraphExportReport:
+        """Stream an `fdu.graph/1` or negotiated `fdu.graph/2` export directly to a borrowed
+        binary writable sink without staging an intermediate file on disk.
+
+        Accepts the exact same export options as :meth:`write_graph` and returns the same
+        :class:`GraphExportReport`. ``fdu`` releases the GIL while extracting and formatting,
+        flushes bounded chunks (at most 64 KiB each), retries short writes, refuses zero-byte
+        writes and text streams, calls ``flush()`` when present, never closes ``destination``,
+        and joins any extraction workers before re-raising sink exceptions unmodified.
+        """
+        if isinstance(languages, (str, bytes, bytearray)):
+            raise TypeError("languages must be a sequence of language names, not str or bytes")
+        if not include_structure and (languages is not None or limits is not None):
+            raise InvalidArgumentError(
+                "languages and limits cannot be set when include_structure=False"
+            )
+        lang_list = list(languages) if languages is not None else None
+        if lang_list is not None and not lang_list:
+            raise InvalidArgumentError("languages must not be empty")
+        filter_wire = _filter_wire_fields(filter) if filter is not None else None
+        values, sink_exc = _call(
+            self._inner.write_graph_to,
+            destination,
+            format=str(format),
+            include_structure=include_structure,
+            include_metrics=include_metrics,
+            languages=lang_list,
+            filter=filter_wire,
+            schema=schema,
+            max_file_bytes=limits.max_file_bytes if limits is not None else None,
+            max_entities_per_file=limits.max_entities_per_file if limits is not None else None,
+            max_relations_per_file=limits.max_relations_per_file if limits is not None else None,
+            max_total_files=limits.max_total_files if limits is not None else None,
+            max_total_entities=limits.max_total_entities if limits is not None else None,
+            max_total_relations=limits.max_total_relations if limits is not None else None,
+        )
+        if sink_exc is not None:
+            raise sink_exc
+        assert values is not None
         return GraphExportReport(**values)
 
 

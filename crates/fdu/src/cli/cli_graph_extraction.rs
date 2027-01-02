@@ -20,11 +20,7 @@ const ALLOWED: &[&str] = &[
     "graph_lang",
     "graph_metrics",
     "graph_max_file_bytes",
-    "graph_max_entities_per_file",
-    "graph_max_relations_per_file",
     "graph_max_files",
-    "graph_max_entities",
-    "graph_max_relations",
     "scan_depth",
     "one_filesystem",
     "gitignore_budget",
@@ -41,16 +37,6 @@ const ALLOWED: &[&str] = &[
     "time",
     "kind",
     "subtree",
-    "subtree_include_self",
-    "path_prefix",
-    "directory_metrics",
-    "ancestor_name",
-    "exact_name",
-    "logical_ext",
-    "terminal_ext",
-    "kind_id",
-    "family_id",
-    "group_id",
     "analyze",
     "analysis_workers",
     "cache",
@@ -166,11 +152,7 @@ pub(super) fn validate_matches(matches: &ArgMatches, cli: &Cli) -> anyhow::Resul
     if kind == "metadata-graph"
         && (cli.graph_lang.is_some()
             || cli.graph_max_file_bytes.is_some()
-            || cli.graph_max_entities_per_file.is_some()
-            || cli.graph_max_relations_per_file.is_some()
-            || cli.graph_max_files.is_some()
-            || cli.graph_max_entities.is_some()
-            || cli.graph_max_relations.is_some())
+            || cli.graph_max_files.is_some())
     {
         return Err(usage(&anyhow::anyhow!(
             "--extract=metadata-graph does not accept --graph-lang or --graph-max-* limit flags"
@@ -192,22 +174,11 @@ impl Cli {
             if let Some(max_bytes) = self.graph_max_file_bytes {
                 limits = limits.with_max_file_bytes(max_bytes);
             }
-            if self.graph_max_entities_per_file.is_some()
-                || self.graph_max_relations_per_file.is_some()
-            {
-                limits = limits.with_per_file_limits(
-                    self.graph_max_entities_per_file.unwrap_or(limits.max_entities_per_file),
-                    self.graph_max_relations_per_file.unwrap_or(limits.max_relations_per_file),
-                );
-            }
-            if self.graph_max_files.is_some()
-                || self.graph_max_entities.is_some()
-                || self.graph_max_relations.is_some()
-            {
+            if let Some(max_files) = self.graph_max_files {
                 limits = limits.with_total_limits(
-                    self.graph_max_files.unwrap_or(limits.max_total_files),
-                    self.graph_max_entities.unwrap_or(limits.max_total_entities),
-                    self.graph_max_relations.unwrap_or(limits.max_total_relations),
+                    max_files,
+                    limits.max_total_entities,
+                    limits.max_total_relations,
                 );
             }
             opts.with_limits(limits)
@@ -269,16 +240,6 @@ impl Cli {
         spec.read.kinds = self.kind.as_deref();
         spec.read.ignored = self.ignored.as_deref();
         spec.read.subtree = self.subtree.as_deref();
-        spec.read.subtree_include_self = self.subtree_include_self;
-        spec.read.path_prefix = self.path_prefix.as_deref();
-        spec.read.directory_metrics = self.directory_metrics.as_deref();
-        spec.read.ancestor_names = &self.ancestor_name;
-        spec.read.exact_names = &self.exact_name;
-        spec.read.logical_extensions = &self.logical_ext;
-        spec.read.terminal_extensions = &self.terminal_ext;
-        spec.read.kind_ids = &self.kind_id;
-        spec.read.family_ids = &self.family_id;
-        spec.read.group_ids = &self.group_id;
 
         let request = Request::build(&spec, SystemTime::now(), &AxisNames::FLAGS)
             .map_err(|error| usage(&refused(&error)))?;
@@ -425,10 +386,32 @@ mod tests {
         assert!(files.iter().any(|n| n["portable_path"] == "src/Spec.hlean"
             && n["language"] == "lean"
             && n["metrics"]["lines"]["physical_lines"] == 1));
+
+        // Verify `--graph-max-files` cumulative limit is honored on `--extract=graph` (`A8`).
+        #[cfg(feature = "structure")]
+        {
+            let mut capped_cli = super::super::tests_cli_default();
+            capped_cli.paths = vec![dir.path().to_path_buf()];
+            capped_cli.extract = Some("graph".to_owned());
+            capped_cli.format = "json".to_owned();
+            capped_cli.ignored = Some("exclude".to_owned());
+            capped_cli.include = vec!["*.py".to_owned(), "*.hlean".to_owned()];
+            capped_cli.graph_max_files = Some(1);
+            let mut capped_out = Vec::new();
+            let mut capped_err = Vec::new();
+            let capped_outcome = capped_cli
+                .run_graph_extraction(&mut capped_out, &mut capped_err, false)
+                .expect("extract capped");
+            assert_eq!(capped_outcome, RunOutcome::Partial);
+            let capped_doc: serde_json::Value = serde_json::from_slice(&capped_out).expect("json");
+            assert_eq!(capped_doc["schema"], "fdu.graph/2");
+            assert_eq!(capped_doc["summary"]["coverage"]["admitted_files"], 1);
+            assert_eq!(capped_doc["summary"]["coverage"]["capped_files"], 1);
+        }
     }
 
     #[test]
-    fn capabilities_prints_scan_free_json_and_refuses_paths() {
+    fn capabilities_prints_scan_free_json_and_yaml_and_refuses_paths() {
         let matches = Cli::command()
             .try_get_matches_from(["fdu", "--capabilities", "--format", "json"])
             .expect("parse");
@@ -444,6 +427,21 @@ mod tests {
         assert_eq!(doc["schema"], "fdu.capabilities/1");
         assert_eq!(doc["schemas"]["report"], "fdu.report/15");
         assert_eq!(doc["schemas"]["graph"], serde_json::json!(["fdu.graph/1", "fdu.graph/2"]));
+        assert_eq!(doc["graph_metrics"], true);
+
+        let yaml_matches = Cli::command()
+            .try_get_matches_from(["fdu", "--capabilities", "--format", "yaml"])
+            .expect("parse yaml");
+        let mut yaml_cli = super::super::tests_cli_default();
+        yaml_cli.paths.clear();
+        yaml_cli.capabilities = true;
+        yaml_cli.format = "yaml".to_owned();
+        validate_matches(&yaml_matches, &yaml_cli).expect("valid yaml");
+        let mut yaml_out = Vec::new();
+        yaml_cli.run_capabilities(&mut yaml_out).expect("caps yaml");
+        let yaml_str = String::from_utf8(yaml_out).expect("utf8");
+        assert!(yaml_str.contains("schema: fdu.capabilities/1\n"));
+        assert!(yaml_str.contains("graph_metrics: true\n"));
 
         let bad_matches = Cli::command()
             .try_get_matches_from(["fdu", "--capabilities", "."])

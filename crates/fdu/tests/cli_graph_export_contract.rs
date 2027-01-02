@@ -171,4 +171,120 @@ fn extract_graph_rejects_invalid_combinations() {
         .output()
         .expect("run bad metadata-graph");
     assert!(!bad_meta.status.success());
+
+    let bad_analyze_none = Command::new(fdu_bin())
+        .args(["--cache=off", "--extract=metadata-graph", "--graph-metrics", "--analyze=none"])
+        .arg(dir.path())
+        .output()
+        .expect("run bad analyze=none with graph-metrics");
+    assert_eq!(bad_analyze_none.status.code(), Some(2));
+
+    let bad_workers = Command::new(fdu_bin())
+        .args(["--cache=off", "--extract=metadata-graph", "--workers=2"])
+        .arg(dir.path())
+        .output()
+        .expect("run workers without graph-metrics");
+    assert_eq!(bad_workers.status.code(), Some(2));
+}
+
+#[test]
+fn capabilities_cli_contract_json_yaml_and_refusals() {
+    // Bare `--capabilities` defaults to JSON without scanning paths.
+    let bare = Command::new(fdu_bin()).args(["--capabilities"]).output().expect("bare caps");
+    assert!(bare.status.success(), "stderr: {}", String::from_utf8_lossy(&bare.stderr));
+    let doc: Value = serde_json::from_slice(&bare.stdout).expect("valid json");
+    assert_eq!(doc["schema"], "fdu.capabilities/1");
+    assert_eq!(doc["schemas"]["report"], "fdu.report/15");
+    assert_eq!(doc["schemas"]["graph"], serde_json::json!(["fdu.graph/1", "fdu.graph/2"]));
+    assert_eq!(doc["graph_metrics"], true);
+    assert!(doc.get("cli_version").and_then(Value::as_str).is_some());
+
+    // `--capabilities --format=yaml` emits valid YAML matching schema & keys.
+    let yaml = Command::new(fdu_bin())
+        .args(["--capabilities", "--format=yaml"])
+        .output()
+        .expect("yaml caps");
+    assert!(yaml.status.success(), "stderr: {}", String::from_utf8_lossy(&yaml.stderr));
+    let yaml_text = String::from_utf8_lossy(&yaml.stdout);
+    assert!(yaml_text.contains("schema: fdu.capabilities/1\n"));
+    assert!(yaml_text.contains("graph_metrics: true\n"));
+
+    // Invalid format, positional path, and scan flags fail with exit code 2.
+    for bad_args in [
+        vec!["--capabilities", "--format=text"],
+        vec!["--capabilities", "."],
+        vec!["--capabilities", "--view=files"],
+    ] {
+        let out = Command::new(fdu_bin()).args(&bad_args).output().expect("bad caps");
+        assert_eq!(out.status.code(), Some(2), "expected exit 2 for {bad_args:?}");
+    }
+}
+
+#[cfg(feature = "structure")]
+#[test]
+fn extract_graph_v2_filtered_metrics_and_max_files_cli_contract() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(dir.path().join(".gitignore"), "ignored/\n").expect("gitignore");
+    fs::create_dir_all(dir.path().join("src")).expect("src");
+    fs::create_dir_all(dir.path().join("ignored")).expect("ignored");
+    fs::write(dir.path().join("src/a.py"), "def alpha():\n    return 1\n").expect("a.py");
+    fs::write(dir.path().join("src/b.rs"), "pub fn beta() {}\n").expect("b.rs");
+    fs::write(dir.path().join("ignored/skip.py"), "def skip(): pass\n").expect("skip.py");
+
+    let filtered = Command::new(fdu_bin())
+        .args([
+            "--cache=off",
+            "--extract=graph",
+            "--graph-metrics",
+            "--ignored=exclude",
+            "--subtree=src",
+            "--format=json",
+        ])
+        .arg(dir.path())
+        .output()
+        .expect("filtered v2 graph");
+    assert!(filtered.status.success(), "stderr: {}", String::from_utf8_lossy(&filtered.stderr));
+    let doc: Value = serde_json::from_slice(&filtered.stdout).expect("json");
+    assert_eq!(doc["schema"], "fdu.graph/2");
+    assert_eq!(doc["inventory"]["scope"]["population"], "exclude");
+    assert_eq!(doc["inventory"]["scope"]["include_metrics"], true);
+    assert_eq!(doc["summary"]["coverage"]["selected_files"], 2);
+    assert_eq!(doc["summary"]["coverage"]["admitted_files"], 2);
+    assert_eq!(doc["summary"]["complete"], true);
+
+    // Cumulative `--graph-max-files=1` caps the second file and exits partial (code 2 without --allow-partial).
+    let capped = Command::new(fdu_bin())
+        .args([
+            "--cache=off",
+            "--extract=graph",
+            "--ignored=exclude",
+            "--subtree=src",
+            "--graph-max-files=1",
+            "--format=json",
+        ])
+        .arg(dir.path())
+        .output()
+        .expect("capped graph");
+    assert_eq!(capped.status.code(), Some(2));
+    let cdoc: Value = serde_json::from_slice(&capped.stdout).expect("capped json");
+    assert_eq!(cdoc["schema"], "fdu.graph/2");
+    assert_eq!(cdoc["summary"]["coverage"]["admitted_files"], 1);
+    assert_eq!(cdoc["summary"]["coverage"]["capped_files"], 1);
+    assert_eq!(cdoc["summary"]["complete"], false);
+
+    // `--allow-partial` converts partial exit to 0.
+    let capped_ok = Command::new(fdu_bin())
+        .args([
+            "--cache=off",
+            "--extract=graph",
+            "--ignored=exclude",
+            "--subtree=src",
+            "--graph-max-files=1",
+            "--allow-partial",
+            "--format=json",
+        ])
+        .arg(dir.path())
+        .output()
+        .expect("capped graph allow-partial");
+    assert!(capped_ok.status.success());
 }

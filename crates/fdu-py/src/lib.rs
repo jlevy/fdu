@@ -1435,28 +1435,49 @@ fn parse_sort(value: &str) -> PyResult<&'static str> {
 }
 
 /// Canonical cross-language vocabulary used by the public facade's parity test, derived
-/// directly from [`fdu_core::Capabilities::current`] so CLI and Python stay in lockstep.
+/// directly from `fdu-core` declarations so Python `StrEnum`s and CLI vocabularies cannot
+/// drift while keeping `fdu.capabilities/1` focused on external CLI consumers.
 #[pyfunction]
 fn contract(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    use fdu_core::cache::{CacheScope, CacheState, ContentState, LeftoverKind, StaleReason};
+    use fdu_core::content::{ContentUnit, METRICS};
+    use fdu_core::query::{DirectoryMetricBasis, ExtensionLevel};
+    use fdu_core::{IssueKind, TimeBasis};
+
     let caps = fdu_core::Capabilities::current();
+    let sort_keys: Vec<&'static str> = ["size", "count", "time", "name"]
+        .into_iter()
+        .chain(METRICS.iter().map(|metric| metric.name))
+        .collect();
     let contract = PyDict::new(py);
     contract.set_item("cache_policies", caps.cache_policies)?;
     contract.set_item("analysis", caps.analysis)?;
     contract.set_item("views", caps.views)?;
     contract.set_item("formats", caps.formats)?;
-    contract.set_item("entry_kinds", caps.entry_kinds)?;
-    contract.set_item("size_metrics", caps.size_metrics)?;
-    contract.set_item("time_bases", caps.time_bases)?;
-    contract.set_item("issue_kinds", caps.issue_kinds)?;
-    contract.set_item("sort_keys", caps.sort_keys)?;
-    contract.set_item("cache_scopes", caps.cache_scopes)?;
-    contract.set_item("cache_states", caps.cache_states)?;
-    contract.set_item("content_states", caps.content_states)?;
-    contract.set_item("content_units", caps.content_units)?;
-    contract.set_item("stale_reasons", caps.stale_reasons)?;
-    contract.set_item("leftover_kinds", caps.leftover_kinds)?;
-    contract.set_item("extension_levels", caps.extension_levels)?;
-    contract.set_item("directory_metric_bases", caps.directory_metric_bases)?;
+    contract.set_item("entry_kinds", ["file", "dir", "symlink", "other"])?;
+    contract.set_item("size_metrics", ["allocated", "apparent"])?;
+    contract
+        .set_item("time_bases", TimeBasis::ALL.iter().map(|b| b.label()).collect::<Vec<_>>())?;
+    contract
+        .set_item("issue_kinds", IssueKind::ALL.iter().map(|k| k.as_str()).collect::<Vec<_>>())?;
+    contract.set_item("sort_keys", sort_keys)?;
+    contract.set_item("cache_scopes", CacheScope::LABELS)?;
+    contract.set_item("cache_states", CacheState::LABELS)?;
+    contract.set_item("content_states", ContentState::LABELS)?;
+    contract.set_item(
+        "content_units",
+        ContentUnit::ALL.iter().map(|u| u.label()).collect::<Vec<_>>(),
+    )?;
+    contract.set_item("stale_reasons", StaleReason::LABELS)?;
+    contract.set_item("leftover_kinds", LeftoverKind::LABELS)?;
+    contract.set_item(
+        "extension_levels",
+        ExtensionLevel::ALL.iter().map(|l| l.label()).collect::<Vec<_>>(),
+    )?;
+    contract.set_item(
+        "directory_metric_bases",
+        DirectoryMetricBasis::ALL.iter().map(|b| b.label()).collect::<Vec<_>>(),
+    )?;
     Ok(contract)
 }
 

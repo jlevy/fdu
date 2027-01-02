@@ -421,9 +421,7 @@ GRAPH EXTRACTION
   --graph-metrics emits fdu.graph/2 with per-file metrics, classification,
   detected dialect, and extraction disposition in one pass (defaults to
   --analyze=metrics unless --analyze selects lines, code, or words).
-  --graph-max-file-bytes, --graph-max-entities-per-file,
-  --graph-max-relations-per-file, --graph-max-files, --graph-max-entities, and
-  --graph-max-relations bound extraction admission.
+  --graph-max-file-bytes and --graph-max-files bound extraction admission.
   --format accepts jsonl (default) or json. Scope, selection filters, --ignored,
   cache, --allow-partial, --color, and --quiet apply; view",
             $graph_refused,
@@ -999,25 +997,9 @@ pub struct Cli {
     #[arg(long, value_name = "BYTES", requires = "extract", help_heading = "EXTRACTION")]
     pub graph_max_file_bytes: Option<usize>,
 
-    /// Maximum structure entities admitted per file for --extract=graph (default: 10000).
-    #[arg(long, value_name = "N", requires = "extract", help_heading = "EXTRACTION")]
-    pub graph_max_entities_per_file: Option<usize>,
-
-    /// Maximum structure relations admitted per file for --extract=graph (default: 10000).
-    #[arg(long, value_name = "N", requires = "extract", help_heading = "EXTRACTION")]
-    pub graph_max_relations_per_file: Option<usize>,
-
     /// Maximum cumulative source files extracted for --extract=graph (default: 100000).
     #[arg(long, value_name = "N", requires = "extract", help_heading = "EXTRACTION")]
     pub graph_max_files: Option<usize>,
-
-    /// Maximum cumulative structure entities emitted for --extract=graph (default: 2000000).
-    #[arg(long, value_name = "N", requires = "extract", help_heading = "EXTRACTION")]
-    pub graph_max_entities: Option<usize>,
-
-    /// Maximum cumulative structure relations emitted for --extract=graph (default: 2000000).
-    #[arg(long, value_name = "N", requires = "extract", help_heading = "EXTRACTION")]
-    pub graph_max_relations: Option<usize>,
 }
 
 /// Parse the scope a lifecycle flag applies to.
@@ -3012,11 +2994,7 @@ mod tests {
             graph_lang: None,
             graph_metrics: false,
             graph_max_file_bytes: None,
-            graph_max_entities_per_file: None,
-            graph_max_relations_per_file: None,
             graph_max_files: None,
-            graph_max_entities: None,
-            graph_max_relations: None,
             scan_depth: None,
             one_filesystem: false,
             gitignore_budget: None,

@@ -1642,6 +1642,12 @@ FAIL [ROOT]/tests/parity/.corpus/cli-content.tryscript.md
 -tip: show it: --view families
 +tip: show it: view families
   ✓ Quiet Keeps Results and Errors
+PASS [ROOT]/tests/parity/.corpus/cli-graph.tryscript.md
+  ✓ Unfiltered Metadata Graph Uses Schema v1
+  ✓ Filtered Structure Graph Negotiates Schema v2 With Context Dirs
+  ✓ Single-Pass Graph Metrics Stream Enriched JSONL
+  ✓ Cumulative File Limit Exits Partial When Files Are Capped
+  ✓ Allow-Partial Accepts Capped Graph Export With Exit Zero
 FAIL [ROOT]/tests/parity/.corpus/cli-human.tryscript.md
   ✗ A Full Tree Has Stable Sizes, Ordering, Bars, and Indentation
 @@ -1,11 +1,11 @@
@@ -1948,7 +1954,7 @@ PASS [ROOT]/tests/parity/.corpus/cli-row-measures.tryscript.md
 FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
   ✗ The Guide Is Reachable Without a Root
     Expected exit code 0, got 2
-@@ -1,378 +1,1 @@
+@@ -1,373 +1,1 @@
 -fdu — a fast du replacement, with .gitignore-aware sizes and code and
 -document counts, for the command line, Python, and Rust.
 -
@@ -2179,11 +2185,8 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -  Content    --analyze none|lines|code|words|all|metrics
 -             which file bodies are read beyond what the views imply
 -  Selection  --include, --exclude, --min-size, --max-size, --kind
--             --since, --before, --time, --subtree, --subtree-include-self
--             --path-prefix, --directory-metrics, --ancestor-name, --exact-name
--             --logical-ext, --terminal-ext, --kind-id, --family-id, --group-id
--             --extension-level, --ignored-from, --sort, --reverse
--             --depth, --limit, --breadth, --min-share, --full
+-             --since, --before, --time, --subtree, --extension-level
+-             --sort, --reverse, --depth, --limit, --breadth, --min-share, --full
 -             --size, --type-mix
 -  View       list,summary,volumes,ages,tree,families,types,extensions,languages,code,
 -             documents,largest,recent,files,full
@@ -2234,9 +2237,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -  --graph-metrics emits fdu.graph/2 with per-file metrics, classification,
 -  detected dialect, and extraction disposition in one pass (defaults to
 -  --analyze=metrics unless --analyze selects lines, code, or words).
--  --graph-max-file-bytes, --graph-max-entities-per-file,
--  --graph-max-relations-per-file, --graph-max-files, --graph-max-entities, and
--  --graph-max-relations bound extraction admission.
+-  --graph-max-file-bytes and --graph-max-files bound extraction admission.
 -  --format accepts jsonl (default) or json. Scope, selection filters, --ignored,
 -  cache, --allow-partial, --color, and --quiet apply; view, display-bound, and --watch flags are
 -  refused (--analyze requires --graph-metrics). Check terminal summary.complete

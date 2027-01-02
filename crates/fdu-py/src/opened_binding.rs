@@ -281,36 +281,22 @@ fn opened_read(
 pub(super) fn parse_filter_for_graph(
     dict: &Bound<'_, PyDict>,
     read_controls: bool,
+    capture_population: fdu_core::query::IgnoredEntries,
     types: Option<Arc<fdu_core::classify::TypeRegistry>>,
     now: SystemTime,
 ) -> PyResult<Filter> {
     let values = SelectionValues::read(Some(dict))?;
     let mut basis = fdu_core::OpenedIndex::basis();
     basis.scope.read_controls = read_controls;
+    basis.scope.population = capture_population;
     basis.scope.types = types;
     Ok(super::build_request(
         now,
         super::RequestBasis::Held(&basis),
         Some(vec!["files".to_owned()]),
         None,
-        values.include,
-        values.exclude,
-        values.min_size.as_deref(),
-        values.since.as_deref(),
-        values.before.as_deref(),
-        values.time.as_deref(),
-        values.kind,
-        values.ignored.as_deref(),
-        values.depth.as_deref(),
-        values.limit.as_deref(),
-        values.breadth.as_deref(),
-        values.type_mix.as_deref(),
-        values.min_share.as_deref(),
-        values.sort.as_deref(),
-        values.reverse,
-        values.size.as_deref(),
         fdu_core::query::Request::DEFAULTS.words_per_page,
-        values.extra,
+        values,
     )?
     .query
     .selection
@@ -323,7 +309,7 @@ pub(super) fn build_fresh_graph_request(
     ignored: Option<&str>,
     now: SystemTime,
 ) -> PyResult<fdu_core::query::Request> {
-    let values = SelectionValues::read(filter)?;
+    let mut values = SelectionValues::read(filter)?;
     let effective_ignored = match (ignored, values.ignored.as_deref()) {
         (Some(explicit), Some(from_filter))
             if !explicit.trim().eq_ignore_ascii_case(from_filter.trim()) =>
@@ -332,33 +318,25 @@ pub(super) fn build_fresh_graph_request(
                 "conflicting ignored={explicit:?} and filter.ignored={from_filter:?}"
             )));
         }
-        (Some(explicit), _) => Some(explicit),
-        (None, Some(from_filter)) => Some(from_filter),
+        (Some(explicit), _) => Some(explicit.to_owned()),
+        (None, Some(from_filter)) => Some(from_filter.to_owned()),
         (None, None) => None,
     };
+    values.ignored = effective_ignored;
+    values.depth = None;
+    values.limit = Some("all".to_owned());
+    values.breadth = None;
+    values.type_mix = None;
+    values.min_share = None;
+    values.sort = None;
+    values.reverse = false;
     super::build_request(
         now,
         super::RequestBasis::Fresh(spec),
         Some(vec!["files".to_owned()]),
         None,
-        values.include,
-        values.exclude,
-        values.min_size.as_deref(),
-        values.since.as_deref(),
-        values.before.as_deref(),
-        values.time.as_deref(),
-        values.kind,
-        effective_ignored,
-        None,
-        Some("all"),
-        None,
-        None,
-        None,
-        None,
-        false,
-        values.size.as_deref(),
         fdu_core::query::Request::DEFAULTS.words_per_page,
-        values.extra,
+        values,
     )
 }
 

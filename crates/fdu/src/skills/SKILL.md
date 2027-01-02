@@ -725,19 +725,16 @@ fdu --capabilities --format=json                                 # scan-free cap
   `--graph-metrics` is enabled, `classification` and per-file `metrics`.
 - **Compatible flags:** `--format=jsonl|json` (default `jsonl`), scope flags
   (`--scan-depth`, `--one-filesystem`, `--no-gitignore`, `--gitignore-budget`,
-  `--gitignore-line-limit`), unified selection filters (`--ignored`, `--include`,
-  `--exclude`, `--subtree`, `--path-prefix`, `--min-size`, `--max-size`, `--kind`,
-  `--since`, `--before`, `--kind-id`, `--family-id`, `--group-id`), `--graph-metrics`
-  (with optional `--analyze` and `--workers`), cumulative limits
-  (`--graph-max-file-bytes`, `--graph-max-entities-per-file`,
-  `--graph-max-relations-per-file`, `--graph-max-files`, `--graph-max-entities`,
-  `--graph-max-relations`), cache flags (`--cache`, `--stale-ok`, `--cache-dir`),
-  `--allow-partial`, `--color`, and `--quiet`. View, display-bound, and `--watch` flags
-  are refused.
+  `--gitignore-line-limit`), selection filters (`--ignored`, `--include`, `--exclude`,
+  `--subtree`, `--min-size`, `--max-size`, `--size`, `--kind`, `--since`, `--before`,
+  `--time`), `--graph-metrics` (with optional `--analyze` and `--workers`), extraction
+  limits (`--graph-max-file-bytes`, `--graph-max-files`), cache flags (`--cache`,
+  `--stale-ok`, `--cache-dir`), `--allow-partial`, `--color`, and `--quiet`. View,
+  display-bound, and `--watch` flags are refused.
 - **Python surface:** `prepared = fdu.prepare_graph(PATH, ignored=..., filter=...)`
-  shares one capture snapshot across `prepared.report()`,
-  `prepared.write_metadata(...)`, and
-  `prepared.write_graph(dest, format="jsonl", languages=..., filter=..., include_metrics=..., limits=fdu.ExtractionLimits(...))`.
+  shares one capture snapshot across `prepared.report()`, `prepared.write_metadata(...)`
+  / `prepared.write_metadata_to(sink)`, and `prepared.write_graph(dest, ...)` /
+  `prepared.write_graph_to(sink, format="jsonl", languages=..., filter=..., include_metrics=..., limits=fdu.ExtractionLimits(...))`.
   Call `fdu.capabilities()` for the same capability descriptor as
   `fdu --capabilities --format=json`.
 - **Completeness:** verify one header, referential integrity, exact node and edge

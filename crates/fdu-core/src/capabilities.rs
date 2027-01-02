@@ -1,24 +1,16 @@
 //! Machine-readable engine capability descriptor shared by the CLI and Python surfaces.
 //!
-//! Declares every supported schema version, build feature, graph projection, structure
-//! dialect, vocabulary axis, and engine limit from one `fdu-core` source of truth so
-//! independent CLI consumers (`fdu --capabilities --format json`) and the Python facade
-//! (`contract()`) cannot drift from each other or from the compiled binary.
+//! Declares supported external schema versions, compiled optional build features, graph
+//! extraction modes and dialects, core query vocabularies, and default extraction limits
+//! from one `fdu-core` source of truth so independent CLI consumers
+//! (`fdu --capabilities --format json|yaml`) and Python callers (`fdu.capabilities()`)
+//! cannot drift from each other or from the compiled binary.
 
 use std::io::{self, Write};
 
-use crate::cache::{CacheScope, CacheState, ContentState, LeftoverKind, StaleReason};
-use crate::content::{ContentUnit, METRICS};
 use crate::emit::{Event, JsonSink, Scalar, Shape, Sink, YamlSink};
-use crate::engine_contract::{
-    DEFAULT_COUNT_CAP, IssueKind, MAX_ANCESTOR_PATHS, MAX_CHANGED_PATHS,
-    MAX_CONTINUATION_RECORD_BYTES, MAX_CONTINUATIONS, MAX_COUNT_CAP, MAX_LOOKUP_PATHS,
-    MAX_PAGE_ROWS, MAX_PAGE_WORK, MAX_READ_PROJECTIONS, MAX_REMOVED_SUBTREES, MAX_REPORT_VIEWS,
-    TimeBasis,
-};
 use crate::graph::{GRAPH_SCHEMA, GRAPH_SCHEMA_V2};
-use crate::opened::{MAX_PRIORITY_PATHS, MAX_REFRESH_PATHS};
-use crate::query::{DirectoryMetricBasis, ExtensionLevel, IgnoredEntries, ViewSpec};
+use crate::query::{IgnoredEntries, ViewSpec};
 use crate::report_format::{
     CACHE_SCHEMA, Format, REPORT_ENVELOPE_VERSION, REPORT_SCHEMA, STREAM_SCHEMA, emit_bool_field,
     emit_str_field, emit_u64_field, report_section_version,
@@ -58,43 +50,7 @@ pub struct BuildFeatureCapabilities {
     pub structure: bool,
 }
 
-/// Engine limits exposed across opened-root and graph extraction surfaces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct LimitCapabilities {
-    /// Maximum projections in one `OpenedIndex::read` request.
-    pub max_read_projections: usize,
-    /// Maximum relative paths in one `ReadProjection::LookupMany` projection.
-    pub max_lookup_paths: usize,
-    /// Maximum rows returned by one page projection.
-    pub max_page_rows: usize,
-    /// Maximum deterministic work units per page projection.
-    pub max_page_work: u64,
-    /// Maximum views in one opened-root report request.
-    pub max_report_views: usize,
-    /// Default on-demand count cap.
-    pub default_count_cap: u64,
-    /// Maximum caller-selected count cap.
-    pub max_count_cap: u64,
-    /// Maximum retained continuations per opened root.
-    pub max_continuations: usize,
-    /// Maximum retained bytes per continuation record.
-    pub max_continuation_record_bytes: usize,
-    /// Maximum paths per `OpenedIndex::refresh` call.
-    pub max_refresh_paths: usize,
-    /// Maximum paths per `OpenedIndex::prioritize` call.
-    pub max_priority_paths: usize,
-    /// Maximum prefix tombstones per `Impact`.
-    pub max_removed_subtrees: usize,
-    /// Maximum exact changed paths per `Impact`.
-    pub max_changed_paths: usize,
-    /// Maximum aggregate-only ancestor paths per `Impact`.
-    pub max_ancestor_paths: usize,
-    /// Default code-structure extraction admission limits.
-    pub extraction_defaults: ExtractionLimits,
-}
-
-/// Authoritative machine-readable descriptor of this `fdu-core` build's capabilities.
+/// Authoritative machine-readable descriptor of this `fdu-core` build's external capabilities.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Capabilities {
@@ -106,8 +62,12 @@ pub struct Capabilities {
     pub schemas: SchemaCapabilities,
     /// Compiled optional build features.
     pub build_features: BuildFeatureCapabilities,
-    /// Supported graph projection modes (`metadata-graph`, `graph`, `graph-metrics`).
-    pub graph_projections: Vec<&'static str>,
+    /// Valid `--extract=<MODE>` graph extraction modes (`metadata-graph`, and `graph` when
+    /// the `structure` build feature is compiled in).
+    pub graph_extract_modes: Vec<&'static str>,
+    /// Whether single-pass per-file content metrics (`--graph-metrics` / `include_metrics`)
+    /// are supported alongside graph exports.
+    pub graph_metrics: bool,
     /// Supported graph wire encodings (`json`, `jsonl`).
     pub graph_encodings: &'static [&'static str],
     /// Code-structure dialects registered in [`StructureRegistry::builtin`].
@@ -122,34 +82,8 @@ pub struct Capabilities {
     pub views: Vec<&'static str>,
     /// Supported report serialization formats.
     pub formats: &'static [&'static str],
-    /// Supported filesystem entry kinds.
-    pub entry_kinds: &'static [&'static str],
-    /// Supported size metrics.
-    pub size_metrics: &'static [&'static str],
-    /// Supported timestamp clocks.
-    pub time_bases: Vec<&'static str>,
-    /// Supported opened-root diagnostic issue kinds.
-    pub issue_kinds: Vec<&'static str>,
-    /// Supported report sort keys (including registered content metrics).
-    pub sort_keys: Vec<&'static str>,
-    /// Supported cache status/clear scopes.
-    pub cache_scopes: &'static [&'static str],
-    /// Supported cache entry states.
-    pub cache_states: &'static [&'static str],
-    /// Supported content sidecar states.
-    pub content_states: &'static [&'static str],
-    /// Supported per-unit content analyzers.
-    pub content_units: Vec<&'static str>,
-    /// Supported snapshot staleness reasons.
-    pub stale_reasons: &'static [&'static str],
-    /// Supported cache leftover classifications.
-    pub leftover_kinds: &'static [&'static str],
-    /// Supported extension grouping levels.
-    pub extension_levels: Vec<&'static str>,
-    /// Supported directory size/time metric bases.
-    pub directory_metric_bases: Vec<&'static str>,
-    /// Engine hard limits and extraction defaults.
-    pub limits: LimitCapabilities,
+    /// Default code-structure extraction admission limits.
+    pub extraction_defaults: ExtractionLimits,
 }
 
 impl Capabilities {
@@ -162,22 +96,16 @@ impl Capabilities {
             .into_iter()
             .map(crate::structure::StructureLanguage::as_str)
             .collect();
-        let mut graph_projections = vec!["metadata-graph"];
+        let mut graph_extract_modes = vec!["metadata-graph"];
         if !structure_dialects.is_empty() {
-            graph_projections.push("graph");
+            graph_extract_modes.push("graph");
         }
-        graph_projections.push("graph-metrics");
 
         let mut views: Vec<&'static str> = ViewSpec::ALL.iter().map(|v| v.label()).collect();
         views.push("full");
 
         let report_section_versions: Vec<(&'static str, u32)> =
             ViewSpec::ALL.iter().map(|&v| (v.label(), report_section_version(v))).collect();
-
-        let sort_keys: Vec<&'static str> = ["size", "count", "time", "name"]
-            .into_iter()
-            .chain(METRICS.iter().map(|metric| metric.name))
-            .collect();
 
         Self {
             schema: CAPABILITIES_SCHEMA,
@@ -195,7 +123,8 @@ impl Capabilities {
                 watch: cfg!(feature = "watch"),
                 structure: cfg!(feature = "structure"),
             },
-            graph_projections,
+            graph_extract_modes,
+            graph_metrics: true,
             graph_encodings: &["json", "jsonl"],
             structure_dialects,
             ignore_modes: const {
@@ -209,36 +138,7 @@ impl Capabilities {
             analysis: &["none", "lines", "code", "words", "all", "metrics"],
             views,
             formats: Format::ALL,
-            entry_kinds: &["file", "dir", "symlink", "other"],
-            size_metrics: &["allocated", "apparent"],
-            time_bases: TimeBasis::ALL.iter().map(|b| b.label()).collect(),
-            issue_kinds: IssueKind::ALL.iter().map(|k| k.as_str()).collect(),
-            sort_keys,
-            cache_scopes: &CacheScope::LABELS,
-            cache_states: &CacheState::LABELS,
-            content_states: &ContentState::LABELS,
-            content_units: ContentUnit::ALL.iter().map(|u| u.label()).collect(),
-            stale_reasons: &StaleReason::LABELS,
-            leftover_kinds: &LeftoverKind::LABELS,
-            extension_levels: ExtensionLevel::ALL.iter().map(|l| l.label()).collect(),
-            directory_metric_bases: DirectoryMetricBasis::ALL.iter().map(|b| b.label()).collect(),
-            limits: LimitCapabilities {
-                max_read_projections: MAX_READ_PROJECTIONS,
-                max_lookup_paths: MAX_LOOKUP_PATHS,
-                max_page_rows: MAX_PAGE_ROWS,
-                max_page_work: MAX_PAGE_WORK,
-                max_report_views: MAX_REPORT_VIEWS,
-                default_count_cap: DEFAULT_COUNT_CAP,
-                max_count_cap: MAX_COUNT_CAP,
-                max_continuations: MAX_CONTINUATIONS,
-                max_continuation_record_bytes: MAX_CONTINUATION_RECORD_BYTES,
-                max_refresh_paths: MAX_REFRESH_PATHS,
-                max_priority_paths: MAX_PRIORITY_PATHS,
-                max_removed_subtrees: MAX_REMOVED_SUBTREES,
-                max_changed_paths: MAX_CHANGED_PATHS,
-                max_ancestor_paths: MAX_ANCESTOR_PATHS,
-                extraction_defaults: ExtractionLimits::default(),
-            },
+            extraction_defaults: ExtractionLimits::default(),
         }
     }
 
@@ -246,6 +146,12 @@ impl Capabilities {
     #[must_use]
     pub fn render_json(&self) -> String {
         self.render_json_with_cli_version(None)
+    }
+
+    /// Render this descriptor as deterministic YAML.
+    #[must_use]
+    pub fn render_yaml(&self) -> String {
+        self.render_yaml_with_cli_version(None)
     }
 
     /// Render this descriptor as deterministic pretty-printed JSON, optionally attaching
@@ -318,7 +224,8 @@ impl Capabilities {
         emit_bool_field(sink, "structure", self.build_features.structure);
         sink.event(Event::EndMap);
 
-        emit_str_seq(sink, "graph_projections", &self.graph_projections);
+        emit_str_seq(sink, "graph_extract_modes", &self.graph_extract_modes);
+        emit_bool_field(sink, "graph_metrics", self.graph_metrics);
         emit_str_seq(sink, "graph_encodings", self.graph_encodings);
         emit_str_seq(sink, "structure_dialects", &self.structure_dialects);
         emit_str_seq(sink, "ignore_modes", self.ignore_modes);
@@ -326,73 +233,31 @@ impl Capabilities {
         emit_str_seq(sink, "analysis", self.analysis);
         emit_str_seq(sink, "views", &self.views);
         emit_str_seq(sink, "formats", self.formats);
-        emit_str_seq(sink, "entry_kinds", self.entry_kinds);
-        emit_str_seq(sink, "size_metrics", self.size_metrics);
-        emit_str_seq(sink, "time_bases", &self.time_bases);
-        emit_str_seq(sink, "issue_kinds", &self.issue_kinds);
-        emit_str_seq(sink, "sort_keys", &self.sort_keys);
-        emit_str_seq(sink, "cache_scopes", self.cache_scopes);
-        emit_str_seq(sink, "cache_states", self.cache_states);
-        emit_str_seq(sink, "content_states", self.content_states);
-        emit_str_seq(sink, "content_units", &self.content_units);
-        emit_str_seq(sink, "stale_reasons", self.stale_reasons);
-        emit_str_seq(sink, "leftover_kinds", self.leftover_kinds);
-        emit_str_seq(sink, "extension_levels", &self.extension_levels);
-        emit_str_seq(sink, "directory_metric_bases", &self.directory_metric_bases);
 
-        sink.event(Event::Key("limits"));
-        sink.event(Event::BeginMap(Shape::Block));
-        emit_u64_field(sink, "max_read_projections", self.limits.max_read_projections as u64);
-        emit_u64_field(sink, "max_lookup_paths", self.limits.max_lookup_paths as u64);
-        emit_u64_field(sink, "max_page_rows", self.limits.max_page_rows as u64);
-        emit_u64_field(sink, "max_page_work", self.limits.max_page_work);
-        emit_u64_field(sink, "max_report_views", self.limits.max_report_views as u64);
-        emit_u64_field(sink, "default_count_cap", self.limits.default_count_cap);
-        emit_u64_field(sink, "max_count_cap", self.limits.max_count_cap);
-        emit_u64_field(sink, "max_continuations", self.limits.max_continuations as u64);
-        emit_u64_field(
-            sink,
-            "max_continuation_record_bytes",
-            self.limits.max_continuation_record_bytes as u64,
-        );
-        emit_u64_field(sink, "max_refresh_paths", self.limits.max_refresh_paths as u64);
-        emit_u64_field(sink, "max_priority_paths", self.limits.max_priority_paths as u64);
-        emit_u64_field(sink, "max_removed_subtrees", self.limits.max_removed_subtrees as u64);
-        emit_u64_field(sink, "max_changed_paths", self.limits.max_changed_paths as u64);
-        emit_u64_field(sink, "max_ancestor_paths", self.limits.max_ancestor_paths as u64);
         sink.event(Event::Key("extraction_defaults"));
         sink.event(Event::BeginMap(Shape::Block));
-        emit_u64_field(
-            sink,
-            "max_file_bytes",
-            self.limits.extraction_defaults.max_file_bytes as u64,
-        );
+        emit_u64_field(sink, "max_file_bytes", self.extraction_defaults.max_file_bytes as u64);
         emit_u64_field(
             sink,
             "max_entities_per_file",
-            self.limits.extraction_defaults.max_entities_per_file as u64,
+            self.extraction_defaults.max_entities_per_file as u64,
         );
         emit_u64_field(
             sink,
             "max_relations_per_file",
-            self.limits.extraction_defaults.max_relations_per_file as u64,
+            self.extraction_defaults.max_relations_per_file as u64,
         );
-        emit_u64_field(
-            sink,
-            "max_total_files",
-            self.limits.extraction_defaults.max_total_files as u64,
-        );
+        emit_u64_field(sink, "max_total_files", self.extraction_defaults.max_total_files as u64);
         emit_u64_field(
             sink,
             "max_total_entities",
-            self.limits.extraction_defaults.max_total_entities as u64,
+            self.extraction_defaults.max_total_entities as u64,
         );
         emit_u64_field(
             sink,
             "max_total_relations",
-            self.limits.extraction_defaults.max_total_relations as u64,
+            self.extraction_defaults.max_total_relations as u64,
         );
-        sink.event(Event::EndMap);
         sink.event(Event::EndMap);
 
         sink.event(Event::EndMap);
@@ -430,6 +295,7 @@ mod tests {
         assert_eq!(json["schemas"]["cache"], CACHE_SCHEMA);
         assert_eq!(json["build_features"]["watch"], cfg!(feature = "watch"));
         assert_eq!(json["build_features"]["structure"], cfg!(feature = "structure"));
+        assert_eq!(json["graph_metrics"], true);
         #[cfg(feature = "structure")]
         {
             assert!(
@@ -439,26 +305,56 @@ mod tests {
                     .iter()
                     .any(|d| d == "lean")
             );
-            assert!(
-                json["graph_projections"]
-                    .as_array()
-                    .expect("projections")
-                    .iter()
-                    .any(|p| p == "graph")
-            );
+            assert_eq!(json["graph_extract_modes"], serde_json::json!(["metadata-graph", "graph"]));
         }
         #[cfg(not(feature = "structure"))]
         {
             assert_eq!(json["structure_dialects"], serde_json::json!([]));
-            assert_eq!(
-                json["graph_projections"],
-                serde_json::json!(["metadata-graph", "graph-metrics"])
-            );
+            assert_eq!(json["graph_extract_modes"], serde_json::json!(["metadata-graph"]));
         }
-        assert_eq!(json["limits"]["max_lookup_paths"], MAX_LOOKUP_PATHS);
         assert_eq!(
-            json["limits"]["extraction_defaults"]["max_total_files"],
+            json["extraction_defaults"]["max_total_files"],
             ExtractionLimits::default().max_total_files
         );
+
+        // Library `render_json()` omits `cli_version` cleanly.
+        let lib_json: Value = serde_json::from_str(&caps.render_json()).expect("valid lib JSON");
+        assert!(lib_json.get("cli_version").is_none());
+    }
+
+    #[test]
+    fn capabilities_yaml_renders_deterministically_and_matches_json_keys() {
+        let caps = Capabilities::current();
+        let yaml_lib = caps.render_yaml();
+        let yaml_cli = caps.render_yaml_with_cli_version(Some("0.8.1-test"));
+        assert!(yaml_lib.ends_with('\n'));
+        assert!(yaml_cli.ends_with('\n'));
+        assert!(yaml_lib.contains("schema: fdu.capabilities/1\n"));
+        assert!(!yaml_lib.contains("cli_version:"));
+        assert!(yaml_cli.contains("cli_version: \"0.8.1-test\"\n"));
+        assert!(yaml_cli.contains("graph_metrics: true\n"));
+        // YAML 1.1 boolean tokens (`on`/`off`) must stay quoted so strict YAML parsers
+        // preserve strings identically to JSON (`A8`).
+        assert!(caps.render_yaml_with_cli_version(Some("on")).contains("cli_version: \"on\"\n"));
+        assert!(caps.render_yaml_with_cli_version(Some("off")).contains("cli_version: \"off\"\n"));
+
+        // Verify every top-level key in JSON appears in YAML in the exact same order.
+        let json: Value =
+            serde_json::from_str(&caps.render_json_with_cli_version(Some("0.8.1-test")))
+                .expect("valid JSON");
+        let json_keys: Vec<&str> =
+            json.as_object().expect("json object").keys().map(String::as_str).collect();
+        let yaml_top_keys: Vec<&str> = yaml_cli
+            .lines()
+            .filter(|line| !line.starts_with(' ') && line.contains(':'))
+            .map(|line| line.split(':').next().expect("key"))
+            .collect();
+        let mut sorted_yaml_keys = yaml_top_keys;
+        sorted_yaml_keys.sort_unstable();
+        assert_eq!(sorted_yaml_keys, json_keys);
+
+        let mut buf = Vec::new();
+        caps.write_yaml(&mut buf, Some("0.8.1-test")).expect("write_yaml");
+        assert_eq!(String::from_utf8(buf).expect("utf8"), yaml_cli);
     }
 }

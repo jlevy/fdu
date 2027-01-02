@@ -816,7 +816,7 @@ def test_route_independent_code_tab_graph_extraction(tmp_path: Path) -> None:
             "--ignored=exclude",
             "--include=*.py",
             "--include=*.hlean",
-            "--graph-max-entities=500",
+            "--graph-max-files=500",
             "--format=jsonl",
         ],
         capture_output=True,

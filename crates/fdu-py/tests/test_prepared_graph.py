@@ -183,12 +183,27 @@ def test_prepare_graph_filtered_and_metrics_negotiates_v2_and_enforces_narrow_on
     assert dirs["src"]["selected"] is False
     assert dirs["src"]["structural_context"] is True
 
-    # Contradictory export filter widening ignored mode -> InvalidArgumentError.
+    # Contradictory export filter widening ignored mode -> InvalidArgumentError (`B2`).
     with pytest.raises(fdu.InvalidArgumentError):
         prepared.write_graph(
-            tmp_path / "bad_ignored.jsonl",
+            tmp_path / "bad_ignored_only.jsonl",
             filter=fdu.Filter(ignored=fdu.IgnoredEntries.ONLY),
         )
+    with pytest.raises(fdu.InvalidArgumentError):
+        prepared.write_graph(
+            tmp_path / "bad_ignored_include.jsonl",
+            filter=fdu.Filter(ignored=fdu.IgnoredEntries.INCLUDE),
+        )
+
+    # Regression for A3: `write_metadata` on a filtered capture honors the capture's filter
+    # and negotiates `fdu.graph/2` instead of writing all-retained `fdu.graph/1`.
+    meta_out = tmp_path / "filtered_meta.json"
+    prepared.write_metadata(meta_out, format=fdu.Format.JSON)
+    meta_doc = json.loads(meta_out.read_text(encoding="utf-8"))
+    assert meta_doc["schema"] == "fdu.graph/2"
+    assert meta_doc["inventory"]["scope"]["population"] == "exclude"
+    meta_files = {n["portable_path"] for n in meta_doc["nodes"] if n["kind"] == "file"}
+    assert "ignored_dir/gen.py" not in meta_files
 
     # Explicit fdu.graph/1 on filtered capture -> InvalidArgumentError.
     with pytest.raises(fdu.InvalidArgumentError):
@@ -209,7 +224,192 @@ def test_capabilities_matches_contract_and_schemas() -> None:
     assert caps["schemas"]["stream"] == "fdu.stream/3"
     assert caps["build_features"]["structure"] is True
     assert "lean" in caps["structure_dialects"]
-    assert "graph-metrics" in caps["graph_projections"]
+    assert caps["graph_extract_modes"] == ["metadata-graph", "graph"]
+    assert caps["graph_metrics"] is True
+    assert "max_total_files" in caps["extraction_defaults"]
+    # Shared CLI vocabularies stay in lockstep with `_native.contract()`.
     contract = fdu._native.contract()
-    for key, values in contract.items():
-        assert caps[key] == values, f"capabilities[{key!r}] diverged from contract()"
+    for key in ("cache_policies", "analysis", "views", "formats"):
+        assert caps[key] == contract[key], f"capabilities[{key!r}] diverged from contract()"
+
+
+def test_write_graph_to_and_write_metadata_to_binary_sinks(tmp_path: Path) -> None:
+    import io
+    import re
+    from concurrent.futures import ThreadPoolExecutor
+
+    def strip_generated_at(raw: bytes) -> bytes:
+        return re.sub(rb'"generated_at": "[^"]+"', b'"generated_at": "<TS>"', raw)
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    for i in range(40):
+        (root / f"mod_{i:02d}.py").write_text(
+            f"def func_{i}(x):\n    return x + {i}\n" * 20,
+            encoding="utf-8",
+        )
+    prepared = fdu.prepare_graph(
+        root,
+        analysis=fdu.AnalysisOptions(analyze="metrics"),
+        cache=fdu.CachePolicy.OFF,
+    )
+
+    # 1. Byte-identical parity (modulo per-write generated_at timestamp) between
+    # file-based write_graph/write_metadata and BytesIO sinks.
+    file_graph = tmp_path / "graph.jsonl"
+    file_rep = prepared.write_graph(file_graph, format="jsonl", include_metrics=True)
+    stream_buf = io.BytesIO()
+    stream_rep = prepared.write_graph_to(stream_buf, format="jsonl", include_metrics=True)
+    assert stream_rep == file_rep
+    assert strip_generated_at(stream_buf.getvalue()) == strip_generated_at(file_graph.read_bytes())
+    assert not stream_buf.closed
+
+    file_meta = tmp_path / "meta.json"
+    prepared.write_metadata(file_meta, format="json")
+    meta_buf = io.BytesIO()
+    prepared.write_metadata_to(meta_buf, format="json")
+    assert strip_generated_at(meta_buf.getvalue()) == strip_generated_at(file_meta.read_bytes())
+    assert not meta_buf.closed
+
+    # 2. Short-write retry, bounded <= 64 KiB chunks, flush called, never closed.
+    class ShortWriteSink:
+        def __init__(self) -> None:
+            self.out = bytearray()
+            self.max_chunk = 0
+            self.flushed = 0
+            self.closed = False
+
+        def write(self, data: bytes) -> int:
+            self.max_chunk = max(self.max_chunk, len(data))
+            step = min(len(data), 113)
+            self.out.extend(data[:step])
+            return step
+
+        def flush(self) -> None:
+            self.flushed += 1
+
+        def close(self) -> None:
+            self.closed = True
+
+    short_sink = ShortWriteSink()
+    rep_short = prepared.write_graph_to(short_sink, format="jsonl", include_metrics=True)
+    assert rep_short == file_rep
+    assert strip_generated_at(bytes(short_sink.out)) == strip_generated_at(file_graph.read_bytes())
+    assert short_sink.max_chunk <= 64 * 1024
+    assert short_sink.flushed >= 1
+    assert short_sink.closed is False
+
+    # 3. Reject text streams and non-writable objects with TypeError.
+    with pytest.raises(TypeError, match="text stream"):
+        prepared.write_graph_to(io.StringIO(), format="jsonl")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="text stream"):
+        prepared.write_metadata_to(io.StringIO(), format="jsonl")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="write"):
+        prepared.write_graph_to(object(), format="jsonl")  # type: ignore[arg-type]
+
+    # 4. Sink-setup property exceptions propagate unmodified past `_call()` (`#526 A4`, `B7`).
+    class CustomSetupError(RuntimeError):
+        pass
+
+    class BadWritePropertySink:
+        @property
+        def write(self) -> object:
+            raise CustomSetupError("write property boom")
+
+    class BadFlushPropertySink:
+        def write(self, data: bytes) -> int:
+            return len(data)
+
+        @property
+        def flush(self) -> object:
+            raise CustomSetupError("flush property boom")
+
+    with pytest.raises(CustomSetupError, match="write property boom"):
+        prepared.write_graph_to(BadWritePropertySink(), format="jsonl")  # type: ignore[arg-type]
+    with pytest.raises(CustomSetupError, match="flush property boom"):
+        prepared.write_metadata_to(BadFlushPropertySink(), format="jsonl")  # type: ignore[arg-type]
+
+    # 5. Invalid write() return values: None, bool, str, negative, 0, over-length, and huge int (`A4`).
+    small_root = tmp_path / "small"
+    small_root.mkdir()
+    (small_root / "a.py").write_text("x = 1\n", encoding="utf-8")
+    small_prep = fdu.prepare_graph(small_root, cache=fdu.CachePolicy.OFF)
+
+    class BadReturnSink:
+        def __init__(self, value: object) -> None:
+            self.value = value
+
+        def write(self, data: bytes) -> int:
+            return self.value  # type: ignore[return-value]
+
+    with pytest.raises(BlockingIOError):
+        small_prep.write_graph_to(BadReturnSink(None), format="jsonl")
+    with pytest.raises(TypeError, match="bool"):
+        small_prep.write_graph_to(BadReturnSink(True), format="jsonl")
+    with pytest.raises(TypeError, match="integer"):
+        small_prep.write_graph_to(BadReturnSink("7"), format="jsonl")
+    with pytest.raises(ValueError, match="negative"):
+        small_prep.write_graph_to(BadReturnSink(-1), format="jsonl")
+    with pytest.raises(OSError, match="0 bytes"):
+        small_prep.write_graph_to(BadReturnSink(0), format="jsonl")
+    with pytest.raises(ValueError, match="chunk"):
+        small_prep.write_graph_to(BadReturnSink(999_999), format="jsonl")
+    with pytest.raises(ValueError, match="out-of-range"):
+        small_prep.write_graph_to(BadReturnSink(1 << 100), format="jsonl")
+
+    # 6. Mid-stream exception, flush exception, and BrokenPipeError propagate unmodified
+    #    after joining parallel workers cleanly, while invalid graph options still raise
+    #    fdu.InvalidArgumentError.
+    class CustomSinkError(RuntimeError):
+        pass
+
+    class FailingMidStreamSink:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def write(self, data: bytes) -> int:
+            self.calls += 1
+            if self.calls >= 2:
+                raise CustomSinkError("sink boom mid-stream")
+            return len(data)
+
+    with pytest.raises(CustomSinkError, match="sink boom mid-stream"):
+        prepared.write_graph_to(FailingMidStreamSink(), format="jsonl")
+
+    recovery = io.BytesIO()
+    rep_after = prepared.write_graph_to(recovery, format="jsonl")
+    assert rep_after.complete is True
+    assert rep_after.admitted_files == 40
+
+    class FailingFlushSink:
+        def write(self, data: bytes) -> int:
+            return len(data)
+
+        def flush(self) -> None:
+            raise CustomSinkError("flush boom")
+
+    with pytest.raises(CustomSinkError, match="flush boom"):
+        small_prep.write_graph_to(FailingFlushSink(), format="jsonl")
+
+    class BrokenPipeSink:
+        def write(self, data: bytes) -> int:
+            raise BrokenPipeError("reader closed pipe")
+
+    with pytest.raises(BrokenPipeError, match="reader closed pipe"):
+        small_prep.write_graph_to(BrokenPipeSink(), format="jsonl")
+
+    with pytest.raises(fdu.InvalidArgumentError):
+        small_prep.write_graph_to(io.BytesIO(), format="jsonl", include_metrics=True)
+
+    # 7. Concurrent multi-threaded streaming exports over one frozen PreparedGraph.
+    def run_export() -> bytes:
+        buf = io.BytesIO()
+        rep = prepared.write_graph_to(buf, format="jsonl", include_metrics=True)
+        assert rep.complete is True
+        return buf.getvalue()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        outputs = list(pool.map(lambda _: run_export(), range(4)))
+    expected = strip_generated_at(file_graph.read_bytes())
+    for data in outputs:
+        assert strip_generated_at(data) == expected

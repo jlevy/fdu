@@ -138,6 +138,9 @@ class PreparedGraph:
     def snapshot(self) -> str: ...
     def report_handle(self) -> OneShot: ...
     def write_metadata(self, destination: str | PathLike[str], *, format: str = ...) -> None: ...
+    def write_metadata_to(
+        self, destination: object, *, format: str = ...
+    ) -> BaseException | None: ...
     def write_graph(
         self,
         destination: str | PathLike[str],
@@ -155,6 +158,23 @@ class PreparedGraph:
         max_total_entities: int | None = ...,
         max_total_relations: int | None = ...,
     ) -> dict[str, str | bool | int]: ...
+    def write_graph_to(
+        self,
+        destination: object,
+        *,
+        format: str = ...,
+        include_structure: bool = ...,
+        include_metrics: bool = ...,
+        languages: list[str] | None = ...,
+        filter: dict[str, Any] | None = ...,
+        schema: str | None = ...,
+        max_file_bytes: int | None = ...,
+        max_entities_per_file: int | None = ...,
+        max_relations_per_file: int | None = ...,
+        max_total_files: int | None = ...,
+        max_total_entities: int | None = ...,
+        max_total_relations: int | None = ...,
+    ) -> tuple[dict[str, str | bool | int] | None, BaseException | None]: ...
 
 def prepare_graph(roots: list[str | PathLike[str]], **kwargs: object) -> PreparedGraph: ...
 def report_once(roots: list[str | PathLike[str]], **kwargs: object) -> OneShot: ...

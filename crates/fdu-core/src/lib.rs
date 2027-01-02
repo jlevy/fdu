@@ -92,8 +92,7 @@ pub use crate::cache::{
     cache_status, clear_all_caches, clear_cache, clear_snapshot, list_caches,
 };
 pub use crate::capabilities::{
-    BuildFeatureCapabilities, CAPABILITIES_SCHEMA, Capabilities, LimitCapabilities,
-    SchemaCapabilities,
+    BuildFeatureCapabilities, CAPABILITIES_SCHEMA, Capabilities, SchemaCapabilities,
 };
 pub use crate::capacity::{CapacityObservation, ObservedVolume, VolumeCapacity, observe_capacity};
 pub use crate::control::{

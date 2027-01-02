@@ -18,10 +18,10 @@ pub use graph_writer::{
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::path_identity::{native_root_identity, portable_path, push_tagged_os_identity};
+use crate::path_identity::{native_root_identity, push_tagged_os_identity};
 use crate::query::{
-    Candidate, CompiledFilter, DirectoryMetricBasis, IgnoredEntries, NameIdentity, NamedRoot,
-    SubtreeValues, measure_subtrees,
+    Candidate, CompiledFilter, DirectoryMetricBasis, Filter, FilterEvaluationMode, IgnoredEntries,
+    NameIdentity, NamedRoot, SubtreeValues, measure_subtrees,
 };
 use crate::{Attrs, EntryId, EntryKind, Index, PreparedCapture, Times};
 
@@ -224,34 +224,53 @@ impl<'capture> GraphInventory<'capture> {
             let index = root.index;
             let registry = index.types();
 
-            // Precompute subtree directory metrics only when a filter constrains directory
-            // size or time under `DirectoryMetricBasis::Subtree` and can admit directories.
-            let measured: Vec<Option<BTreeMap<EntryId, SubtreeValues>>> = filters
-                .iter()
-                .map(|compiled| {
-                    let f = compiled.filter();
-                    let admits_dirs = f.kinds.is_empty() || f.kinds.contains(&EntryKind::Dir);
-                    let file_only_pred = !f.names.is_empty()
-                        || !f.kind_ids.is_empty()
-                        || !f.family_ids.is_empty()
-                        || !f.group_ids.is_empty();
-                    let needs_dir_metrics = compiled.directory_metrics()
-                        == DirectoryMetricBasis::Subtree
-                        && admits_dirs
-                        && !file_only_pred
-                        && (f.min_size.is_some()
-                            || f.max_size.is_some()
-                            || !f.window.is_unbounded());
-                    needs_dir_metrics.then(|| {
-                        measure_subtrees(
-                            index.view(),
-                            compiled,
+            // Precompute ONE shared subtree directory metric map using the combined
+            // effective `ignored` mode and union of `exclude` globs across all active
+            // filters whenever any filter constrains directory size or time under
+            // `DirectoryMetricBasis::Subtree` (`A4`, both capture->export and export->capture).
+            let any_needs_dir_metrics = filters.iter().any(|compiled| {
+                let f = compiled.filter();
+                let admits_dirs = f.kinds.is_empty() || f.kinds.contains(&EntryKind::Dir);
+                let file_only_pred = !f.names.is_empty()
+                    || !f.kind_ids.is_empty()
+                    || !f.family_ids.is_empty()
+                    || !f.group_ids.is_empty();
+                compiled.directory_metrics() == DirectoryMetricBasis::Subtree
+                    && admits_dirs
+                    && !file_only_pred
+                    && (f.min_size.is_some() || f.max_size.is_some() || !f.window.is_unbounded())
+            });
+            let measured: Option<BTreeMap<EntryId, SubtreeValues>> =
+                any_needs_dir_metrics.then(|| {
+                    let ignored = filters
+                        .iter()
+                        .map(|c| c.filter().ignored)
+                        .find(|&m| m != IgnoredEntries::Include)
+                        .unwrap_or(IgnoredEntries::Include);
+                    let mut exclude = Vec::new();
+                    for compiled in filters {
+                        for pat in &compiled.filter().exclude {
+                            if !exclude.contains(pat) {
+                                exclude.push(pat.clone());
+                            }
+                        }
+                    }
+                    let combined = Filter { ignored, exclude, ..Filter::default() };
+                    let combined_compiled = combined
+                        .compile(
+                            FilterEvaluationMode::Report,
+                            index.observes_controls(),
+                            registry,
                             NameIdentity::Native,
-                            (EntryId::ROOT, PathBuf::new()),
                         )
-                    })
-                })
-                .collect();
+                        .expect("combined pruning filter of validated filters compiles cleanly");
+                    measure_subtrees(
+                        index.view(),
+                        &combined_compiled,
+                        NameIdentity::Native,
+                        (EntryId::ROOT, PathBuf::new()),
+                    )
+                });
 
             let mut path = PathBuf::new();
             let mut pending_ancestors: Vec<PendingAncestor<'_>> = Vec::new();
@@ -260,7 +279,7 @@ impl<'capture> GraphInventory<'capture> {
                 index,
                 registry,
                 filters,
-                &measured,
+                measured.as_ref(),
                 EntryId::ROOT,
                 &path,
                 EntryKind::Dir,
@@ -316,7 +335,7 @@ impl<'capture> GraphInventory<'capture> {
                         index,
                         registry,
                         filters,
-                        &measured,
+                        measured.as_ref(),
                         id,
                         &path,
                         EntryKind::Dir,
@@ -344,7 +363,7 @@ impl<'capture> GraphInventory<'capture> {
                         index,
                         registry,
                         filters,
-                        &measured,
+                        measured.as_ref(),
                         id,
                         &path,
                         EntryKind::File,
@@ -401,8 +420,7 @@ fn directory_pruned_by_any(
     name: &std::ffi::OsStr,
 ) -> bool {
     let name_lossy = name.to_string_lossy();
-    let classification = index.ignored_classification_of(path, id);
-    let mut portable_cache: Option<String> = None;
+    let classification = index.view().ignored_classification_of(path, id);
 
     for compiled in filters {
         if compiled.filter().ignored == IgnoredEntries::Exclude && classification == Some(true) {
@@ -418,21 +436,6 @@ fn directory_pruned_by_any(
         {
             return true;
         }
-        if let Some(prefix) = compiled.path_prefix() {
-            let pfx = prefix.as_str();
-            if !pfx.is_empty() {
-                let dir_portable = portable_cache
-                    .get_or_insert_with(|| portable_path(path).into_string())
-                    .as_str();
-                let matches_or_inside = dir_portable.starts_with(pfx);
-                let ancestor_of_prefix = pfx.starts_with(dir_portable)
-                    && (pfx.len() == dir_portable.len()
-                        || pfx.as_bytes()[dir_portable.len()] == b'/');
-                if !matches_or_inside && !ancestor_of_prefix {
-                    return true;
-                }
-            }
-        }
     }
     false
 }
@@ -442,17 +445,17 @@ fn entry_admitted_by_all(
     index: &Index,
     registry: &crate::classify::TypeRegistry,
     filters: &[CompiledFilter],
-    measured: &[Option<BTreeMap<EntryId, SubtreeValues>>],
+    measured: Option<&BTreeMap<EntryId, SubtreeValues>>,
     id: EntryId,
     path: &Path,
     kind: EntryKind,
     attrs: &Attrs,
 ) -> bool {
-    let classification = index.ignored_classification_of(path, id);
+    let classification = index.view().ignored_classification_of(path, id);
     let native_name = path.file_name();
     let name_lossy = native_name.unwrap_or_default().to_string_lossy();
 
-    for (compiled, subtree_map) in filters.iter().zip(measured) {
+    for compiled in filters {
         let ignored_mode = compiled.filter().ignored;
         // Refused/incomplete controls produce `classification == None`; under `Exclude` or
         // `Only`, unknown ignore status is never falsely admitted (matching query_subtrees).
@@ -460,12 +463,19 @@ fn entry_admitted_by_all(
             return false;
         }
         let ignored = classification.unwrap_or(false);
-        let (bytes, allocated, times) = if kind == EntryKind::Dir {
-            if let Some(values) = subtree_map.as_ref().and_then(|map| map.get(&id)) {
-                let times = if values.complete { values.times } else { Times::NONE };
-                if !values.complete && !compiled.filter().window.is_unbounded() {
+        let (bytes, allocated, times) = if kind == EntryKind::Dir
+            && compiled.directory_metrics() == DirectoryMetricBasis::Subtree
+        {
+            if let Some(values) = measured.and_then(|map| map.get(&id)) {
+                // Guard both incomplete subtrees and the `Times::NONE` sentinel (which
+                // occurs on empty/all-excluded roots because `EntryId::ROOT`'s own mtime is
+                // not counted, `A2`).
+                if (!values.complete || values.times == Times::NONE)
+                    && !compiled.filter().window.is_unbounded()
+                {
                     return false;
                 }
+                let times = if values.complete { values.times } else { Times::NONE };
                 (values.bytes, values.allocated, times)
             } else {
                 (attrs.size, attrs.allocated, attrs.times())

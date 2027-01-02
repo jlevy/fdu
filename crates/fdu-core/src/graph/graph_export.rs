@@ -6,20 +6,23 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::time::SystemTime;
 
-use super::graph_structure_export::StructureProjection;
+use super::graph_structure_export::{GraphExportOptions, StructureProjection};
 use super::graph_writer::{GraphWriter, Record};
 use super::{GraphEncoding, GraphInventory, GraphWriteStatus, InventoryEntry, push_path_key};
 use crate::content::{
     AnalysisSet, AnalyzerOutcome, BasicMetrics, CodeMetrics, ContentDetection, ContentUnit,
-    CoverageReason, WordMetrics,
+    CoverageReason, FileAnalysis, WordMetrics,
 };
 use crate::emit::{Event, Scalar, Shape, Sink};
 use crate::path_identity::portable_path;
-use crate::query::{Basis, Filter, NamePredicate, Query, ReportProvenance, Request, TreeStatus};
+use crate::query::{
+    Basis, Filter, IgnoredEntries, NamePredicate, Query, ReportProvenance, Request, TreeStatus,
+};
 use crate::report_format::{
     emit_bool_field, emit_classification, emit_control_coverage, emit_i64_field, emit_path_fields,
     emit_raw_identity, emit_report_provenance, emit_str_field, emit_tree_status, emit_u64_field,
 };
+use crate::stored_state::ContentProjection;
 use crate::structure::StructureLanguage;
 use crate::{ControlCoverage, EntryKind, PreparedCapture};
 
@@ -50,13 +53,17 @@ impl PreparedCapture {
 
     /// Write a metadata graph and return the coverage in its terminal summary.
     ///
-    /// Uses the capture and sink behavior of [`Self::write_metadata_graph`].
+    /// Routes through [`Self::write_graph`] with [`GraphExportOptions::metadata`] so
+    /// unfiltered captures emit byte-identical `fdu.graph/1` while captures prepared with a
+    /// filter or narrowed ignored population honor that capture filter and negotiate
+    /// `fdu.graph/2` (`A3`).
     pub fn write_metadata_graph_with_status(
         &self,
         encoding: GraphEncoding,
         output: &mut dyn Write,
     ) -> io::Result<GraphWriteStatus> {
-        write_capture(self, encoding, output, SystemTime::now())
+        self.write_graph(&GraphExportOptions::metadata(), encoding, output)
+            .map(|report| report.status)
     }
 
     /// Create a new metadata graph file with the same projection as the stream writer.
@@ -80,22 +87,32 @@ impl PreparedCapture {
     }
 }
 
-fn write_capture(
+/// Fast path for unfiltered `fdu.graph/1` metadata-only exports; returns
+/// `(status, selected_dirs, selected_files)` so [`GraphExportReport::coverage`] stays
+/// accurate across V1 and V2 (`A5`).
+pub(super) fn write_v1_metadata_capture(
     capture: &PreparedCapture,
     encoding: GraphEncoding,
     output: &mut dyn Write,
     generated_at: SystemTime,
-) -> io::Result<GraphWriteStatus> {
+) -> io::Result<(GraphWriteStatus, u64, u64)> {
     let inventory = capture.graph_inventory();
     let mut writer = GraphWriter::new(output, encoding);
-    let (inventory_complete, controls_complete) =
+    let (inventory_complete, controls_complete, _) =
         write_header(capture, &inventory, &mut writer, generated_at, None, None)?;
     writer.begin_nodes()?;
     let mut nodes = 0_u64;
+    let mut selected_dirs = 0_u64;
+    let mut selected_files = 0_u64;
     let mut keys = EntryKeyCache::default();
     inventory.visit(|entry| {
+        if entry.kind == EntryKind::File {
+            selected_files += 1;
+        } else {
+            selected_dirs += 1;
+        }
         writer.record(Record::Node, |sink| {
-            emit_entry(sink, &entry, &mut keys);
+            emit_entry(sink, &entry, &mut keys, None);
         })?;
         nodes += 1;
         Ok::<_, io::Error>(())
@@ -129,7 +146,17 @@ fn write_capture(
         sink.event(Event::EndMap);
     })?;
     writer.finish()?;
-    Ok(status)
+    Ok((status, selected_dirs, selected_files))
+}
+
+#[cfg(test)]
+fn write_capture(
+    capture: &PreparedCapture,
+    encoding: GraphEncoding,
+    output: &mut dyn Write,
+    generated_at: SystemTime,
+) -> io::Result<GraphWriteStatus> {
+    write_v1_metadata_capture(capture, encoding, output, generated_at).map(|(status, _, _)| status)
 }
 
 pub(super) struct V2HeaderProjection<'a> {
@@ -148,6 +175,19 @@ pub(super) struct V2FileFields<'a> {
     pub(super) extraction: Option<(&'static str, Option<&'a str>)>,
     pub(super) include_metrics: bool,
     pub(super) content_analysis: AnalysisSet,
+    pub(super) file_analysis: Option<&'a FileAnalysis>,
+}
+
+/// Admit `index.content()` against `analysis` once per root (`A7`).
+pub(super) fn admit_root_content(
+    index: &crate::Index,
+    analysis: AnalysisSet,
+) -> Option<ContentProjection<'_>> {
+    if !analysis.is_enabled() {
+        return None;
+    }
+    let wanted = index.content_identity(analysis);
+    index.content().and_then(|content| content.admit(&wanted))
 }
 
 #[derive(Default)]
@@ -193,11 +233,10 @@ impl MetricsCoverageAccumulator {
         Self { analysis, ..Self::default() }
     }
 
-    pub(super) fn record_file(&mut self, entry: &InventoryEntry<'_>) {
+    pub(super) fn record_analysis(&mut self, record: Option<&FileAnalysis>) {
         if !self.analysis.is_enabled() {
             return;
         }
-        let record = entry.root.index().content().and_then(|content| content.file(entry.path));
         if let Some(file) = record {
             self.lines.record_outcome(&file.lines);
             if self.analysis.includes_code() {
@@ -270,23 +309,53 @@ pub(super) fn write_header(
     generated_at: SystemTime,
     structure: Option<&StructureProjection<'_>>,
     v2: Option<&V2HeaderProjection<'_>>,
-) -> io::Result<(bool, bool)> {
+) -> io::Result<(bool, bool, bool)> {
     let mut inventory_complete = true;
     let mut controls_complete = true;
+    let mut content_tier_complete = true;
     let provenance_content =
         v2.filter(|proj| proj.include_metrics).map_or(AnalysisSet::NONE, |proj| proj.content);
+    let effective_ignored = v2.map_or(IgnoredEntries::Include, |proj| {
+        if let Some(exp) = proj.export_filter
+            && exp.ignored != IgnoredEntries::Include
+        {
+            exp.ignored
+        } else {
+            proj.capture_filter.ignored
+        }
+    });
     writer.record(Record::Header, |sink| {
         sink.event(Event::Key("roots"));
         sink.event(Event::BeginSeq(Shape::Inline));
         for root in inventory.roots() {
             let index = root.index();
-            let mut basis = Basis::held_by(index);
-            basis.content = provenance_content;
-            let request = Request::new(basis, Query::default(), capture.request().request().now);
-            let status = TreeStatus::of(index, &request);
+            let mut status_query = Query::default();
+            if v2.is_some() {
+                status_query.selection.filter.ignored = effective_ignored;
+            }
+            let now = capture.request().request().now;
+            // Evaluate entry/population completeness separately from content-body read
+            // failures (`A1`, `B1`): refused controls fail `inventory_complete`/`unseen_files`
+            // under narrowed populations, while content-tier I/O failures fail `roots[].status`
+            // and `content_tier_complete` (`units_complete`/`summary.complete`) without
+            // fabricating unseen files.
+            let mut entry_basis = Basis::held_by(index);
+            entry_basis.content = AnalysisSet::NONE;
+            let entry_request = Request::new(entry_basis, status_query.clone(), now);
+            let entry_status = TreeStatus::of(index, &entry_request);
+
+            let full_status = if provenance_content.is_enabled() {
+                let mut full_basis = Basis::held_by(index);
+                full_basis.content = provenance_content;
+                let full_request = Request::new(full_basis, status_query, now);
+                TreeStatus::of(index, &full_request)
+            } else {
+                entry_status.clone()
+            };
             let provenance = ReportProvenance::of(index, provenance_content, generated_at);
             let controls = index.control_coverage();
-            inventory_complete &= status.complete;
+            inventory_complete &= entry_status.complete;
+            content_tier_complete &= full_status.complete;
             controls_complete &= match &controls {
                 ControlCoverage::NotObserved => true,
                 ControlCoverage::Observed(observed) => observed.is_complete(),
@@ -298,7 +367,7 @@ pub(super) fn write_header(
             emit_path_fields(sink, &root.named.path);
             emit_u64_field(sink, "report_position", root.report_position as u64);
             sink.event(Event::Key("status"));
-            emit_tree_status(sink, &status, |sink, _| emit_str_field(sink, "root", &root.key));
+            emit_tree_status(sink, &full_status, |sink, _| emit_str_field(sink, "root", &root.key));
             sink.event(Event::Key("provenance"));
             emit_report_provenance(sink, &provenance);
             sink.event(Event::Key("ignore_rules"));
@@ -322,7 +391,7 @@ pub(super) fn write_header(
         }
         sink.event(Event::EndSeq);
     })?;
-    Ok((inventory_complete, controls_complete))
+    Ok((inventory_complete, controls_complete, content_tier_complete))
 }
 
 #[derive(Default)]
@@ -369,11 +438,16 @@ pub(super) fn emit_entry(
     sink: &mut impl Sink,
     entry: &InventoryEntry<'_>,
     keys: &mut EntryKeyCache,
+    v2: Option<&V2FileFields<'_>>,
 ) {
     emit_str_field(sink, "key", keys.entry_key(entry));
     emit_str_field(sink, "kind", if entry.kind == EntryKind::Dir { "dir" } else { "file" });
     emit_str_field(sink, "root", &entry.root.key);
     emit_path_fields(sink, entry.path);
+    if v2.is_some() {
+        let portable = portable_path(entry.path);
+        emit_str_field(sink, "portable_path", portable.as_str());
+    }
     let parent = keys.parent_key(entry);
     sink.event(Event::Key("parent"));
     sink.event(Event::Scalar(parent.map_or(Scalar::Null, Scalar::Str)));
@@ -385,31 +459,10 @@ pub(super) fn emit_entry(
     sink.event(Event::Key("changed_ns"));
     sink.event(Event::Scalar(entry.attrs.change_time_ns().map_or(Scalar::Null, Scalar::I64)));
     sink.event(Event::EndMap);
-}
 
-pub(super) fn emit_entry_v2(
-    sink: &mut impl Sink,
-    entry: &InventoryEntry<'_>,
-    keys: &mut EntryKeyCache,
-    fields: &V2FileFields<'_>,
-) {
-    emit_str_field(sink, "key", keys.entry_key(entry));
-    emit_str_field(sink, "kind", if entry.kind == EntryKind::Dir { "dir" } else { "file" });
-    emit_str_field(sink, "root", &entry.root.key);
-    emit_path_fields(sink, entry.path);
-    let portable = portable_path(entry.path);
-    emit_str_field(sink, "portable_path", portable.as_str());
-    let parent = keys.parent_key(entry);
-    sink.event(Event::Key("parent"));
-    sink.event(Event::Scalar(parent.map_or(Scalar::Null, Scalar::Str)));
-    sink.event(Event::Key("attrs"));
-    sink.event(Event::BeginMap(Shape::Inline));
-    emit_u64_field(sink, "size", entry.attrs.size);
-    emit_u64_field(sink, "allocated", entry.attrs.allocated);
-    emit_i64_field(sink, "mtime_ns", entry.attrs.mtime_ns);
-    sink.event(Event::Key("changed_ns"));
-    sink.event(Event::Scalar(entry.attrs.change_time_ns().map_or(Scalar::Null, Scalar::I64)));
-    sink.event(Event::EndMap);
+    let Some(fields) = v2 else {
+        return;
+    };
     emit_bool_field(sink, "selected", fields.selected);
     emit_bool_field(sink, "structural_context", fields.structural_context);
 
@@ -430,15 +483,14 @@ pub(super) fn emit_entry_v2(
             None => sink.event(Event::Scalar(Scalar::Null)),
         }
         if fields.include_metrics {
-            let index = entry.root.index();
-            let file_analysis = index.content().and_then(|content| content.file(entry.path));
-            let detection = file_analysis.map_or_else(
-                || ContentDetection::from(index.classify(entry.path)),
-                |record| record.detection.clone(),
-            );
-            emit_classification(sink, Some(&detection));
+            if let Some(record) = fields.file_analysis {
+                emit_classification(sink, Some(&record.detection));
+            } else {
+                let fallback = ContentDetection::from(entry.root.index().classify(entry.path));
+                emit_classification(sink, Some(&fallback));
+            }
             sink.event(Event::Key("metrics"));
-            emit_file_metrics(sink, file_analysis, fields.content_analysis);
+            emit_file_metrics(sink, fields.file_analysis, fields.content_analysis);
         }
     }
 }
@@ -668,10 +720,6 @@ fn emit_filter_object(sink: &mut impl Sink, filter: &Filter) {
         }
         None => sink.event(Event::Scalar(Scalar::Null)),
     }
-    sink.event(Event::Key("path_prefix"));
-    sink.event(Event::Scalar(
-        filter.path_prefix.as_ref().map_or(Scalar::Null, |pfx| Scalar::Str(pfx.as_str())),
-    ));
     emit_owned_str_seq(sink, "ancestor_names", &filter.ancestor_names);
     sink.event(Event::Key("names"));
     sink.event(Event::BeginSeq(Shape::Inline));
@@ -690,10 +738,7 @@ fn emit_filter_object(sink: &mut impl Sink, filter: &Filter) {
     emit_owned_str_seq(sink, "kind_ids", &filter.kind_ids);
     emit_owned_str_seq(sink, "family_ids", &filter.family_ids);
     emit_owned_str_seq(sink, "group_ids", &filter.group_ids);
-    sink.event(Event::Key("directory_metrics"));
-    sink.event(Event::Scalar(
-        filter.directory_metrics.map_or(Scalar::Null, |basis| Scalar::Str(basis.label())),
-    ));
+    emit_str_field(sink, "directory_metrics", filter.directory_metrics.label());
     sink.event(Event::EndMap);
 }
 
