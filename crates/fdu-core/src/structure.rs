@@ -15,6 +15,7 @@ use std::path::Path;
 #[cfg(feature = "structure")]
 mod structure_c_cpp;
 mod structure_c_header;
+mod structure_c_lex;
 #[cfg(feature = "structure")]
 mod structure_js_ts;
 #[cfg(feature = "structure")]
@@ -132,6 +133,9 @@ impl StructureLanguage {
         } else if ext.eq_ignore_ascii_case("lean") || ext.eq_ignore_ascii_case("hlean") {
             Some(Self::Lean)
         } else if ext.eq_ignore_ascii_case("c") || ext.eq_ignore_ascii_case("h") {
+            // Match `.c`/`.h` ASCII case-insensitively (aligning with `file-types.toml` so
+            // case-insensitive macOS/Windows and case-sensitive Linux classify paths identically;
+            // legacy Unix uppercase `.C` C++ files are intentionally not split from `.c`).
             Some(Self::C)
         } else if ext.eq_ignore_ascii_case("cc")
             || ext.eq_ignore_ascii_case("cpp")
