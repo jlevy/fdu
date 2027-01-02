@@ -16,11 +16,12 @@ struct ContinuationTxn<'a> {
     opened: &'a OpenedIndex,
     consumed: Vec<(crate::ContinuationId, ContinuationRecord)>,
     staged: Vec<(usize, ContinuationRecord)>,
+    committed: bool,
 }
 
 impl<'a> ContinuationTxn<'a> {
     const fn new(opened: &'a OpenedIndex) -> Self {
-        Self { opened, consumed: Vec::new(), staged: Vec::new() }
+        Self { opened, consumed: Vec::new(), staged: Vec::new(), committed: false }
     }
 
     fn stage(&mut self, result_index: usize, record: ContinuationRecord) {
@@ -28,14 +29,15 @@ impl<'a> ContinuationTxn<'a> {
     }
 
     /// Commit every continuation staged during this read in one critical section so a
-    /// failing read never evicts unrelated tokens and earlier projections cannot evict
-    /// later `Continue` tokens in the same request (`B1`, `A7`).
-    fn commit(self, results: &mut [ProjectionResult]) -> Result<()> {
+    /// failing or unwinding read never evicts unrelated tokens and earlier projections
+    /// cannot evict later `Continue` tokens in the same request (`B1`, `A7`, `B4`).
+    fn commit(mut self, results: &mut [ProjectionResult]) -> Result<()> {
         if self.staged.is_empty() {
+            self.committed = true;
             return Ok(());
         }
         let (indices, records): (Vec<usize>, Vec<ContinuationRecord>) =
-            self.staged.into_iter().unzip();
+            std::mem::take(&mut self.staged).into_iter().unzip();
         let committed = {
             let mut table = self
                 .opened
@@ -50,25 +52,29 @@ impl<'a> ContinuationTxn<'a> {
                 for (result_index, id) in indices.into_iter().zip(ids) {
                     patch_continuation(&mut results[result_index], id);
                 }
+                self.committed = true;
                 Ok(())
             }
-            Err(error) => {
-                Self { opened: self.opened, consumed: self.consumed, staged: Vec::new() }
-                    .rollback();
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 
     fn rollback(self) {
-        if self.consumed.is_empty() {
+        // Handled uniformly by `Drop` when `!self.committed` (`B4`).
+        drop(self);
+    }
+}
+
+impl Drop for ContinuationTxn<'_> {
+    fn drop(&mut self) {
+        if self.committed || self.consumed.is_empty() {
             return;
         }
         let mut table = match self.opened.state.continuations.lock() {
             Ok(table) => table,
             Err(poisoned) => poisoned.into_inner(),
         };
-        for (id, record) in self.consumed.into_iter().rev() {
+        for (id, record) in std::mem::take(&mut self.consumed).into_iter().rev() {
             table.restore(id, record);
         }
     }
@@ -90,6 +96,16 @@ fn patch_continuation(result: &mut ProjectionResult, id: crate::ContinuationId) 
 /// wrong kind, a page whose continuation would be too large to keep, or a continuation
 /// this root issued and no longer retains -- is that projection's [`ProjectionRefusal`],
 /// and the rest of the request still answers.
+///
+/// # Locking Boundary (`fdu-p7q1`, `C2`)
+///
+/// `Report` projections (including off-lock `volumes` capacity observation) pin the exact
+/// `EngineVersion` under the read guard and execute off-lock over [`crate::index::PinnedIndex`],
+/// so concurrent commits and point lookups proceed without waiting on report walks or
+/// `statfs`. `Lookup`, `LookupMany`, `RollUp`, `Tree`, `Flat`, `Aggregate`, and
+/// `Diagnostics` still execute inside the short `RwLock::read` phase (bounded by
+/// `MAX_PAGE_WORK = 1,000,000` rows; worst-case full-scan `Flat`/`Aggregate` holds the read
+/// guard for ~190–650 ms on 300k–1M entries pending pinned serving orders in `fdu-v19o`).
 pub(super) fn read(opened: &OpenedIndex, request: ReadRequest) -> Result<ReadResponse> {
     if request.projections.len() > crate::MAX_READ_PROJECTIONS {
         return Err(Error::ReadProjectionLimit {
@@ -379,7 +395,7 @@ pub(super) fn read(opened: &OpenedIndex, request: ReadRequest) -> Result<ReadRes
             Ok(())
         })();
         // Drop the pin before returning (or rolling back) so historical chunks release
-        // their copy-budget bytes before waiting writers resume.
+        // immediately and free the pin slot for waiting readers.
         drop(pinned);
         if let Err(error) = off_lock_result {
             txn.rollback();

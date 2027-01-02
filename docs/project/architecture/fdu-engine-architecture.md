@@ -901,11 +901,21 @@ An opened `read()` captures one index guard, engine version, and lifecycle state
 It returns requested projections in request order with explicit bounds and a cursor that
 can resume changes after that version.
 It performs no filesystem I/O and no unbounded scan or sort while holding the guard.
-A report that names `volumes` needs the filesystem’s capacity, which is read from the
-filesystem and takes as long as a filesystem takes to answer, so it is observed before
-that guard: one short guard finds where the root enters each filesystem, the capacity
-calls follow with it released, and the coherent read is given what they observed.
-A filesystem the root enters between the two reads as not observed in its row.
+When a request includes any `Report` projection, `read()` acquires a bounded pin slot
+off-lock (`DEFAULT_MAX_CONCURRENT_PINS = 8`, cancelled immediately by `close()`),
+captures one read-only `PinnedIndex` at the exact same `EngineVersion` under the read
+guard via `O(len / 256)` chunk-pointer shares, releases the read guard, and runs both
+`volumes` capacity observation (`statfs`) and every `Report` walk off-lock over that
+pinned version. Because mount discovery and the `volumes` report walk read the same
+pinned version, concurrent commits neither skew `volumes` capacity passes nor wait on
+slow filesystems or report walks; shallow per-directory `Arc` sharing
+(`Entry::directory` and `DirectoryEntry::children`) keeps pinned single-file commits to
+the touched slot chunks and ancestor roll-ups without cloning directory child maps or
+untouched sibling directories.
+`Lookup`, `LookupMany`, `RollUp`, `Tree`, `Flat`, `Aggregate`, and `Diagnostics` execute
+inside the `RwLock::read` phase (bounded by `MAX_PAGE_WORK = 1,000,000` rows; full-scan
+`Flat`/`Aggregate` requests therefore retain the read guard for the duration of their
+bounded scan until serving orders move to pinned snapshots in `fdu-v19o`).
 
 The native projection vocabulary stays smaller than any one application’s algebra:
 

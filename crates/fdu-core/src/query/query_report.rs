@@ -3668,7 +3668,7 @@ fn with_extension_bucket<R>(
 /// Derive one child's opt-in `ignored_from` state in O(1) from its parent directory's
 /// propagated state during a top-down traversal.
 fn child_ignored_from(
-    index: &Index,
+    index: IndexView<'_>,
     parent_state: crate::IgnoredFrom,
     children_known: bool,
     child: EntryId,

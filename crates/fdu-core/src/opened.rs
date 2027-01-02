@@ -886,8 +886,9 @@ impl OpenedState {
         let observation = options.observation;
         #[cfg(feature = "watch")]
         let observation_script = options.observation_script.clone();
-        let pin_policy = controls.pin_policy();
-        let (root, index, scan, budget) = bind_root_with_pin_policy(root, options, pin_policy)?;
+        let max_concurrent_pins = controls.max_concurrent_pins();
+        let (root, index, scan, budget) =
+            bind_root_with_max_pins(root, options, max_concurrent_pins)?;
         #[cfg(feature = "watch")]
         if observation.is_some() {
             scan.validate_for_watch_scope(index.scope()?)?;
@@ -1139,13 +1140,13 @@ fn bind_root(
     root: &Path,
     options: OpenOptions,
 ) -> Result<(std::path::PathBuf, IndexHandle, ScanConfig, DiscoveryBudget)> {
-    bind_root_with_pin_policy(root, options, crate::index::PinPolicy::default())
+    bind_root_with_max_pins(root, options, crate::index::DEFAULT_MAX_CONCURRENT_PINS)
 }
 
-fn bind_root_with_pin_policy(
+fn bind_root_with_max_pins(
     root: &Path,
     options: OpenOptions,
-    pin_policy: crate::index::PinPolicy,
+    max_concurrent_pins: usize,
 ) -> Result<(std::path::PathBuf, IndexHandle, ScanConfig, DiscoveryBudget)> {
     let (scan, budget, journal_capacity_bytes) = options.into_parts();
     scan.validate()?;
@@ -1174,12 +1175,12 @@ fn bind_root_with_pin_policy(
 
     let scope = scan.scope();
     let types = scan.types_shared();
-    let mut index = Index::new_opened_with_scope_types_journal_and_pin_policy(
+    let mut index = Index::new_opened_with_scope_types_journal_and_max_pins(
         &root,
         scope,
         types,
         journal_capacity_bytes,
-        pin_policy,
+        max_concurrent_pins,
     );
     index.set_control_limits(scan.control_limits);
     // The device the root is on, recorded as every walk records it, before any reader
@@ -2264,7 +2265,7 @@ struct TestControls {
     during_tree_projection: TestGate,
     during_capacity_observation: TestGate,
     during_pinned_report_walk: TestGate,
-    pin_policy: Mutex<Option<crate::index::PinPolicy>>,
+    max_concurrent_pins: Mutex<Option<usize>>,
     #[cfg(feature = "watch")]
     before_observation_handoff: TestGate,
     #[cfg(feature = "watch")]
@@ -2287,15 +2288,16 @@ impl TestControls {
         self.deterministic_discovery_order.store(true, Ordering::Release);
     }
 
-    fn set_pin_policy(&self, policy: crate::index::PinPolicy) {
-        *self.pin_policy.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(policy);
+    fn set_max_concurrent_pins(&self, max_pins: usize) {
+        *self.max_concurrent_pins.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(max_pins);
     }
 
-    fn pin_policy(&self) -> crate::index::PinPolicy {
-        self.pin_policy
+    fn max_concurrent_pins(&self) -> usize {
+        self.max_concurrent_pins
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .unwrap_or_default()
+            .unwrap_or(crate::index::DEFAULT_MAX_CONCURRENT_PINS)
     }
 
     fn gate(&self, point: TestPoint) -> &TestGate {
@@ -9679,7 +9681,7 @@ mod tests {
 
         let stats = opened.state.index.pin_stats().expect("stats");
         assert_eq!(stats.active_pins, 0);
-        assert_eq!(stats.retained_cow_bytes, 0);
+        assert!(stats.cow_forks > 0);
         opened.close().expect("close");
     }
 
@@ -9705,6 +9707,11 @@ mod tests {
             reader.read(crate::ReadRequest {
                 projections: vec![
                     crate::ReadProjection::lookup(Path::new("f00.txt")),
+                    crate::ReadProjection::Flat {
+                        filter: crate::query::Filter::default(),
+                        shape: crate::RowShape::Compact,
+                        page: crate::PageRequest { limit: 3, max_work: crate::MAX_PAGE_WORK },
+                    },
                     crate::ReadProjection::Flat {
                         filter: crate::query::Filter::default(),
                         shape: crate::RowShape::Compact,
@@ -9737,56 +9744,148 @@ mod tests {
             response.results[0],
             crate::ProjectionResult::Lookup(crate::Knowledge::Present(_))
         ));
-        let crate::ProjectionResult::Flat(page) = &response.results[1] else {
-            panic!("expected flat page");
+        let crate::ProjectionResult::Flat(page_a) = &response.results[1] else {
+            panic!("expected flat page a");
         };
-        assert_eq!(page.first_version, v1);
-        assert_eq!(page.page_version, v1);
-        let token = page.next.expect("continuation token");
-        let crate::ProjectionResult::Report(report) = &response.results[2] else {
+        assert_eq!(page_a.first_version, v1);
+        assert_eq!(page_a.page_version, v1);
+        let token_a = page_a.next.expect("continuation token a");
+        let crate::ProjectionResult::Flat(page_b) = &response.results[2] else {
+            panic!("expected flat page b");
+        };
+        let token_b = page_b.next.expect("continuation token b");
+        let crate::ProjectionResult::Report(report) = &response.results[3] else {
             panic!("expected report");
         };
         let crate::query::Section::Summary(summary) = &report.sections[0] else {
             panic!("expected summary");
         };
-        assert_eq!(summary.files, 10, "report and page agreed on V1 (10 files)");
+        assert_eq!(summary.files, 10, "report and pages agreed on V1 (10 files)");
 
-        // Verify continuation rollback if a later Report projection in the same request fails!
-        let bad_report = crate::ReportRequest {
-            query: crate::query::Query {
-                views: vec![crate::query::ViewSpec::Documents], // opened root has no analyzers
-                ..crate::query::Query::default()
-            },
-            now: std::time::SystemTime::now(),
-            max_work: crate::MAX_PAGE_WORK,
-        };
+        // Exercise real post-`validate_request` ContinuationTxn rollback (`A5`):
+        // Projection 0 stages a new Flat continuation, Projection 1 consumes `token_a`
+        // under `Resume` and stages a successor, Projection 2 stashes a valid Report (pin
+        // lease already acquired!), and Projection 3 fails inside `read_with` because
+        // `token_b` is stale under `ContinuePolicy::Fail`.
+        let before_count = opened.state.continuations.lock().expect("lock").len();
         let err = opened
             .read(crate::ReadRequest {
                 projections: vec![
+                    crate::ReadProjection::Flat {
+                        filter: crate::query::Filter::default(),
+                        shape: crate::RowShape::Compact,
+                        page: crate::PageRequest { limit: 2, max_work: crate::MAX_PAGE_WORK },
+                    },
                     crate::ReadProjection::continue_with_policy(
-                        token,
+                        token_a,
                         crate::PageRequest { limit: 3, max_work: crate::MAX_PAGE_WORK },
                         crate::ContinuePolicy::Resume,
                     ),
-                    crate::ReadProjection::Report(bad_report),
+                    crate::ReadProjection::Report(crate::ReportRequest {
+                        query: crate::query::Query {
+                            views: vec![crate::query::ViewSpec::Summary],
+                            ..crate::query::Query::default()
+                        },
+                        now: std::time::SystemTime::now(),
+                        max_work: crate::MAX_PAGE_WORK,
+                    }),
+                    crate::ReadProjection::continue_with_policy(
+                        token_b,
+                        crate::PageRequest { limit: 3, max_work: crate::MAX_PAGE_WORK },
+                        crate::ContinuePolicy::Fail,
+                    ),
                 ],
                 ..crate::ReadRequest::default()
             })
-            .expect_err("documents report must fail");
-        assert!(matches!(err, Error::InvalidRequest(_)));
+            .expect_err("stale Fail continuation must fail post-validation");
+        assert!(matches!(err, Error::ContinuationStale { .. }), "{err:?}");
 
-        // Because the request failed, `token` was NOT consumed and can still resume!
+        // Neither staged continuation committed, both consumed tokens were restored, and
+        // the acquired pin lease dropped back to 0!
+        assert_eq!(opened.state.continuations.lock().expect("lock").len(), before_count);
+        assert_eq!(opened.state.index.pin_stats().expect("stats").active_pins, 0);
+
         let resumed = opened
             .read(crate::ReadRequest {
-                projections: vec![crate::ReadProjection::continue_with_policy(
-                    token,
-                    crate::PageRequest { limit: 3, max_work: crate::MAX_PAGE_WORK },
-                    crate::ContinuePolicy::Resume,
-                )],
+                projections: vec![
+                    crate::ReadProjection::continue_with_policy(
+                        token_a,
+                        crate::PageRequest { limit: 3, max_work: crate::MAX_PAGE_WORK },
+                        crate::ContinuePolicy::Resume,
+                    ),
+                    crate::ReadProjection::continue_with_policy(
+                        token_b,
+                        crate::PageRequest { limit: 3, max_work: crate::MAX_PAGE_WORK },
+                        crate::ContinuePolicy::Resume,
+                    ),
+                ],
                 ..crate::ReadRequest::default()
             })
-            .expect("rolled-back continuation still works");
+            .expect("both rolled-back continuations still resume");
         assert!(matches!(resumed.results[0], crate::ProjectionResult::Flat(_)));
+        assert!(matches!(resumed.results[1], crate::ProjectionResult::Flat(_)));
+        opened.close().expect("close");
+    }
+
+    /// Regression for `B3`: `subtree`-scoped `volumes` reports price the full-index
+    /// passes that `observe_pinned_capacity` and `query_volumes::devices` actually walk,
+    /// so `rows_visited <= max_work` always holds.
+    #[test]
+    fn subtree_scoped_volumes_report_respects_max_work() {
+        let root = tempfile::tempdir().expect("temp root");
+        std::fs::create_dir(root.path().join("sub")).expect("sub");
+        std::fs::create_dir(root.path().join("big")).expect("big");
+        for i in 0..5 {
+            std::fs::write(root.path().join(format!("sub/s{i}.txt")), b"sub").expect("sub file");
+        }
+        for i in 0..100 {
+            std::fs::write(root.path().join(format!("big/b{i:03}.txt")), b"big").expect("big file");
+        }
+        let opened = open_fixture(root.path(), OpenOptions::default()).expect("open");
+        assert_eq!(wait_until_settled(&opened).phase, crate::LifecyclePhase::Ready);
+
+        let make_req = |max_work: u64| crate::ReadRequest {
+            projections: vec![crate::ReadProjection::Report(crate::ReportRequest {
+                query: crate::query::Query {
+                    views: vec![crate::query::ViewSpec::Volumes, crate::query::ViewSpec::Files],
+                    selection: crate::query::Selection {
+                        filter: crate::query::Filter {
+                            subtree: Some(crate::query::SubtreeScope::new(
+                                crate::EntryPath::native("sub"),
+                            )),
+                            ..crate::query::Filter::default()
+                        },
+                        ..crate::query::Selection::default()
+                    },
+                    ..crate::query::Query::default()
+                },
+                now: std::time::SystemTime::now(),
+                max_work,
+            })],
+            ..crate::ReadRequest::default()
+        };
+
+        // 107 non-root entries exist; max_work = 20 must refuse pre-walk with 0 rows visited.
+        let refused = opened.read(make_req(20)).expect("refused read");
+        assert!(
+            matches!(
+                refused.results[0],
+                crate::ProjectionResult::Limit(crate::QueryLimit {
+                    max_work: 20,
+                    rows_visited: 0,
+                    ..
+                })
+            ),
+            "{:?}",
+            refused.results[0]
+        );
+        assert_eq!(refused.work.rows_visited, 0);
+
+        // Generous allowance succeeds and charges the full-index volumes passes honestly.
+        let ok = opened.read(make_req(500)).expect("allowed read");
+        assert!(matches!(ok.results[0], crate::ProjectionResult::Report(_)));
+        assert!(ok.work.rows_visited >= 107, "must price full-index volumes pass: {:?}", ok.work);
+        assert!(ok.work.rows_visited <= 500);
         opened.close().expect("close");
     }
 
@@ -9880,15 +9979,12 @@ mod tests {
         }
     }
 
-    /// Stalled capacity I/O under a tight copy budget never deadlocks `close()` or
-    /// blocked writers (`A4`).
+    /// Stalled capacity I/O never blocks writers or deadlocks `close()`, and `close()`
+    /// wakes readers waiting on `max_concurrent_pins` immediately (`A4`, `B2`).
     #[test]
     fn stalled_capacity_io_and_pinned_walk_never_block_concurrent_close_or_writer_cancellation() {
         let controls = Arc::new(TestControls::default());
-        controls.set_pin_policy(crate::index::PinPolicy {
-            max_concurrent_pins: 1,
-            copy_budget_bytes: 1_024,
-        });
+        controls.set_max_concurrent_pins(1);
         let root = tempfile::tempdir().expect("temp root");
         std::fs::write(root.path().join("a.bin"), b"1234").expect("a");
         let opened =
@@ -9914,8 +10010,14 @@ mod tests {
         });
         controls.gate(TestPoint::DuringCapacityObservation).wait_reached();
 
-        // Start a second Report reader (blocked on max_concurrent_pins = 1) AND a refresh
-        // writer (blocked on copy_budget_bytes = 1_024).
+        // A concurrent refresh writer completes immediately without waiting on stalled I/O!
+        std::fs::write(root.path().join("b.bin"), b"5678").expect("b");
+        let receipt = opened
+            .refresh(&[crate::EntryPath::Native(PathBuf::from("b.bin"))])
+            .expect("writer never blocks behind stalled capacity I/O");
+        assert_eq!(receipt.accepted, [PathBuf::from("b.bin")]);
+
+        // Start a second Report reader (blocked on max_concurrent_pins = 1).
         let reader2 = opened.clone();
         let blocked_reader = thread::spawn(move || {
             reader2.read(crate::ReadRequest {
@@ -9930,18 +10032,10 @@ mod tests {
                 ..crate::ReadRequest::default()
             })
         });
-        std::fs::write(root.path().join("b.bin"), b"5678").expect("b");
-        let writer = opened.clone();
-        let blocked_writer = thread::spawn(move || {
-            writer.refresh(&[crate::EntryPath::Native(PathBuf::from("b.bin"))])
-        });
 
         let deadline = std::time::Instant::now() + TEST_GATE_TIMEOUT;
-        while {
-            let stats = opened.state.index.pin_stats().expect("stats");
-            stats.pin_waits == 0 || stats.budget_waits == 0
-        } {
-            assert!(std::time::Instant::now() < deadline, "waiters did not block on policy");
+        while opened.state.index.pin_stats().expect("stats").pin_waits == 0 {
+            assert!(std::time::Instant::now() < deadline, "2nd reader did not block on pin cap");
             thread::sleep(std::time::Duration::from_millis(5));
         }
 
@@ -9960,29 +10054,30 @@ mod tests {
         // Blocked second reader woke immediately with OpenedIndexClosed.
         let r2 = blocked_reader.join().expect("r2 join");
         assert!(matches!(r2, Err(Error::OpenedIndexClosed)), "{r2:?}");
-        // Blocked writer woke immediately without hanging.
-        let _ = blocked_writer.join().expect("writer join");
 
         // Release stalled capacity I/O -> original pinned reader finishes and frees pin.
         controls.gate(TestPoint::DuringCapacityObservation).release();
         let _ = report.join().expect("report join");
         let final_stats = opened.state.index.pin_stats().expect("stats");
         assert_eq!(final_stats.active_pins, 0);
-        assert_eq!(final_stats.retained_cow_bytes, 0);
     }
 
-    /// Stress test (`A4`): wide root with long names and `.gitignore`, 3 concurrent threads
-    /// looping heavy filtered reports while a writer commits 40 mutations and a lookup thread
-    /// performs 200 lookups. Verifies bounded peak copy-on-write bytes, zero panics/deadlocks, and
-    /// exact final convergence.
+    /// Stress test (`A4`, `C3`): genuinely wide root (2,048 direct files in root + 16 nested
+    /// directories with long names and `.gitignore`), 3 concurrent threads looping heavy
+    /// filtered reports while a writer commits 40 mutations and a lookup thread loops.
+    /// Verifies zero panics/deadlocks, active lookup progress, and exact final convergence.
     #[test]
     fn pinned_reads_stress_wide_root_concurrent_reports_writes_and_lookups() {
         let root = tempfile::tempdir().expect("temp root");
         std::fs::write(root.path().join(".gitignore"), b"*.tmp\n").expect("gitignore");
+        for w in 0..2_048 {
+            std::fs::write(root.path().join(format!("root_wide_{w:04}.txt")), b"wide")
+                .expect("wide root file");
+        }
         for d in 0..16 {
             let dir = root.path().join(format!("dir_{d:02}"));
             std::fs::create_dir(&dir).expect("dir");
-            for f in 0..40 {
+            for f in 0..32 {
                 std::fs::write(
                     dir.join(format!("file_{f:03}_{}.rs", "name".repeat(8))),
                     format!("// content {d}-{f}\n"),
@@ -10087,11 +10182,15 @@ mod tests {
 
         stop.store(true, Ordering::Release);
         let total_reports: u64 = readers.into_iter().map(|h| h.join().expect("reader join")).sum();
-        let (lookup_count, _max_lookup_us) = lookups.join().expect("lookup join");
+        let (lookup_count, max_lookup_us) = lookups.join().expect("lookup join");
         assert!(total_reports > 0);
         assert!(lookup_count >= 100);
+        assert!(
+            max_lookup_us < 5_000_000,
+            "concurrent point lookup stalled abnormally: {max_lookup_us} us"
+        );
 
-        // Final settled state matches exact expected file count (640 + 40 + .gitignore = 681).
+        // Final settled state matches exact expected file count (2048 + 512 + 40 + .gitignore = 2601).
         let final_resp = opened
             .read(crate::ReadRequest {
                 projections: vec![crate::ReadProjection::Report(crate::ReportRequest {
@@ -10111,15 +10210,10 @@ mod tests {
         let crate::query::Section::Summary(summary) = &report.sections[0] else {
             panic!("expected summary");
         };
-        assert_eq!(summary.files, 681);
+        assert_eq!(summary.files, 2_601);
 
         let stats = opened.state.index.pin_stats().expect("stats");
         assert_eq!(stats.active_pins, 0);
-        assert_eq!(stats.retained_cow_bytes, 0);
-        assert!(
-            stats.peak_retained_cow_bytes
-                <= crate::index::PinPolicy::default().copy_budget_bytes * 2
-        );
         opened.close().expect("close");
     }
 
