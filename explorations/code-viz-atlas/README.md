@@ -99,7 +99,8 @@ visuals can migrate into `fdu` or `metabrowser` without untangling a monolith:
 | `extract_fdu_graph.py` | Standalone stdlib `fdu.graph/1` extractor over `crates/` and the full repo | Swap 1:1 with native `fdu-core` graph JSON emission once schema stabilizes |
 | `atlas_data.py` | Pure graph enrichment (Tarjan SCC, watershed mass, git history, doc/data/source previews, Lean 4 dataset) | Reusable pre-render projection layer over any `fdu.graph/1` input |
 | `metabrowser_palette.py` | Self-contained 57-family OKLCH Light and Dark color registry snapshot | Replace with live `metabrowser` registry import when embedded there |
-| `vizdoc.js` | Standalone, zero-dependency five-scale Retina document renderer (`DisplayList` IR `vizdoc-ir/1`, `LodPolicy`, `SurfaceBudget`, `L1 CardAtlas`, `L2 FitStrip`, `L3 TileRibbon`, `L4 DomReader` helpers) | Extract directly as a standalone package or JavaScript-only `metabrowser` plugin |
+| `vizdoc.js`, `vizdoc.mjs`, `vizdoc.d.ts` | Standalone, zero-dependency five-scale Retina document renderer (`DisplayList` IR `vizdoc-ir/1`, `LodPolicy`, `SurfaceBudget`, `L1 CardAtlas`, `L2 FitStrip`, `L3 TileRibbon`, `L4 DomReader` helpers) with Node ESM facade and TypeScript definitions | Extract directly as a standalone package or JavaScript-only `metabrowser` plugin |
+| `metabrowser-plugin-example/` | Runnable JavaScript-only `metabrowser` Plugin SDK adapter (`plugin.toml`, `index.js`, `styles.css`, `README.md`) implementing staged-handoff `cancelPending()` and `dispose()` | Copy `vizdoc.js` beside `plugin.toml` to load directly inside `metabrowser` |
 | `test_vizdoc.mjs` | Deterministic Node structural contract test suite for `vizdoc.js` | Keep alongside `vizdoc.js` as its standalone contract gate |
 | `atlas_views_a.js`–`d.js` | Pure Canvas2D renderers with uniform signature `(ctx, w, h, ds, state, pal) -> { hitTest, onClick?, onDrag? }` plus `drawLongThumbnail` and `hoverFill` | Lift any individual plate function and shared helpers directly into production UI |
 | `atlas_app.js` and `atlas.css` | Interactive shell, file-type bar, anchored pointer-excluded tooltips, Deep Content Reader, and `1× → 4×` vector zoom/pan | Reference implementation of the interaction primitives in `design-principles.md` |
@@ -113,7 +114,9 @@ demand.
 
 For **VizDoc**, the standalone, plugin-ready five-scale Retina document renderer
 (`DisplayList` IR, mip-cached `CardAtlas`, `FitStrip`, virtualized `512 px`
-`TileRibbon`, physical-pixel `LodPolicy`, and bounded `DomReader`), see
+`TileRibbon`, physical-pixel `LodPolicy`, and bounded `DomReader`), see the durable
+[VizDoc Architecture Specification](../../docs/project/architecture/vizdoc-architecture.md)
+and the delivery plan in
 [plan-2026-12-23-vizdoc-multiscale-document-rendering.md](../../docs/project/specs/active/plan-2026-12-23-vizdoc-multiscale-document-rendering.md).
 
 <!-- This document follows common-doc-guidelines.md.
