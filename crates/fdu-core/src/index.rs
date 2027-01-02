@@ -2436,6 +2436,10 @@ pub(crate) struct DetachedIndexBuilder {
     /// Parents that retracted a vanished or replaced child directory and therefore need
     /// their direct `newest_activity` recomputed before bottom-up propagation.
     retracted_parents: Vec<EntryId>,
+    /// Detached arena slots retired during construction. Kept off `free_head` while
+    /// building so `parent.idx() < child.idx()` holds for bottom-up propagation, then
+    /// linked onto `free_head` at the end of [`Self::finish`] for later reuse.
+    retired_slots: Vec<u32>,
     inserted: u64,
     /// The root's apparent and allocated bytes so far, which [`add_file_sizes`] refuses
     /// to carry past `u64::MAX` before any roll-up merges a file.
@@ -2541,6 +2545,7 @@ impl DetachedIndexBuilder {
             directory_ids: HashMap::from([(PathBuf::new(), (EntryId::ROOT, Arc::default()))]),
             repeated_directories: Vec::new(),
             retracted_parents: Vec::new(),
+            retired_slots: Vec::new(),
             inserted: 0,
             total_bytes: 0,
             total_allocated: 0,
@@ -2786,7 +2791,9 @@ impl DetachedIndexBuilder {
         };
 
         self.index.remove_detached_child(parent, id, &name);
-        self.index.retire_detached_slot(id);
+        if self.index.retire_detached_slot(id) {
+            self.retired_slots.push(id.slot_number());
+        }
         self.index.entry_mut(parent).rollup_mut().sub_dir_own(old_ignored);
         self.retracted_parents.push(parent);
 
@@ -2933,6 +2940,14 @@ impl DetachedIndexBuilder {
             // The directory's own count was merged when its parent listing arrived.
             crate::counters::bump(|counts| counts.rollup_merges += 1);
             self.index.merge_detached_descendants(parent, id);
+        }
+        // Bottom-up propagation is complete, so `parent.idx() < child.idx()` is no longer
+        // needed; link non-saturated retired slots onto `free_head` for future reuse.
+        for slot in self.retired_slots {
+            if let Slot::Free { next_free, .. } = &mut self.index.arena[slot as usize] {
+                *next_free = self.index.free_head;
+                self.index.free_head = Some(slot);
+            }
         }
 
         crate::counters::bump(|counts| {
@@ -6940,10 +6955,16 @@ impl Index {
     /// Free a live entry's slot during detached construction without adding it to the
     /// free list, so later allocations never take a slot index smaller than their parent's
     /// (`merge_detached_descendants` requires `parent.idx() < child.idx()`).
-    fn retire_detached_slot(&mut self, id: EntryId) {
-        let next_generation = match &self.arena[id.idx()] {
+    ///
+    /// Returns `true` when the slot's generation did not saturate and may be linked onto
+    /// `free_head` once bottom-up propagation completes in [`DetachedIndexBuilder::finish`].
+    fn retire_detached_slot(&mut self, id: EntryId) -> bool {
+        let (next_generation, reusable) = match &self.arena[id.idx()] {
             Slot::Occupied(entry) if entry.generation == id.generation => {
-                entry.generation.checked_add(1).unwrap_or(entry.generation)
+                match entry.generation.checked_add(1) {
+                    Some(next) => (next, true),
+                    None => (entry.generation, false),
+                }
             }
             Slot::Occupied(_) | Slot::Free { .. } => {
                 panic!("internal entry handle must be live: {id:?}")
@@ -6951,6 +6972,7 @@ impl Index {
         };
         self.arena[id.idx()] = Slot::Free { generation: next_generation, next_free: None };
         self.live -= 1;
+        reusable
     }
 
     /// Put a detached directory's children back in name order after entries were

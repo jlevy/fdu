@@ -7136,5 +7136,52 @@ mod tests {
                 "incomplete walk must withhold fresh snapshot"
             );
         }
+
+        // 3. `SummaryFold` with `.gitignore` (`ignored_heads` + dir-only rule):
+        //    - `tmp/` (ignored dir head) replaced by unignored file `tmp` (12 B)
+        //    - `ign/sub` (ignored dir below ignored head `ign/`) vanishes
+        //    - `ign/keep.txt` (ignored file, 4 B) remains
+        {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path().canonicalize().expect("canonical");
+            fs::write(root.join(".gitignore"), b"tmp/\nign/\n").expect("gitignore");
+            fs::create_dir(root.join("tmp")).expect("tmp dir");
+            fs::create_dir_all(root.join("ign/sub")).expect("ign/sub");
+            fs::write(root.join("ign/keep.txt"), b"1234").expect("ign/keep");
+
+            let tmp_abs = root.join("tmp");
+            let sub_abs = root.join("ign/sub");
+            let hook = crate::scan::install_walk_hook(&root, move |point| {
+                if let crate::scan::WalkHookPoint::DirectoryOpen(path) = point {
+                    if path == tmp_abs && tmp_abs.is_dir() {
+                        fs::remove_dir(&tmp_abs).expect("rm tmp dir");
+                        fs::write(&tmp_abs, b"hello-world!").expect("write tmp file");
+                    } else if path == sub_abs && sub_abs.is_dir() {
+                        fs::remove_dir(&sub_abs).expect("rm sub dir");
+                    }
+                }
+                None
+            });
+            let (request, delivery) =
+                split(&root, &config(CachePolicy::Off, None), &summary_query());
+            let (report, pending, _) =
+                prepare_report(&request, &delivery).expect("summary fold gitignore");
+            assert!(pending.join_all().is_empty());
+            drop(hook);
+
+            assert!(report.status.complete, "{:?}", report.status.errors);
+            let Some(Section::Summary(row)) = report.sections.first() else {
+                panic!("expected summary section");
+            };
+            // Remaining: dirs = [ign] (1, ignored); files = [.gitignore (10 B), tmp (12 B),
+            // ign/keep.txt (4 B, ignored)].
+            assert_eq!(row.dirs, 1, "only ign/ dir survives");
+            assert_eq!(row.files, 3, ".gitignore + replacement file tmp + ign/keep.txt");
+            assert_eq!(row.bytes, 10 + 12 + 4);
+            let ignored = row.ignored.expect("ignored partition present");
+            assert_eq!(ignored.dirs, 1, "ign/ is ignored; retracted tmp/ and ign/sub are gone");
+            assert_eq!(ignored.files, 1, "only ign/keep.txt is ignored; file tmp is unignored");
+            assert_eq!(ignored.bytes, 4);
+        }
     }
 }

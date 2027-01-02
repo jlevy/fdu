@@ -1247,19 +1247,50 @@ fn reverify_observation(
                             scan_config.exclude_special,
                         ) {
                             crate::admission::Disposition::Retain => {
-                                ops.push(Op::Upsert { path: relative.clone(), kind, attrs });
-                                if let Some(control) =
-                                    scan::read_control_op(scan_config, root, &relative, kind)?
-                                {
-                                    ops.push(control);
+                                let name = relative.file_name().unwrap_or_default();
+                                let resolved = scan::resolve_listed_control(
+                                    scan_config,
+                                    root,
+                                    &relative,
+                                    name,
+                                    kind,
+                                    false,
+                                );
+                                if let Some(error) = resolved.error {
+                                    return Err(error);
+                                }
+                                if resolved.keep_entry {
+                                    ops.push(Op::Upsert { path: relative.clone(), kind, attrs });
+                                    if let Some(control) = resolved.control {
+                                        ops.push(control);
+                                    } else if let Some(cpath) = resolved.control_vanished {
+                                        ops.push(Op::ControlRemove { path: cpath });
+                                    }
+                                } else {
+                                    ops.push(Op::Remove { path: relative.clone() });
+                                    if let Some(cpath) = resolved.control_vanished {
+                                        ops.push(Op::ControlRemove { path: cpath });
+                                    }
                                 }
                             }
                             crate::admission::Disposition::ControlOnly => {
                                 ops.push(Op::Remove { path: relative.clone() });
-                                if let Some(control) =
-                                    scan::read_control_op(scan_config, root, &relative, kind)?
-                                {
+                                let name = relative.file_name().unwrap_or_default();
+                                let resolved = scan::resolve_listed_control(
+                                    scan_config,
+                                    root,
+                                    &relative,
+                                    name,
+                                    kind,
+                                    false,
+                                );
+                                if let Some(error) = resolved.error {
+                                    return Err(error);
+                                }
+                                if let Some(control) = resolved.control {
                                     ops.push(control);
+                                } else if let Some(cpath) = resolved.control_vanished {
+                                    ops.push(Op::ControlRemove { path: cpath });
                                 }
                             }
                             crate::admission::Disposition::Reject => {
@@ -1871,41 +1902,73 @@ fn verify_paths(
                             scan_config.hidden(),
                             scan_config.exclude_special,
                         );
+                        let mut retained_live = false;
                         match disposition {
                             crate::admission::Disposition::Retain => {
-                                ops.push(Op::Upsert { path: rel.clone(), kind, attrs });
-                                match scan::read_control_op(scan_config, root, rel, kind) {
-                                    Ok(Some(control)) => ops.push(control),
-                                    Ok(None) => {}
-                                    Err(_) => ops.push(Op::InvalidateSubtree {
-                                        path: rel
-                                            .parent()
-                                            .map_or_else(PathBuf::new, Path::to_path_buf),
-                                        reason: InvalidateReason::VerificationFailed,
-                                    }),
+                                let name = rel.file_name().unwrap_or_default();
+                                let resolved = scan::resolve_listed_control(
+                                    scan_config,
+                                    root,
+                                    rel,
+                                    name,
+                                    kind,
+                                    false,
+                                );
+                                if resolved.keep_entry {
+                                    retained_live = true;
+                                    ops.push(Op::Upsert { path: rel.clone(), kind, attrs });
+                                    if resolved.error.is_some() {
+                                        ops.push(Op::InvalidateSubtree {
+                                            path: parent_of(rel),
+                                            reason: InvalidateReason::VerificationFailed,
+                                        });
+                                    } else if let Some(control) = resolved.control {
+                                        ops.push(control);
+                                    } else if let Some(cpath) = resolved.control_vanished {
+                                        ops.push(Op::ControlRemove { path: cpath });
+                                    }
+                                } else {
+                                    ops.push(Op::Remove { path: rel.clone() });
+                                    if let Some(cpath) = resolved.control_vanished {
+                                        ops.push(Op::ControlRemove { path: cpath });
+                                    }
+                                    if resolved.error.is_some() {
+                                        ops.push(Op::InvalidateSubtree {
+                                            path: parent_of(rel),
+                                            reason: InvalidateReason::VerificationFailed,
+                                        });
+                                    }
                                 }
                             }
                             crate::admission::Disposition::ControlOnly => {
-                                match scan::read_control_op(scan_config, root, rel, kind) {
-                                    Ok(Some(control)) => {
-                                        ops.push(Op::Remove { path: rel.clone() });
-                                        ops.push(control);
-                                    }
-                                    Ok(None) => ops.push(Op::Remove { path: rel.clone() }),
-                                    Err(_) => ops.push(Op::InvalidateSubtree {
-                                        path: rel
-                                            .parent()
-                                            .map_or_else(PathBuf::new, Path::to_path_buf),
+                                let name = rel.file_name().unwrap_or_default();
+                                let resolved = scan::resolve_listed_control(
+                                    scan_config,
+                                    root,
+                                    rel,
+                                    name,
+                                    kind,
+                                    false,
+                                );
+                                if resolved.error.is_some() {
+                                    ops.push(Op::InvalidateSubtree {
+                                        path: parent_of(rel),
                                         reason: InvalidateReason::VerificationFailed,
-                                    }),
+                                    });
+                                } else {
+                                    ops.push(Op::Remove { path: rel.clone() });
+                                    if let Some(control) = resolved.control {
+                                        ops.push(control);
+                                    } else if let Some(cpath) = resolved.control_vanished {
+                                        ops.push(Op::ControlRemove { path: cpath });
+                                    }
                                 }
                             }
                             crate::admission::Disposition::Reject => {
                                 ops.push(Op::Remove { path: rel.clone() });
                             }
                         }
-                        let retained_dir =
-                            disposition == crate::admission::Disposition::Retain && kind.is_dir();
+                        let retained_dir = retained_live && kind.is_dir();
                         if retained_dir && *renamed {
                             // A directory that arrived by rename brought its contents
                             // with it, and no backend reports a moved tree's contents.
@@ -4985,5 +5048,87 @@ mod tests {
             ..WatchConfig::default()
         };
         assert!(matches!(config.validate(), Err(Error::UnsupportedScanConfig(_))));
+    }
+
+    #[test]
+    fn verify_paths_omits_phantom_gitignore_when_control_vanishes_mid_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical root");
+        let gitignore = root.join(".gitignore");
+        fs::write(&gitignore, b"*.tmp\n").expect("write gitignore");
+
+        let g = gitignore.clone();
+        let hook = crate::scan::install_walk_hook(&root, move |point| {
+            if let crate::scan::WalkHookPoint::ControlOpen(path) = point
+                && path == g
+            {
+                let _ = fs::remove_file(path);
+            }
+            None
+        });
+        let mut intent = CoalescedIntent::default();
+        intent.pending.insert(
+            PathBuf::from(".gitignore"),
+            Pending::Verify { relist_if_dir: false, renamed: false, attributes_changed: false },
+        );
+        let verified = verify_paths(&root, WatchConfig::default(), &intent, &ScanConfig::default());
+        drop(hook);
+
+        assert!(
+            !verified
+                .ops
+                .iter()
+                .any(|op| matches!(op, Op::Upsert { path, .. } if path == Path::new(".gitignore"))),
+            "vanished .gitignore must not leave a phantom Op::Upsert: {:?}",
+            verified.ops
+        );
+        assert!(
+            verified
+                .ops
+                .iter()
+                .any(|op| matches!(op, Op::Remove { path } if path == Path::new(".gitignore"))),
+            "vanished .gitignore must emit Op::Remove: {:?}",
+            verified.ops
+        );
+        assert!(
+            verified.ops.iter().any(
+                |op| matches!(op, Op::ControlRemove { path } if path == Path::new(".gitignore"))
+            ),
+            "vanished .gitignore must drop stale control rules: {:?}",
+            verified.ops
+        );
+        assert!(
+            !verified.ops.iter().any(|op| matches!(op, Op::InvalidateSubtree { .. })),
+            "recoverable .gitignore vanish must not invalidate the parent subtree: {:?}",
+            verified.ops
+        );
+
+        // B1: When a parent directory becomes a regular file, looking up `.gitignore` for
+        // a deleted `.GITIGNORE` variant hits `NotADirectory` on Unix and must escalate to
+        // `InvalidateSubtree` rather than silently succeeding as `ControlRemove`.
+        #[cfg(unix)]
+        {
+            fs::write(root.join("d"), b"not-a-dir").expect("file d");
+            let mut variant_intent = CoalescedIntent::default();
+            variant_intent.pending.insert(
+                PathBuf::from("d/.GITIGNORE"),
+                Pending::Verify { relist_if_dir: false, renamed: false, attributes_changed: false },
+            );
+            let verified = verify_paths(
+                &root,
+                WatchConfig::default(),
+                &variant_intent,
+                &ScanConfig::default(),
+            );
+            assert!(
+                verified.ops.iter().any(|op| matches!(
+                    op,
+                    Op::InvalidateSubtree { path, reason: InvalidateReason::VerificationFailed }
+                        if path == Path::new("d")
+                )),
+                "NotADirectory on parent during variant control lookup must invalidate parent: {:?}",
+                verified.ops
+            );
+        }
     }
 }

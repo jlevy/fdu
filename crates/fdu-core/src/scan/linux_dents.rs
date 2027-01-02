@@ -260,6 +260,10 @@ pub(super) struct Reader {
     /// Test seam: the errno the unavailability probe reports instead of making the call.
     #[cfg(test)]
     probe_errno: Option<i32>,
+    /// Test seam: decline the listing immediately after observing at least one vanished
+    /// child, so tests can verify buffered `vanished_entries` never leak on decline.
+    #[cfg(test)]
+    decline_after_vanished: bool,
 }
 
 #[cfg(test)]
@@ -276,6 +280,8 @@ impl Reader {
             before_stat: None,
             #[cfg(test)]
             probe_errno: None,
+            #[cfg(test)]
+            decline_after_vanished: false,
         }
     }
 
@@ -443,6 +449,10 @@ impl Reader {
                     .ok()?
             {
                 self.entries.push(Dent { name_start, name_len: record.name_len, outcome });
+            }
+            #[cfg(test)]
+            if self.decline_after_vanished && counts.vanished_entries > 0 {
+                return None;
             }
         }
         Some(())
@@ -1670,28 +1680,25 @@ mod tests {
         assert_eq!(listed, 1);
         assert_eq!(counts.vanished_entries, 1);
 
-        // Declined native listing (simulated `ENOSYS` on `statx` probe): buffered
-        // `vanished_entries` from an earlier child must not leak before portable retry.
+        // Declined native listing after a child genuinely bumped `counts.vanished_entries`
+        // under `STATX_PRESENT`: the buffered vanish count must not leak to thread-local
+        // counters before portable retry.
         let decline_dir = directory.path().join("decline");
         fs::create_dir(&decline_dir).expect("decline directory");
         fs::write(decline_dir.join("a"), b"a").expect("file a");
         fs::write(decline_dir.join("b"), b"b").expect("file b");
         let a_path = decline_dir.join("a");
-        let b_path = decline_dir.join("b");
         let mut decline_reader = Reader::new();
-        decline_reader.statx = &DECLINED_STATX;
-        decline_reader.probe_errno = Some(libc::ENOSYS);
+        decline_reader.decline_after_vanished = true;
         decline_reader.before_stat = Some(Box::new(move |name: &OsStr| {
             if name == "a" {
                 let _ = fs::remove_file(&a_path);
-            } else if name == "b" {
-                let _ = fs::remove_file(&b_path);
             }
         }));
         crate::counters::test_thread_reset();
         assert!(
             decline_reader.read(&decline_dir, INDEX).is_none(),
-            "an unavailable statx probe declines the listing for portable retry"
+            "listing must decline after buffering a vanished child"
         );
         let declined_counts = crate::counters::test_thread_snapshot();
         assert_eq!(
@@ -1704,6 +1711,37 @@ mod tests {
             ),
             (0, 0, 0, 0, 0),
             "a declined native listing leaves every counter untouched for portable retry"
+        );
+
+        // Also verify an unavailable `statx` probe declines cleanly with zero leaked counts.
+        let probe_dir = directory.path().join("probe-decline");
+        fs::create_dir(&probe_dir).expect("probe directory");
+        fs::write(probe_dir.join("only"), b"x").expect("file only");
+        let only_path = probe_dir.join("only");
+        let mut probe_reader = Reader::new();
+        probe_reader.statx = &DECLINED_STATX;
+        probe_reader.probe_errno = Some(libc::ENOSYS);
+        probe_reader.before_stat = Some(Box::new(move |name: &OsStr| {
+            if name == "only" {
+                let _ = fs::remove_file(&only_path);
+            }
+        }));
+        crate::counters::test_thread_reset();
+        assert!(
+            probe_reader.read(&probe_dir, INDEX).is_none(),
+            "an unavailable statx probe declines the listing for portable retry"
+        );
+        let probe_counts = crate::counters::test_thread_snapshot();
+        assert_eq!(
+            (
+                probe_counts.dir_opens,
+                probe_counts.dir_entries,
+                probe_counts.stats,
+                probe_counts.vanished_entries,
+                probe_counts.dir_enumeration_calls,
+            ),
+            (0, 0, 0, 0, 0),
+            "unavailable statx probe must not leak counters"
         );
         crate::counters::enable(false);
     }
