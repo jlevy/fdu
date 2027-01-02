@@ -26,9 +26,22 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from fdu import Bound, EntryKind, FilesSection, Format, InvalidArgumentError, Query, Selection, View
+import fdu
+from fdu import (
+    Bound,
+    CachePolicy,
+    EntryKind,
+    FilesSection,
+    Format,
+    InvalidArgumentError,
+    Query,
+    Selection,
+    View,
+    WatchOptions,
+)
 from fdu import _native as fdu_py
 from fdu.opened import (
     Aggregate,
@@ -658,6 +671,43 @@ def main() -> None:
         assert 'invalid words_per_page "0"' in str(error), error
     else:
         raise AssertionError("an opened read must refuse a zero page denominator")
+
+    # Query.now pins age_reference_ns across fdu.report(), Index.report(), and
+    # OpenedIndex.read(ReportProjection(...)), keeps provenance.generated_at at real wall
+    # clock (or projection.generated_at), and is refused by index.watch(WatchOptions(...)).
+    pin_str = "2020-01-01T00:00:00Z"
+    pin_ns = 1_577_836_800_000_000_000
+    wall_before = datetime.now(tz=UTC)
+    pinned_one_shot = fdu.report(
+        opened_root,
+        query=Query(views=(View.SUMMARY, View.AGES), now=pin_str),
+        cache=CachePolicy.OFF,
+    )
+    assert pinned_one_shot.as_dict()["age_reference_ns"] == pin_ns
+    assert pinned_one_shot.provenance.generated_at >= wall_before - timedelta(seconds=2)
+
+    pinned_idx = fdu.open(opened_root, cache=CachePolicy.OFF)
+    held_report = pinned_idx.report(Query(views=(View.SUMMARY, View.AGES), now=pin_str))
+    assert held_report.as_dict()["age_reference_ns"] == pin_ns
+    assert held_report.provenance.generated_at >= wall_before - timedelta(seconds=2)
+    try:
+        with pinned_idx.watch(WatchOptions(query=Query(now=pin_str))):
+            pass
+    except InvalidArgumentError as error:
+        assert "now" in str(error) and "watch" in str(error), error
+    else:
+        raise AssertionError("index.watch must refuse Query(now=...)")
+
+    proj_gen = datetime(2026, 6, 1, 0, 0, 0, tzinfo=UTC)
+    proj_res = opened.read(
+        ReportProjection(
+            query=Query(views=(View.SUMMARY, View.AGES), now=pin_str),
+            generated_at=proj_gen,
+        )
+    )
+    proj_report = proj_res.results[0].value
+    assert proj_report.as_dict()["age_reference_ns"] == pin_ns
+    assert proj_report.provenance.generated_at == proj_gen
 
     # Version and cursor identities are scoped to one opened session. Crossing them
     # between roots must remain a typed recovery condition rather than a generic native

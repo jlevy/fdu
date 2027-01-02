@@ -37,6 +37,43 @@ pub(crate) const YEAR_SECONDS: u64 = 31_557_600;
 /// The most fractional digits an `@epoch` value can carry before the rest is ignored.
 const MAX_FRACTION_DIGITS: usize = 9;
 
+/// Parse an explicit absolute reference instant (`--now` / `Query.now`).
+///
+/// Accepts an RFC 3339 timestamp with explicit offset (`2026-08-10T18:22:31Z`) or `@`
+/// seconds since the Unix epoch (`@1786413716`, `@1786413716.482919114`). Rejects empty
+/// strings, `"now"`, relative ages (`2h`, `7d`), malformed timestamps, and any instant
+/// outside the signed `i64`-nanosecond range representable by [`system_time_to_nanos`]
+/// (`-i64::MAX..=i64::MAX`, checked uniformly across Unix and Windows).
+///
+/// On Windows, `SystemTime` stores 100-nanosecond `FILETIME` ticks, so sub-100 ns
+/// fractions truncate toward zero when represented as `SystemTime`.
+pub fn parse_instant(input: &str) -> Result<SystemTime> {
+    const INSTANT_HINT: &str = "expected an RFC 3339 timestamp with offset like `2026-08-10T18:22:31Z` or `@<seconds>` like `@1786413716`";
+    const RELATIVE_HINT: &str = "expected an absolute RFC 3339 timestamp like `2026-08-10T18:22:31Z` or `@<seconds>` like `@1786413716`, not a relative time";
+    const RANGE_HINT: &str = "instant is outside the representable nanosecond range";
+
+    let value = input.trim();
+    if value.is_empty() {
+        return Err(when_error(input, INSTANT_HINT));
+    }
+    if value.eq_ignore_ascii_case("now") {
+        return Err(when_error(input, RELATIVE_HINT));
+    }
+    let instant = if let Some(epoch) = value.strip_prefix('@') {
+        parse_epoch_inner(input, epoch, true)?
+    } else if value.contains('-') || value.contains(':') {
+        parse_timestamp_inner(input, value, INSTANT_HINT, true)?
+    } else if parse_age(input, value).is_ok() {
+        return Err(when_error(input, RELATIVE_HINT));
+    } else {
+        return Err(when_error(input, INSTANT_HINT));
+    };
+    if system_time_to_nanos(instant).is_none() {
+        return Err(when_error(input, RANGE_HINT));
+    }
+    Ok(instant)
+}
+
 /// Parse a `WHEN` value into an absolute instant.
 ///
 /// Accepts `now`, a compound age (`200ms`, `45s`, `2h`, `1h30m`), an RFC 3339 timestamp
@@ -390,6 +427,10 @@ fn age_unit_seconds(input: &str, unit: &str, count: u64) -> Result<u64> {
 
 /// Parse `@`-prefixed seconds since the Unix epoch, with an optional fraction.
 fn parse_epoch(input: &str, value: &str) -> Result<SystemTime> {
+    parse_epoch_inner(input, value, false)
+}
+
+fn parse_epoch_inner(input: &str, value: &str, check_nanos_range: bool) -> Result<SystemTime> {
     let (seconds, fraction) = match value.split_once('.') {
         Some((seconds, fraction)) => (seconds, fraction),
         None => (value, ""),
@@ -412,13 +453,30 @@ fn parse_epoch(input: &str, value: &str) -> Result<SystemTime> {
         .map_err(|_| when_error(input, "epoch seconds are outside the representable range"))?;
     let nanos = fraction_to_nanos(fraction);
 
+    if check_nanos_range {
+        let total_nanos = u128::from(seconds) * u128::from(NANOS_PER_SEC) + u128::from(nanos);
+        let max_nanos = u128::try_from(i64::MAX).unwrap_or(u128::MAX);
+        if total_nanos > max_nanos {
+            return Err(when_error(input, "instant is outside the representable nanosecond range"));
+        }
+    }
+
     let magnitude = Duration::new(seconds, nanos);
     let instant = if negative {
         UNIX_EPOCH.checked_sub(magnitude)
     } else {
         UNIX_EPOCH.checked_add(magnitude)
     };
-    instant.ok_or_else(|| when_error(input, "epoch seconds are outside the representable range"))
+    instant.ok_or_else(|| {
+        when_error(
+            input,
+            if check_nanos_range {
+                "instant is outside the representable nanosecond range"
+            } else {
+                "epoch seconds are outside the representable range"
+            },
+        )
+    })
 }
 
 /// Interpret fractional digits as nanoseconds, padding or truncating to nine.
@@ -440,12 +498,23 @@ fn fraction_to_nanos(fraction: &str) -> u32 {
 /// database this crate deliberately does not depend on, and guessing UTC would answer a
 /// New York prompt with an instant several hours off without saying so.
 fn parse_timestamp(input: &str, value: &str) -> Result<SystemTime> {
+    parse_timestamp_inner(
+        input,
+        value,
+        "expected a timestamp like `2026-08-10T18:22:31Z`, an age like `2h`, or `now`",
+        false,
+    )
+}
+
+fn parse_timestamp_inner(
+    input: &str,
+    value: &str,
+    format_hint: &str,
+    check_nanos_range: bool,
+) -> Result<SystemTime> {
     let bytes = value.as_bytes();
-    if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return Err(when_error(
-            input,
-            "expected a timestamp like `2026-08-10T18:22:31Z`, an age like `2h`, or `now`",
-        ));
+    if !value.is_ascii() || bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return Err(when_error(input, format_hint));
     }
 
     let year: i64 = parse_field(input, &value[0..4])?;
@@ -483,16 +552,28 @@ fn parse_timestamp(input: &str, value: &str) -> Result<SystemTime> {
     let offset_seconds = parse_offset(input, offset)?;
 
     let days = days_from_civil(year, month, day);
+    let range_hint = if check_nanos_range {
+        "instant is outside the representable nanosecond range"
+    } else {
+        "timestamp is outside the representable range"
+    };
     let seconds = days
         .checked_mul(86_400)
         .and_then(|day_seconds| day_seconds.checked_add(i64::from(hour) * 3_600))
         .and_then(|partial| partial.checked_add(i64::from(minute) * 60))
         .and_then(|partial| partial.checked_add(i64::from(second)))
         .and_then(|utc| utc.checked_sub(offset_seconds))
-        .ok_or_else(|| when_error(input, "timestamp is outside the representable range"))?;
+        .ok_or_else(|| when_error(input, range_hint))?;
 
-    epoch_offset(seconds, nanos)
-        .ok_or_else(|| when_error(input, "timestamp is outside the representable range"))
+    if check_nanos_range {
+        let signed_nanos = i128::from(seconds) * i128::from(NANOS_PER_SEC) + i128::from(nanos);
+        let max_nanos = i128::from(i64::MAX);
+        if !(-max_nanos..=max_nanos).contains(&signed_nanos) {
+            return Err(when_error(input, range_hint));
+        }
+    }
+
+    epoch_offset(seconds, nanos).ok_or_else(|| when_error(input, range_hint))
 }
 
 /// Build an instant from signed epoch seconds plus a nanosecond remainder.
@@ -980,5 +1061,70 @@ mod tests {
             system_time_to_nanos(UNIX_EPOCH - Duration::from_nanos(TICK)),
             Some(-i64::try_from(TICK).expect("fits"))
         );
+    }
+
+    #[test]
+    fn parse_instant_accepts_rfc3339_offsets_and_fractional_epoch_and_rejects_relatives() {
+        let utc = parse_instant("2026-08-10T18:22:31Z").expect("utc");
+        let offset = parse_instant("2026-08-10T10:22:31-08:00").expect("offset");
+        let epoch = parse_instant("@1786386151").expect("epoch");
+        assert_eq!(utc, offset);
+        assert_eq!(utc, epoch);
+        assert!(system_time_to_nanos(utc).is_some());
+
+        // Sub-100ns tick behavior (`@0.000000001`): accepted everywhere; Unix retains 1 ns,
+        // Windows truncates sub-100ns FILETIME ticks toward 0.
+        let tiny = parse_instant("@0.000000001").expect("sub-tick");
+        let tiny_ns = system_time_to_nanos(tiny).expect("representable");
+        #[cfg(not(windows))]
+        assert_eq!(tiny_ns, 1);
+        #[cfg(windows)]
+        assert!(tiny_ns == 0 || tiny_ns == 1);
+
+        // Relative times, "now", empty, and malformed inputs emit instant-specific hints
+        // that never suggest relative ages (`2h`) or `now`.
+        for bad in ["", "   ", "now", "NOW", "2h", "7d", "1h30m", "not-a-time", "2026-08-1é"] {
+            let err = parse_instant(bad).expect_err(&format!("{bad:?} must fail"));
+            let Error::InvalidValue { hint, .. } = err else {
+                panic!("expected InvalidValue for {bad:?}, got {err:?}");
+            };
+            assert!(
+                !hint.contains("2h") && !hint.contains("`now`"),
+                "instant hint must not mention relative syntax for {bad:?}: {hint}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_instant_enforces_uniform_i64_nanos_bounds_across_platforms() {
+        // Signed `i64::MIN` (`@-9223372036.854775808`) is rejected cleanly so no explicit
+        // pin can produce `system_time_to_nanos == None`.
+        assert!(parse_instant("@-9223372036.854775808").is_err());
+        assert!(parse_instant("1677-09-21T00:12:43.145224192Z").is_err());
+
+        // Both signed endpoints within `-i64::MAX..=i64::MAX` survive conversion to nanos.
+        let min_ok = parse_instant("@-9223372036.854775807").expect("min representable");
+        assert!(system_time_to_nanos(min_ok).is_some());
+        let max_ok = parse_instant("@9223372036.854775807").expect("max representable");
+        assert!(system_time_to_nanos(max_ok).is_some());
+
+        // Pre-1677 and post-2262 timestamps emit the identical range error on Unix and Windows.
+        let low = parse_instant("1600-01-01T00:00:00Z").expect_err("pre-1677");
+        let high = parse_instant("2300-01-01T00:00:00Z").expect_err("post-2262");
+        let (
+            Error::InvalidValue { hint: low_hint, .. },
+            Error::InvalidValue { hint: high_hint, .. },
+        ) = (low, high)
+        else {
+            panic!("expected InvalidValue range errors");
+        };
+        assert_eq!(low_hint, high_hint);
+    }
+
+    #[test]
+    fn parse_timestamp_rejects_multibyte_utf8_without_panicking() {
+        // Previously sliced `&value[8..10]` inside the two-byte `é` at bytes 9..11.
+        assert!(parse_when("2026-08-1é", now()).is_err());
+        assert!(parse_instant("2026-08-1é").is_err());
     }
 }

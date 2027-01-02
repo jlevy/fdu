@@ -287,6 +287,7 @@ fn coherent_projections_and_continuations() -> SessionTrace {
                 ReadProjection::Report(ReportRequest {
                     query: crate::query::Query::default(),
                     now: SystemTime::UNIX_EPOCH,
+                    age_reference: None,
                     max_work: 16,
                 }),
                 ReadProjection::Diagnostics,

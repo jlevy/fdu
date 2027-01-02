@@ -1220,6 +1220,13 @@ pub struct ReportRequest {
     ///
     /// Caller-supplied, keeping the projection deterministic.
     pub now: std::time::SystemTime,
+    /// Optional explicit age-reference instant (`Query.now` / `--now`), overriding `now`
+    /// for age calculations and `age_reference_ns`/`age_reference_at` while keeping `now`
+    /// as `provenance.generated_at`.
+    ///
+    /// When `Some`, must be representable as signed `i64` epoch nanoseconds
+    /// ([`crate::query::system_time_to_nanos`]).
+    pub age_reference: Option<std::time::SystemTime>,
     /// Maximum retained-index and maintained-index rows read by the report, inclusive: a
     /// report that needs exactly this many is answered whole, as
     /// [`PageRequest::max_work`] states.
@@ -1233,7 +1240,7 @@ impl ReportRequest {
         now: std::time::SystemTime,
         max_work: u64,
     ) -> Self {
-        Self { query, now, max_work }
+        Self { query, now, age_reference: None, max_work }
     }
 }
 

@@ -104,11 +104,15 @@ epoch nanoseconds, and `age_reference_at` is the same instant as RFC 3339 UTC; b
 null when it cannot be represented.
 When representable, `age_ns = age_reference_ns - time_ns`. Re-rendering a Report never
 samples another clock.
-A one-shot report samples the instant before its walk, so a file written during the walk
-can show a small negative age.
-A watch measures each repaint from that repaint’s own instant, so ages stay current over
-a long session, while the time windows it selects by stay the absolute bounds its
-request resolved when it was built.
+A one-shot report samples the instant before its walk (or uses `--now` / `Query.now`
+when explicitly pinned), so a file written during an unpinned walk can show a small
+negative age. Pinning `--now` / `Query.now` sets `age_reference_ns` and
+`age_reference_at` and resolves relative `--since`/`--before` windows against that
+instant, while `provenance.generated_at` and `provenance.scan_started_at` continue to
+record real wall-clock provenance (or the caller-supplied `generated_at` on
+`OpenedIndex` `ReportProjection`). A watch measures each repaint from that repaint’s own
+instant, so ages stay current over a long session, while the time windows it selects by
+stay the absolute bounds its request resolved when it was built.
 `provenance.generated_at` describes report generation and `provenance.scan_started_at`
 is a conservative lower bound for a later `--since` selection, not a complete change
 log: deletions are not selected, and under `--time modified` neither are files copied or

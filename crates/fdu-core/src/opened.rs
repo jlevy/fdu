@@ -3797,6 +3797,7 @@ mod tests {
                     ..crate::query::Query::default()
                 },
                 now: std::time::SystemTime::UNIX_EPOCH,
+                age_reference: None,
                 max_work: 1_000,
             });
             let response = opened
@@ -5849,6 +5850,7 @@ mod tests {
                         ..crate::query::Query::default()
                     },
                     now: std::time::UNIX_EPOCH,
+                    age_reference: None,
                     max_work: crate::MAX_PAGE_WORK,
                 })],
                 ..crate::ReadRequest::default()
@@ -5879,6 +5881,7 @@ mod tests {
                         ..crate::query::Query::default()
                     },
                     now: std::time::SystemTime::now(),
+                    age_reference: None,
                     max_work: crate::MAX_PAGE_WORK,
                 })],
                 ..crate::ReadRequest::default()
@@ -5939,6 +5942,7 @@ mod tests {
                             ..crate::query::Query::default()
                         },
                         now: std::time::SystemTime::now(),
+                        age_reference: None,
                         max_work,
                     })],
                     ..crate::ReadRequest::default()
@@ -5980,6 +5984,7 @@ mod tests {
                         ..crate::query::Query::default()
                     },
                     now: std::time::SystemTime::now(),
+                    age_reference: None,
                     max_work: crate::MAX_PAGE_WORK,
                 })],
                 ..crate::ReadRequest::default()
@@ -6153,6 +6158,7 @@ mod tests {
                 projections: vec![crate::ReadProjection::Report(crate::ReportRequest {
                     query: query.clone(),
                     now: std::time::UNIX_EPOCH,
+                    age_reference: None,
                     max_work: 1,
                 })],
                 ..crate::ReadRequest::default()
@@ -6178,6 +6184,7 @@ mod tests {
                         ..crate::query::Query::default()
                     },
                     now: std::time::UNIX_EPOCH,
+                    age_reference: None,
                     max_work: 1,
                 })],
                 ..crate::ReadRequest::default()
@@ -8742,6 +8749,81 @@ mod tests {
                     if current.phase == crate::LifecyclePhase::Watching
             )
         })));
+        opened.close().expect("close");
+    }
+
+    #[test]
+    fn opened_report_request_age_reference_separates_ages_from_generated_at_and_validates_bounds() {
+        let root = tempfile::tempdir().expect("temp root");
+        std::fs::write(root.path().join("sample.txt"), b"hello").expect("fixture");
+        let opened = OpenedIndex::open_for_test(
+            root.path(),
+            OpenOptions::default(),
+            Arc::new(TestControls::default()),
+        )
+        .expect("open");
+        wait_until_settled(&opened);
+
+        let generated_at = std::time::UNIX_EPOCH + std::time::Duration::from_hours(500_000);
+        let age_ref = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let query = crate::query::Query {
+            views: vec![crate::query::ViewSpec::Summary, crate::query::ViewSpec::Ages],
+            ..crate::query::Query::default()
+        };
+        let mut request = crate::ReportRequest::new(query.clone(), generated_at, 10_000);
+        request.age_reference = Some(age_ref);
+
+        let batch = opened
+            .read(crate::ReadRequest {
+                projections: vec![crate::ReadProjection::Report(request)],
+                ..crate::ReadRequest::default()
+            })
+            .expect("read");
+        let crate::ProjectionResult::Report(report) = &batch.results[0] else {
+            panic!("expected report result");
+        };
+        assert_eq!(
+            report.age_reference_ns,
+            crate::query::system_time_to_nanos(age_ref),
+            "age_reference overrides age_reference_ns"
+        );
+        assert_eq!(
+            report.provenance.generated_at, generated_at,
+            "provenance.generated_at stays request.now"
+        );
+
+        // Explicit out-of-range `age_reference = Some(...)` is refused even on non-ages
+        // views (`C3`), while `age_reference = None` keeps existing unpinned behavior.
+        let unrepresentable =
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(10_000_000_000);
+        let summary_only = crate::query::Query {
+            views: vec![crate::query::ViewSpec::Summary],
+            ..crate::query::Query::default()
+        };
+        let mut bad_pin = crate::ReportRequest::new(summary_only.clone(), generated_at, 10_000);
+        bad_pin.age_reference = Some(unrepresentable);
+        assert!(
+            matches!(
+                opened.read(crate::ReadRequest {
+                    projections: vec![crate::ReadProjection::Report(bad_pin)],
+                    ..crate::ReadRequest::default()
+                }),
+                Err(Error::InvalidRequest(crate::query::RequestError::InvalidValue { .. }))
+            ),
+            "explicit out-of-range age_reference must be refused on every view"
+        );
+
+        let unpinned = crate::ReportRequest::new(summary_only, unrepresentable, 10_000);
+        let batch = opened
+            .read(crate::ReadRequest {
+                projections: vec![crate::ReadProjection::Report(unpinned)],
+                ..crate::ReadRequest::default()
+            })
+            .expect("unpinned ok");
+        let crate::ProjectionResult::Report(unpinned_report) = &batch.results[0] else {
+            panic!("expected report result");
+        };
+        assert_eq!(unpinned_report.age_reference_ns, None);
         opened.close().expect("close");
     }
 }

@@ -354,7 +354,11 @@ fn report_projection(
 /// statement of what an opened root holds, rather than a second reading of the index this
 /// read already validated against.
 fn read_request(request: &crate::ReportRequest) -> crate::query::Request {
-    crate::query::Request::new(crate::OpenedIndex::basis(), request.query.clone(), request.now)
+    crate::query::Request::new(
+        crate::OpenedIndex::basis(),
+        request.query.clone(),
+        request.age_reference.unwrap_or(request.now),
+    )
 }
 
 fn validate_report(request: &crate::ReportRequest) -> Result<()> {
@@ -367,6 +371,15 @@ fn validate_report(request: &crate::ReportRequest) -> Result<()> {
     let views = request.query.views.len().saturating_add(request.query.omitted_views.len());
     if views > crate::MAX_REPORT_VIEWS {
         return Err(Error::ReportViewLimit { attempted: views, limit: crate::MAX_REPORT_VIEWS });
+    }
+    if let Some(age_reference) = request.age_reference
+        && crate::query::system_time_to_nanos(age_reference).is_none()
+    {
+        return Err(Error::InvalidRequest(crate::query::RequestError::InvalidValue {
+            axis: request.query.axes.now_axis(),
+            value: crate::query::format_rfc3339(age_reference),
+            expected: "an instant within the representable nanosecond range".to_owned(),
+        }));
     }
     // The same rules every other read is held to, applied to what an opened root holds: a
     // `documents` view is refused here rather than answered with zero words, because
@@ -1298,8 +1311,12 @@ mod tests {
             issues: crate::IssueSummary::default(),
         };
         let read = |max_work: u64| {
-            let request =
-                crate::ReportRequest { query: query.clone(), now: std::time::UNIX_EPOCH, max_work };
+            let request = crate::ReportRequest {
+                query: query.clone(),
+                now: std::time::UNIX_EPOCH,
+                age_reference: None,
+                max_work,
+            };
             let mut work = Work::default();
             let result =
                 report_projection(&index, &request, state, None, &mut work).expect("bounded read");
@@ -1369,6 +1386,7 @@ mod tests {
                     ..crate::query::Query::default()
                 },
                 now: std::time::UNIX_EPOCH,
+                age_reference: None,
                 max_work: crate::MAX_PAGE_WORK,
             };
             let mut work = Work::default();
@@ -1418,8 +1436,12 @@ mod tests {
         query: &crate::query::Query,
         max_work: u64,
     ) -> (ProjectionResult, u64) {
-        let request =
-            crate::ReportRequest { query: query.clone(), now: std::time::UNIX_EPOCH, max_work };
+        let request = crate::ReportRequest {
+            query: query.clone(),
+            now: std::time::UNIX_EPOCH,
+            age_reference: None,
+            max_work,
+        };
         let mut work = Work::default();
         let result =
             report_projection(index, &request, crate::IndexState::default(), None, &mut work)

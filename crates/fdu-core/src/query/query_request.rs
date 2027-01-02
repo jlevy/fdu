@@ -27,7 +27,8 @@ use crate::query::query_selection::{
     Bound, IgnoredEntries, Selection, ShareThreshold, SizeMetric, SortKey,
 };
 use crate::query::query_values::{
-    parse_control_budget, parse_control_line_limit, parse_size, parse_when, system_time_to_nanos,
+    parse_control_budget, parse_control_line_limit, parse_instant, parse_size, parse_when,
+    system_time_to_nanos,
 };
 use crate::scan::ScanConfig;
 
@@ -858,6 +859,9 @@ pub struct Request {
     /// out of step with `basis.content`, so that a refusal named a view that caused
     /// nothing. Fixed by the constructor that read the caller's axes.
     origin: Origin,
+    /// Whether this request's `now` instant was explicitly pinned via `ReadSpec.now`, so
+    /// [`Self::validate_delivery`] can refuse `--watch` / `index.watch(...)` uniformly.
+    now_pinned: bool,
 }
 
 /// How a request's analyzers were chosen: what its caller named, and which views implied
@@ -978,6 +982,9 @@ pub struct ReadSpec<'a> {
     pub since: Option<&'a str>,
     /// Exclusive upper bound on the entry's time.
     pub before: Option<&'a str>,
+    /// Optional explicit reference instant (`--now` / `Query.now`) for relative time
+    /// windows and age calculations, as an RFC 3339 timestamp with offset or `@<seconds>`.
+    pub now: Option<&'a str>,
     /// Which clock every time is read from: `changed`, the default, or `modified`.
     pub time: Option<&'a str>,
     /// Entry kinds: a comma list of `file`, `dir`, `symlink`, or `other`.
@@ -1014,6 +1021,7 @@ impl ReadSpec<'_> {
             min_size: None,
             since: None,
             before: None,
+            now: None,
             time: None,
             kinds: None,
             ignored: None,
@@ -1129,7 +1137,7 @@ impl Request {
     /// holds ([`BasisHolder::Supplied`]) rather than naming an analyzer to add, because no
     /// analyzer axis built it.
     pub const fn new(basis: Basis, query: Query, now: SystemTime) -> Self {
-        Self { basis, query, now, origin: Origin::Supplied }
+        Self { basis, query, now, origin: Origin::Supplied, now_pinned: false }
     }
 
     /// The named views whose analyzers [`Self::build`] added to the basis, in the caller's
@@ -1207,11 +1215,12 @@ impl Request {
         holder: BasisHolder,
     ) -> Result<Self, RequestError> {
         let views = parse_views(spec.views, axes)?;
-        let mut query = build_query(basis.content, views, spec, now, axes)?;
+        let (effective_now, now_pinned) = resolve_now(spec.now, now, axes)?;
+        let mut query = build_query(basis.content, views, spec, effective_now, axes)?;
         if spec.ignored.is_none() {
             query.selection.ignored = basis.scope.population;
         }
-        let request = Self::new(basis, query, now);
+        let request = Self { now_pinned, ..Self::new(basis, query, effective_now) };
         request.validate_against(&request.basis, holder)?;
         Ok(request)
     }
@@ -1243,12 +1252,18 @@ impl Request {
         let views = parse_views(spec.read.views, axes)?;
         let implied_by = views.implying();
         let content = named.union(views.implies());
-        let query = build_query(content, views, &spec.read, now, axes)?;
+        let (effective_now, now_pinned) = resolve_now(spec.read.now, now, axes)?;
+        let query = build_query(content, views, &spec.read, effective_now, axes)?;
         let mut scope = parse_scope(spec, axes)?;
         scope.population = query.selection.ignored;
         Ok(Self {
             origin: Origin::Built { named, implied_by },
-            ..Self::new(Basis { root: spec.root.to_path_buf(), scope, content }, query, now)
+            now_pinned,
+            ..Self::new(
+                Basis { root: spec.root.to_path_buf(), scope, content },
+                query,
+                effective_now,
+            )
         })
     }
 
@@ -1341,6 +1356,9 @@ impl Request {
         }
         if delivery.stale_ok {
             return Err(RequestError::WatchCacheOnly);
+        }
+        if self.now_pinned {
+            return Err(RequestError::WatchNow);
         }
         Ok(())
     }
@@ -1599,6 +1617,21 @@ fn parse_views(spec: Option<&str>, axes: &'static AxisNames) -> Result<ViewList,
     })
 }
 
+fn resolve_now(
+    raw: Option<&str>,
+    fallback: SystemTime,
+    axes: &'static AxisNames,
+) -> Result<(SystemTime, bool), RequestError> {
+    match raw {
+        Some(value) => {
+            let pinned =
+                parse_instant(value).map_err(|error| named_refusal(error, axes.now_axis()))?;
+            Ok((pinned, true))
+        }
+        None => Ok((fallback, false)),
+    }
+}
+
 /// The query one read supplies, with its views resolved against the analyzers its basis
 /// holds.
 ///
@@ -1824,6 +1857,8 @@ pub enum RequestError {
     },
     /// A watch was asked to start from a snapshot nothing verifies.
     WatchCacheOnly,
+    /// A watch was asked to pin its reference instant (`--now` / `Query.now`).
+    WatchNow,
     /// A stale answer was asked of a delivery that never reads the snapshot.
     StaleOkCacheOff,
     /// An operation names another root than the retained index it would mutate.
@@ -1971,6 +2006,12 @@ impl RequestError {
                  between the snapshot and the start of the watch; drop {stale_ok}",
                 watch = axes.watch,
                 stale_ok = axes.stale_ok,
+            ),
+            Self::WatchNow => format!(
+                "{now} cannot be used with {watch}: a watch session advances its age reference \
+                 on each repaint; use a one-shot report or drop {now}",
+                now = axes.now_axis(),
+                watch = axes.watch,
             ),
             Self::StaleOkCacheOff => format!(
                 "{stale_ok} answers from the snapshot, which {cache} off never reads; drop one \
@@ -3055,6 +3096,7 @@ mod tests {
                 min_size: Some("1KiB"),
                 since: Some("@1700000000"),
                 before: Some("@1800000000"),
+                now: None,
                 time: Some("modified"),
                 kinds: Some("file,dir"),
                 ignored: Some("include"),
@@ -4448,5 +4490,67 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn read_spec_now_pins_window_and_age_reference_and_refuses_watch() {
+        let fallback = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        let pinned_str = "2026-08-10T18:22:31Z";
+        let pinned = parse_instant(pinned_str).expect("pinned");
+
+        for (axes, expected_axis) in [(&AxisNames::FLAGS, "--now"), (&AxisNames::FIELDS, "now")] {
+            let mut spec = RequestSpec::new(Path::new("."));
+            spec.read.now = Some(pinned_str);
+            spec.read.since = Some("1h");
+            let request = Request::build(&spec, fallback, axes).expect("build pinned");
+            assert_eq!(request.now, pinned);
+            assert_eq!(
+                request.query.selection.window.since,
+                Some(
+                    system_time_to_nanos(pinned - std::time::Duration::from_hours(1))
+                        .expect("since nanos")
+                )
+            );
+
+            let watch_delivery = Delivery {
+                watch: Some(WatchDelivery::default()),
+                ..Delivery::new(CachePolicy::Off, None)
+            };
+            let err = request
+                .validate_delivery(&watch_delivery)
+                .expect_err("pinned now refused on watch");
+            assert_eq!(err, RequestError::WatchNow);
+            assert!(err.message(axes).contains(expected_axis), "{}", err.message(axes));
+
+            // Invalid instant names the surface's axis (`--now` vs `now`).
+            let mut bad = RequestSpec::new(Path::new("."));
+            bad.read.now = Some("2h");
+            let err = Request::build(&bad, fallback, axes).expect_err("relative rejected");
+            assert!(
+                matches!(&err, RequestError::InvalidValue { axis, .. } if *axis == expected_axis),
+                "unexpected error: {err:?}"
+            );
+            assert!(!err.message(axes).contains("`now`"), "{}", err.message(axes));
+
+            // Held read (`Request::read`) also honors `ReadSpec.now` and refuses watch.
+            let held_spec =
+                ReadSpec { now: Some(pinned_str), since: Some("30m"), ..ReadSpec::new() };
+            let held = Request::read(request.basis.clone(), &held_spec, fallback, axes)
+                .expect("held read");
+            assert_eq!(held.now, pinned);
+            assert_eq!(held.validate_delivery(&watch_delivery), Err(RequestError::WatchNow));
+        }
+
+        // Unpinned `Request::new` preserves existing Rust behavior (watch allowed).
+        let unpinned = Request::new(
+            Basis::new(PathBuf::from("."), Scope::default(), AnalysisSet::NONE),
+            Query::default(),
+            pinned,
+        );
+        let watch_delivery = Delivery {
+            watch: Some(WatchDelivery::default()),
+            ..Delivery::new(CachePolicy::Off, None)
+        };
+        assert!(unpinned.validate_delivery(&watch_delivery).is_ok());
     }
 }

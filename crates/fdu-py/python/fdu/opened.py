@@ -1424,6 +1424,7 @@ def _selection_wire(selection: Selection) -> dict[str, object]:
     values.pop("views")
     values.pop("words_per_page")
     values.pop("format")
+    values.pop("now")
     return values
 
 
@@ -1476,6 +1477,7 @@ def _projection_wire(projection: object) -> dict[str, object]:
         views = query.pop("views")
         words_per_page = query.pop("words_per_page")
         format = query.pop("format")
+        now = query.pop("now")
         return {
             "kind": "report",
             "request": {
@@ -1483,6 +1485,7 @@ def _projection_wire(projection: object) -> dict[str, object]:
                 "views": views,
                 "words_per_page": words_per_page,
                 "format": format,
+                "now": now,
                 "generated_at_ns": _epoch_nanos(projection.generated_at),
                 "max_work": projection.max_work,
             },

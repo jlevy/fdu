@@ -42,7 +42,7 @@
 # This file shrinks as the API closes. Extra hunks mean drift; missing hunks mean a gap
 # was fixed and the file should be re-recorded so the change is visible in review.
 
-# 87 sessions differ, and every one of them has a named cause.
+# 89 sessions differ, and every one of them has a named cause.
 #
 #  39  Portable golden spelling of the same fixture path  [portable-golden-pattern]
 #      The CLI golden uses [SCAN_PATH] for the known fixture root, [SEP] for a
@@ -58,7 +58,7 @@
 #      Only the four setter and value pairs the shared report renderer emits, in its
 #      fixed order, are accepted; every other line remains identical.
 #
-#  32  Each surface names its own parameter  [surface-label]
+#  34  Each surface names its own parameter  [surface-label]
 #      There is no --view or --analyze in Python, so its diagnostics name the parameter.
 #      Everything after the label is identical, and that is the part encoding behaviour:
 #      the rule the caller hits is the same rule, proven line by line rather than assumed.
@@ -351,6 +351,17 @@ FAIL [ROOT]/tests/parity/.corpus/cli-axes.tryscript.md
   ✓ Ages Profile the Selection on the Report’s Clock
   ✓ Ages Profile the Selection on the Report’s Clock
   ✓ Ages Profile the Selection on the Report’s Clock
+  ✓ Pinned Reference Time Makes Ages and Windows Deterministic
+  ✓ Pinned Reference Time Makes Ages and Windows Deterministic
+  ✓ Pinned Reference Time Makes Ages and Windows Deterministic
+  ✗ Pinned Reference Time Makes Ages and Windows Deterministic
+@@ -1,1 +1,1 @@
+-fdu: invalid --now "2h": expected an absolute RFC 3339 timestamp like `2026-08-10T18:22:31Z` or `@<seconds>` like `@1786413716`, not a relative time
++fdu: invalid now "2h": expected an absolute RFC 3339 timestamp like `2026-08-10T18:22:31Z` or `@<seconds>` like `@1786413716`, not a relative time
+  ✗ Pinned Reference Time Makes Ages and Windows Deterministic
+@@ -1,1 +1,1 @@
+-fdu: --now cannot be used with --watch: a watch session advances its age reference on each repaint; use a one-shot report or drop --now
++fdu: now cannot be used with watch: a watch session advances its age reference on each repaint; use a one-shot report or drop now
   ✓ Volumes Put the Disk Beside the Tree
   ✓ Volumes Put the Disk Beside the Tree
   ✓ Volumes Put the Disk Beside the Tree
@@ -2154,7 +2165,7 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -  Content    --analyze none|lines|code|words|all|metrics
 -             which file bodies are read beyond what the views imply
 -  Selection  --include, --exclude, --min-size, --kind   which entries are considered
--             --since, --before, --time, --sort, --reverse
+-             --since, --before, --now, --time, --sort, --reverse
 -             --depth, --limit, --breadth, --min-share, --full
 -             --size, --type-mix
 -  View       list,summary,volumes,ages,tree,families,types,extensions,languages,code,

@@ -1114,6 +1114,53 @@ $ fdu --cache off --size apparent --view ages --format jsonl builds
 ? 0
 ```
 
+### Pinned Reference Time Makes Ages and Windows Deterministic
+
+`--now` pins the reference instant used for rendered ages, age bands, and relative
+`--since`/`--before` bounds without moving wall-clock provenance.
+On `builds`, the three 2000 copies read `2h` old against `2000-01-01T02:00:00Z` under
+`--time modified`, while the file touched at run time falls in `future`.
+
+```console
+$ fdu --cache off --size apparent --view ages --time modified --now 2000-01-01T02:00:00Z builds
+      90 B   37.5%  future       1 file
+     150 B   62.5%  1h to 1d     3 files
+! perf: took [PERF_TIME] to walk 4 files (240 B) at [PERF_RATE]; 0 gitignore rules (0 files); content read 0 B; analysis 0 fresh, 0 cached; cold scan
+? 0
+```
+
+```console
+$ fdu --cache off --size apparent --kind dir --include .venv --include node_modules --include target --now 2000-01-01T02:00:00Z --before 1h --time modified --long builds
+      70 B       2h c[SEP]target
+      50 B       2h b[SEP]node_modules
+      30 B       2h a[SEP].venv
+       0 B       2h empty[SEP].venv
+! note: selected 3 of 4 files, 150 B of 240 B
+? 0
+```
+
+```console
+$ fdu --cache off --size apparent --view summary --time modified --now 2000-01-01T02:00:00Z --format jsonl builds
+{"schema": "fdu.report/14", "generator": "fdu 0.8.1", "root": "[SCAN_PATH]", "age_reference_ns": 946692000000000000, "age_reference_at": "2000-01-01T02:00:00.000000000Z", "request": {"scope": {"max_depth": null, "follow_symlinks": false, "one_filesystem": false, "exclude_special": false, "read_controls": true, "population": "include"}, "analyze": [], "size": "apparent", "time": "modified", "sort_metric": null, "views": ["summary"], "omitted_views": []}, "status": {"complete": true, "coverage": {"kind": "complete"}, "errors": [], "errors_omitted": 0}, "selected": {"files": 4, "dirs": 10, "bytes": 240, "allocated": [ALLOCATED]}, "scanned": {"files": 4, "dirs": 10, "bytes": 240, "allocated": [ALLOCATED]}, "provenance": {"source": "cold_scan", "freshness": "fresh", "scan_started_at": "[RFC3339]", "generated_at": "[RFC3339]", "tiers": {"entries": {"source": "scanned", "freshness": "fresh", "observed_at_ns": [MTIME_NS]}, "content": null}}, "ignore_rules": {"limits": {"budget": 4194304, "line_limit": 16384}, "applied": 0, "rules": 0, "refused": 0, "refusals": []}, "analysis": null}
+{"view": "summary", "summary": {"files": 4, "dirs": 10, "bytes": 240, "allocated": [ALLOCATED], "ignored": {"files": 0, "dirs": 0, "bytes": 0, "allocated": 0}, "newest_file_time_ns": [MTIME_NS]}}
+? 0
+```
+
+`--now` accepts only an explicit instant (not a relative age), and `--watch` refuses a
+pinned reference time because each live report uses the current clock.
+
+```console
+$ fdu --cache off --now 2h project
+fdu: invalid --now "2h": expected an absolute RFC 3339 timestamp like `2026-08-10T18:22:31Z` or `@<seconds>` like `@1786413716`, not a relative time
+? 2
+```
+
+```console
+$ fdu --watch --now 2000-01-01T02:00:00Z project
+fdu: --now cannot be used with --watch: a watch session advances its age reference on each repaint; use a one-shot report or drop --now
+? 2
+```
+
 ### Volumes Put the Disk Beside the Tree
 
 `--view volumes` gives each filesystem the report touches three lines: its capacity,
