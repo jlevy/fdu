@@ -1320,33 +1320,68 @@ fn discover_directory(
     let absolute = root.join(&directory.path);
     let dir_dev = if directory.path.as_os_str().is_empty() { root_dev } else { directory.device };
     let policy = crate::scan::ListingPolicy::every_child_stated(scan.one_filesystem);
+    // Capture the queued directory's expectation before `list_directory` so a concurrent
+    // recreation or mutation cannot be overwritten by a vanished-directory retraction.
+    let expected_dir = (!directory.path.as_os_str().is_empty())
+        .then(|| index.read_with(|idx| idx.expectation(&directory.path)))
+        .transpose()?;
     let listing = match crate::scan::list_directory(readers, &absolute, policy, None) {
         Ok(listing) => listing,
-        // Removed or replaced after its parent was listed -- a build cache, an editor's
-        // temporary directory. That is stale frontier work, not an inaccessible boundary:
-        // marking the root inaccessible for it would outlive every later verification
-        // that the path is simply gone. The root itself is never stale work; losing it is
-        // a failure of the whole walk.
-        Err(source)
-            if !directory.path.as_os_str().is_empty()
-                && matches!(
-                    source.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) =>
-        {
-            return Ok(DiscoveryStep::Continue);
-        }
         Err(source) => {
-            let error = Error::io(&absolute, source);
-            publish_discovery_transition(
-                index,
-                journal,
-                DiscoveryTransition::Inaccessible {
-                    issues: vec![crate::Issue::from_error_under(root, &error)],
-                    omitted: 0,
-                },
-            )?;
-            return Ok(DiscoveryStep::Continue);
+            match crate::scan::classify_unopened_directory(&directory.path, &absolute, source, scan)
+            {
+                crate::scan::UnopenedDirectory::KeepError(source) => {
+                    let error = Error::io(&absolute, source);
+                    publish_discovery_transition(
+                        index,
+                        journal,
+                        DiscoveryTransition::Inaccessible {
+                            issues: vec![crate::Issue::from_error_under(root, &error)],
+                            omitted: 0,
+                        },
+                    )?;
+                    return Ok(DiscoveryStep::Continue);
+                }
+                crate::scan::UnopenedDirectory::Vanished => {
+                    let expectation = expected_dir.expect("only non-root directories can vanish");
+                    let op = ObservationOp::if_state(
+                        Op::Remove { path: directory.path.clone() },
+                        expectation,
+                    );
+                    let answer = commit_conditional_discovery(
+                        index,
+                        journal,
+                        &crate::Observation::from_ops(vec![op]),
+                        budget.max_files,
+                    )?;
+                    return Ok(abandon_directory(frontier, answer));
+                }
+                crate::scan::UnopenedDirectory::Replaced { kind, attrs } => {
+                    let expectation =
+                        expected_dir.expect("only non-root directories can be replaced");
+                    let disposition = crate::admission::decide_path(
+                        &directory.path,
+                        kind,
+                        scan.hidden(),
+                        scan.exclude_special,
+                    );
+                    let op = if disposition == crate::admission::Disposition::Retain {
+                        Op::Upsert { path: directory.path.clone(), kind, attrs }
+                    } else {
+                        Op::Remove { path: directory.path.clone() }
+                    };
+                    let answer = commit_conditional_discovery(
+                        index,
+                        journal,
+                        &crate::Observation::from_ops(vec![ObservationOp::if_state(
+                            op,
+                            expectation,
+                        )]),
+                        budget.max_files,
+                    )?;
+                    return Ok(abandon_directory(frontier, answer));
+                }
+            }
         }
     };
     #[cfg(test)]
@@ -1356,6 +1391,7 @@ fn discover_directory(
     let mut discovered = Vec::new();
     let mut issues = Vec::new();
     let mut omitted_issues = 0_u64;
+    let mut dir_control_applied = false;
 
     for item in listing {
         if cancellation.is_cancelled() {
@@ -1408,6 +1444,7 @@ fn discover_directory(
             automount,
             root_dev,
             scan,
+            dir_control_applied,
         ) else {
             continue;
         };
@@ -1417,9 +1454,13 @@ fn discover_directory(
             attrs,
             retained,
             control,
+            control_vanished: _,
             descend,
             control_error,
         } = prepared;
+        if matches!(control, Some(Op::ControlUpsert { .. })) {
+            dir_control_applied = true;
+        }
         if let Some(error) = control_error {
             retain_local_issue(
                 &mut issues,
@@ -1562,6 +1603,31 @@ fn commit_discovery_batch(
     }
     Ok(if outcome.stats.resource_refused > 0 {
         DiscoveryAnswer::Stopped
+    } else {
+        DiscoveryAnswer::Accepted
+    })
+}
+
+/// Commit one conditional discovery correction (vanished directory or local replacement)
+/// under both the terminal `DiscoveryCommit` guard and the shared `max_files` budget.
+fn commit_conditional_discovery(
+    index: &IndexHandle,
+    journal: &journal::JournalWait,
+    observation: &crate::Observation,
+    max_files: Option<u64>,
+) -> Result<DiscoveryAnswer> {
+    let outcome =
+        match index.apply_discovery_bounded(observation, DiscoveryCommit::default(), max_files) {
+            Ok(outcome) => outcome,
+            Err(error) => return discovery_rejection(error),
+        };
+    if outcome.commit.is_some() {
+        journal.notify_commit();
+    }
+    Ok(if outcome.stats.resource_refused > 0 {
+        DiscoveryAnswer::Stopped
+    } else if outcome.stats.stale > 0 {
+        DiscoveryAnswer::Stale
     } else {
         DiscoveryAnswer::Accepted
     })
@@ -8743,5 +8809,177 @@ mod tests {
             )
         })));
         opened.close().expect("close");
+    }
+
+    #[test]
+    fn opened_discovery_enforces_max_files_budget_on_enotdir_replacement() {
+        let root = tempfile::tempdir().expect("temp root");
+        let canonical = root.path().canonicalize().expect("canonical");
+        std::fs::write(canonical.join("a-keep.txt"), b"one").expect("existing file");
+        std::fs::create_dir(canonical.join("z-dir")).expect("queued dir");
+        let z_abs = canonical.join("z-dir");
+
+        let hook = crate::scan::install_walk_hook(&canonical, move |point| {
+            if let crate::scan::WalkHookPoint::DirectoryOpen(path) = point
+                && path == z_abs
+                && z_abs.is_dir()
+            {
+                std::fs::remove_dir(&z_abs).expect("remove dir");
+                std::fs::write(&z_abs, b"second-file").expect("replace with 2nd file");
+            }
+            None
+        });
+        let options = OpenOptions {
+            budget: DiscoveryBudget { max_files: Some(1) },
+            ..OpenOptions::default()
+        };
+        let opened =
+            OpenedIndex::open_for_test(&canonical, options, Arc::new(TestControls::default()))
+                .expect("open");
+        let state = wait_until_settled(&opened);
+        drop(hook);
+
+        assert_eq!(state.phase, crate::LifecyclePhase::Stopped);
+        assert_eq!(state.coverage, crate::Coverage::Partial(crate::CoverageReason::Budget));
+        let total = opened.state.index.read_with(crate::Index::total).expect("total");
+        assert_eq!(total.files, 1, "replacement file must respect budget.max_files");
+        opened.close().expect("close");
+    }
+
+    #[test]
+    fn opened_discovery_conditional_retraction_preserves_concurrent_recreation() {
+        let root = tempfile::tempdir().expect("temp root");
+        let canonical = root.path().canonicalize().expect("canonical");
+        std::fs::create_dir(canonical.join("race")).expect("queued dir");
+        let race_abs = canonical.join("race");
+
+        let entered = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let resume = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let entered_hook = Arc::clone(&entered);
+        let resume_hook = Arc::clone(&resume);
+
+        let r = race_abs.clone();
+        let hook = crate::scan::install_walk_hook(&canonical, move |point| {
+            if let crate::scan::WalkHookPoint::DirectoryOpen(path) = point
+                && path == r
+            {
+                // Signal the test thread once `expected_dir` was captured and we are
+                // inside `list_directory`; wait for the concurrent refresh to recreate
+                // `race` as a file, then return `NotFound` to force a stale retraction.
+                let (lock, cv) = &*entered_hook;
+                *lock.lock().expect("entered") = true;
+                cv.notify_all();
+                let (rlock, rcv) = &*resume_hook;
+                let mut ready = rlock.lock().expect("resume");
+                while !*ready {
+                    ready = rcv.wait(ready).expect("wait");
+                }
+                return Some(std::io::Error::from(std::io::ErrorKind::NotFound));
+            }
+            None
+        });
+
+        let opened = OpenedIndex::open_for_test(
+            &canonical,
+            OpenOptions::default(),
+            Arc::new(TestControls::default()),
+        )
+        .expect("open");
+        {
+            let (lock, cv) = &*entered;
+            let mut started = lock.lock().expect("entered");
+            while !*started {
+                started = cv.wait(started).expect("wait entered");
+            }
+        }
+        // Recreate `race` on disk as a regular file and commit via refresh so its
+        // generation/revision advances past the expectation discovery captured.
+        std::fs::remove_dir(&race_abs).expect("remove dir");
+        std::fs::write(&race_abs, b"concurrent-recreation").expect("write recreated file");
+        let refreshed = opened.refresh(&[PathBuf::from("race")]).expect("refresh");
+        assert_eq!(refreshed.work.stale, 0);
+
+        {
+            let (rlock, rcv) = &*resume;
+            *rlock.lock().expect("resume") = true;
+            rcv.notify_all();
+        }
+        let state = wait_until_settled(&opened);
+        drop(hook);
+
+        assert_eq!(state.phase, crate::LifecyclePhase::Ready);
+
+        assert_eq!(state.coverage, crate::Coverage::Complete);
+        let attrs =
+            opened.state.index.attrs(Path::new("race")).expect("attrs").expect(
+                "concurrently refreshed entry must not be deleted by stale vanish retraction",
+            );
+        assert_eq!(attrs.size, b"concurrent-recreation".len() as u64);
+        opened.close().expect("close");
+    }
+
+    #[test]
+    fn opened_discovery_marks_ancestor_enotdir_inaccessible_and_omits_vanished_gitignore() {
+        // Ancestor ENOTDIR -> Inaccessible (partial).
+        {
+            let root = tempfile::tempdir().expect("temp root");
+            let canonical = root.path().canonicalize().expect("canonical");
+            std::fs::create_dir_all(canonical.join("parent/sub")).expect("parent/sub");
+            let p = canonical.join("parent");
+            let s = canonical.join("parent/sub");
+            let hook = crate::scan::install_walk_hook(&canonical, move |point| {
+                if let crate::scan::WalkHookPoint::DirectoryOpen(path) = point
+                    && path == s
+                    && p.is_dir()
+                {
+                    std::fs::remove_dir_all(&p).expect("rm parent");
+                    std::fs::write(&p, b"file").expect("replace parent");
+                }
+                None
+            });
+            let opened = OpenedIndex::open_for_test(
+                &canonical,
+                OpenOptions::default(),
+                Arc::new(TestControls::default()),
+            )
+            .expect("open");
+            let state = wait_until_settled(&opened);
+            drop(hook);
+            assert_eq!(state.phase, crate::LifecyclePhase::Ready);
+            assert!(
+                matches!(state.coverage, crate::Coverage::Partial(_)),
+                "ancestor ENOTDIR must mark opened root partial: {state:?}"
+            );
+            opened.close().expect("close");
+        }
+
+        // Exact `.gitignore` vanishes at ControlOpen -> Complete, zero phantom entry.
+        {
+            let root = tempfile::tempdir().expect("temp root");
+            let canonical = root.path().canonicalize().expect("canonical");
+            std::fs::write(canonical.join(".gitignore"), b"*.log\n").expect("gitignore");
+            std::fs::write(canonical.join("a.log"), b"log").expect("log");
+            let g = canonical.join(".gitignore");
+            let hook = crate::scan::install_walk_hook(&canonical, move |point| {
+                if let crate::scan::WalkHookPoint::ControlOpen(path) = point
+                    && path == g
+                {
+                    let _ = std::fs::remove_file(path);
+                }
+                None
+            });
+            let opened = OpenedIndex::open_for_test(
+                &canonical,
+                OpenOptions::default(),
+                Arc::new(TestControls::default()),
+            )
+            .expect("open");
+            let state = wait_until_settled(&opened);
+            drop(hook);
+            assert_eq!(state.phase, crate::LifecyclePhase::Ready);
+            assert_eq!(state.coverage, crate::Coverage::Complete);
+            assert!(opened.state.index.attrs(Path::new(".gitignore")).expect("attrs").is_none());
+            opened.close().expect("close");
+        }
     }
 }
