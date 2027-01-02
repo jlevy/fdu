@@ -988,6 +988,12 @@ impl PortablePath {
         crate::path_identity::decode_portable_path(self)
     }
 
+    /// Derive the canonical portable form of a relative native [`Path`].
+    #[must_use]
+    pub fn from_native_path(path: &Path) -> Self {
+        crate::path_identity::portable_path(path)
+    }
+
     /// The canonical POSIX-relative form, for transport and ordering only.
     pub fn as_str(&self) -> &str {
         &self.0
@@ -1043,6 +1049,15 @@ impl EntryPath {
         Self::Native(path.into())
     }
 
+    /// Validate that this relative path does not escape the root, without allocating for
+    /// already-validated [`PortablePath`] inputs.
+    pub(crate) fn validate_relative(&self) -> Result<()> {
+        match self {
+            Self::Portable(_) => Ok(()),
+            Self::Native(path) => crate::scan::normalize_subtree(path).map(|_| ()),
+        }
+    }
+
     /// Resolve to a normalized relative native path inside the root.
     pub(crate) fn to_native_normalized(&self) -> Result<PathBuf> {
         match self {
@@ -1094,6 +1109,20 @@ impl From<&Path> for EntryPath {
 impl std::borrow::Borrow<str> for PortablePath {
     fn borrow(&self) -> &str {
         &self.0
+    }
+}
+
+impl AsRef<str> for PortablePath {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::str::FromStr for PortablePath {
+    type Err = Error;
+
+    fn from_str(input: &str) -> Result<Self> {
+        Self::parse(input)
     }
 }
 
@@ -1208,13 +1237,14 @@ pub enum ContinuePolicy {
 ///
 /// Non-exhaustive, so a later projection, such as a lookup of many paths, is an additive
 /// change: a match outside this crate carries a wildcard arm, and every variant is still
-/// built as written. [`Self::Lookup`], [`Self::LookupMany`], [`Self::Tree`], and
-/// [`Self::Continue`] are non-exhaustive too, so a field one gains later is an additive
-/// change: code outside the engine builds them with [`Self::lookup`],
-/// [`Self::lookup_many`], [`Self::tree`], [`Self::continue_from`], and
-/// [`Self::continue_with_policy`], and matches them with `..`. A later field is set
-/// through a new constructor that takes it: outside this crate a built variant's field is
-/// reached only through a pattern (`if let … = &mut`), never assigned by name.
+/// built as written. [`Self::Lookup`], [`Self::LookupMany`], [`Self::RollUp`],
+/// [`Self::Tree`], and [`Self::Continue`] are non-exhaustive too, so a field one gains
+/// later, such as a tree page's row shape, is an additive change: code outside the engine
+/// builds them with [`Self::lookup`], [`Self::lookup_many`], [`Self::rollup`],
+/// [`Self::tree`], [`Self::continue_from`], and [`Self::continue_with_policy`], and
+/// matches them with `..`. A later field is set through a new constructor that takes it:
+/// outside this crate a built variant's field is reached only through a pattern
+/// (`if let … = &mut`), never assigned by name.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 #[allow(clippy::large_enum_variant)]
@@ -2296,81 +2326,16 @@ impl Impact {
     /// pruning prior `changed_paths` and `ancestor_paths` superseded by later removals,
     /// and preserving affected [`Self::domains`] even on overflow.
     pub fn merge(&mut self, other: &Self) {
-        let mut domains: std::collections::BTreeSet<ImpactDomain> =
-            self.domains.iter().copied().collect();
-        domains.extend(other.domains.iter().copied());
-        self.domains = domains.into_iter().collect();
-
         if self.all_dirty || other.all_dirty {
+            let mut mask = impact_domains_mask(&self.domains);
+            mask |= impact_domains_mask(&other.domains);
+            self.domains = impact_domains_from_mask(mask);
             self.escalate_all_dirty();
             return;
         }
-
-        let mut removed: std::collections::BTreeSet<PortablePath> =
-            std::mem::take(&mut self.removed_subtrees).into_iter().collect();
-        let mut changed: std::collections::BTreeSet<PortablePath> =
-            std::mem::take(&mut self.changed_paths).into_iter().collect();
-        let mut ancestors: std::collections::BTreeSet<PortablePath> =
-            std::mem::take(&mut self.ancestor_paths).into_iter().collect();
-
-        // 1. Apply later prefix tombstones first: collapse into `removed` and prune any
-        //    earlier `changed` or `ancestors` entries wiped out by the later removal.
-        for subtree in &other.removed_subtrees {
-            insert_collapsed_removed_subtree(&mut removed, subtree.clone());
-            if removed.len() > MAX_REMOVED_SUBTREES {
-                self.escalate_all_dirty();
-                return;
-            }
-            prune_covered_by_prefix(&mut changed, subtree);
-            prune_covered_by_prefix(&mut ancestors, subtree);
-        }
-
-        // 2. Apply later exact changes. Do not clear `removed`: an earlier or same-commit
-        //    tombstone must still run before the consumer upserts the recreated path.
-        for path in &other.changed_paths {
-            ancestors.remove(path);
-            changed.insert(path.clone());
-            if changed.len() > MAX_CHANGED_PATHS {
-                self.escalate_all_dirty();
-                return;
-            }
-        }
-
-        // 3. Apply later aggregate-only ancestors not already covered by exact changes or
-        //    still dead beneath a prefix tombstone (a recreated directory is always listed
-        //    in `changed`).
-        for path in &other.ancestor_paths {
-            if !changed.contains(path) && !is_covered_by_removed(&removed, path.as_str()) {
-                ancestors.insert(path.clone());
-                if ancestors.len() > MAX_ANCESTOR_PATHS {
-                    self.escalate_all_dirty();
-                    return;
-                }
-            }
-        }
-
-        self.removed_subtrees = removed.into_iter().collect();
-        self.changed_paths = changed.into_iter().collect();
-        self.ancestor_paths = ancestors.into_iter().collect();
-    }
-
-    /// Explicit conservative conversion for callers migrating off legacy `dirty_paths`.
-    ///
-    /// Returns `None` (equivalent to `all_dirty`) whenever [`Self::all_dirty`] is set,
-    /// [`Self::removed_subtrees`] is non-empty (because a flat path list cannot express
-    /// subtree tombstones safely), or the combined unique paths exceed 256.
-    pub fn to_legacy_dirty_paths(&self) -> Option<Vec<PortablePath>> {
-        if self.all_dirty || !self.removed_subtrees.is_empty() {
-            return None;
-        }
-        let mut combined = std::collections::BTreeSet::new();
-        for path in self.changed_paths.iter().chain(self.ancestor_paths.iter()) {
-            combined.insert(path.clone());
-            if combined.len() > 256 {
-                return None;
-            }
-        }
-        Some(combined.into_iter().collect())
+        let mut accumulator = ImpactAccumulator::from_impact(std::mem::take(self));
+        accumulator.fold(other);
+        *self = accumulator.finish();
     }
 
     /// Whether `path` equals `prefix` or lies strictly beneath `prefix` in canonical
@@ -2396,48 +2361,202 @@ impl Impact {
     }
 }
 
+pub(crate) const fn impact_domain_bit(domain: ImpactDomain) -> u8 {
+    match domain {
+        ImpactDomain::Topology => 1 << 0,
+        ImpactDomain::Metadata => 1 << 1,
+        ImpactDomain::Classification => 1 << 2,
+        ImpactDomain::Aggregates => 1 << 3,
+        ImpactDomain::Content => 1 << 4,
+        ImpactDomain::State => 1 << 5,
+    }
+}
+
+pub(crate) fn impact_domains_mask(domains: &[ImpactDomain]) -> u8 {
+    let mut mask = 0_u8;
+    for &domain in domains {
+        mask |= impact_domain_bit(domain);
+    }
+    mask
+}
+
+pub(crate) fn impact_domains_from_mask(mask: u8) -> Vec<ImpactDomain> {
+    let mut out = Vec::with_capacity(mask.count_ones() as usize);
+    for domain in [
+        ImpactDomain::Topology,
+        ImpactDomain::Metadata,
+        ImpactDomain::Classification,
+        ImpactDomain::Aggregates,
+        ImpactDomain::Content,
+        ImpactDomain::State,
+    ] {
+        if mask & impact_domain_bit(domain) != 0 {
+            out.push(domain);
+        }
+    }
+    out
+}
+
+/// Single-pass impact folder that keeps persistent `BTreeSet`s and a `u8` domain bitmask
+/// across an entire journal range, avoiding per-commit `Vec` <-> `BTreeSet` rebuilds.
+#[derive(Default)]
+pub(crate) struct ImpactAccumulator {
+    domains: u8,
+    removed: std::collections::BTreeSet<PortablePath>,
+    changed: std::collections::BTreeSet<PortablePath>,
+    ancestors: std::collections::BTreeSet<PortablePath>,
+    all_dirty: bool,
+}
+
+impl ImpactAccumulator {
+    fn from_impact(impact: Impact) -> Self {
+        let domains = impact_domains_mask(&impact.domains);
+        if impact.all_dirty {
+            return Self { domains, all_dirty: true, ..Self::default() };
+        }
+        Self {
+            domains,
+            removed: impact.removed_subtrees.into_iter().collect(),
+            changed: impact.changed_paths.into_iter().collect(),
+            ancestors: impact.ancestor_paths.into_iter().collect(),
+            all_dirty: false,
+        }
+    }
+
+    pub(crate) fn fold(&mut self, other: &Impact) {
+        self.domains |= impact_domains_mask(&other.domains);
+        if self.all_dirty || other.all_dirty {
+            self.escalate_all_dirty();
+            return;
+        }
+
+        // 1. Apply later prefix tombstones first: collapse all of `other.removed_subtrees`
+        //    into `self.removed` before checking `MAX_REMOVED_SUBTREES` so a later parent
+        //    tombstone collapses earlier children before overflow (`A4`), and prune any
+        //    earlier `changed` or `ancestors` entries wiped out by the later removal.
+        for subtree in &other.removed_subtrees {
+            let _ = insert_collapsed_removed_subtree(&mut self.removed, subtree);
+            prune_covered_by_prefix(&mut self.changed, subtree);
+            prune_covered_by_prefix(&mut self.ancestors, subtree);
+        }
+        if self.removed.len() > MAX_REMOVED_SUBTREES {
+            self.escalate_all_dirty();
+            return;
+        }
+
+        // 2. Apply later exact changes. Do not clear `removed`: an earlier or same-commit
+        //    tombstone must still run before the consumer upserts the recreated path.
+        for path in &other.changed_paths {
+            self.ancestors.remove(path);
+            if !self.changed.contains(path) {
+                self.changed.insert(path.clone());
+                if self.changed.len() > MAX_CHANGED_PATHS {
+                    self.escalate_all_dirty();
+                    return;
+                }
+            }
+        }
+
+        // 3. Apply later aggregate-only ancestors not already covered by exact changes or
+        //    still dead beneath a prefix tombstone (a recreated directory is always listed
+        //    in `changed`).
+        for path in &other.ancestor_paths {
+            if !self.changed.contains(path)
+                && !self.ancestors.contains(path)
+                && !is_covered_by_removed(&self.removed, path.as_str())
+            {
+                self.ancestors.insert(path.clone());
+                if self.ancestors.len() > MAX_ANCESTOR_PATHS {
+                    self.escalate_all_dirty();
+                    return;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn finish(self) -> Impact {
+        if self.all_dirty {
+            Impact {
+                domains: impact_domains_from_mask(self.domains),
+                removed_subtrees: Vec::new(),
+                changed_paths: Vec::new(),
+                ancestor_paths: Vec::new(),
+                all_dirty: true,
+            }
+        } else {
+            Impact {
+                domains: impact_domains_from_mask(self.domains),
+                removed_subtrees: self.removed.into_iter().collect(),
+                changed_paths: self.changed.into_iter().collect(),
+                ancestor_paths: self.ancestors.into_iter().collect(),
+                all_dirty: false,
+            }
+        }
+    }
+
+    fn escalate_all_dirty(&mut self) {
+        self.all_dirty = true;
+        self.removed.clear();
+        self.changed.clear();
+        self.ancestors.clear();
+    }
+}
+
+fn prefix_range_bounds(text: &str) -> (String, String) {
+    let mut lower = String::with_capacity(text.len() + 1);
+    lower.push_str(text);
+    lower.push('/');
+    let mut upper = String::with_capacity(text.len() + 1);
+    upper.push_str(text);
+    upper.push('0');
+    (lower, upper)
+}
+
 /// Insert `candidate` into a prefix-collapsed set of removed subtree roots.
 ///
-/// If an existing entry already covers `candidate`, nothing changes. Otherwise any
-/// stricter descendants already in `removed` are removed before inserting `candidate`.
+/// Returns `false` without allocating when an existing entry already covers `candidate`.
+/// Otherwise removes any stricter descendants already in `removed`, inserts `candidate`,
+/// and returns `true`.
 pub(crate) fn insert_collapsed_removed_subtree(
     removed: &mut std::collections::BTreeSet<PortablePath>,
-    candidate: PortablePath,
-) {
+    candidate: &PortablePath,
+) -> bool {
     let text = candidate.as_str();
     if removed.contains("") {
-        return;
+        return false;
     }
     if text.is_empty() {
         removed.clear();
-        removed.insert(candidate);
-        return;
+        removed.insert(PortablePath::new(String::new()));
+        return true;
     }
     // Check every ancestor prefix (and exact match) without allocating.
-    let mut end = 0;
-    for segment in text.split('/') {
-        if end > 0 {
-            end += 1;
+    if !removed.is_empty() {
+        let mut end = 0;
+        for segment in text.split('/') {
+            if end > 0 {
+                end += 1;
+            }
+            end += segment.len();
+            if removed.contains(&text[..end]) {
+                return false;
+            }
         }
-        end += segment.len();
-        if removed.contains(&text[..end]) {
-            return;
+        // Remove any existing stricter descendants strictly inside `[text/, text0)`.
+        let (lower, upper) = prefix_range_bounds(text);
+        let covered: Vec<PortablePath> = removed
+            .range::<str, _>((
+                std::ops::Bound::Included(lower.as_str()),
+                std::ops::Bound::Excluded(upper.as_str()),
+            ))
+            .cloned()
+            .collect();
+        for descendant in covered {
+            removed.remove(&descendant);
         }
     }
-    // Remove any existing stricter descendants strictly inside `[text/, text0)`.
-    let lower = format!("{text}/");
-    let upper = format!("{text}0");
-    let covered: Vec<PortablePath> = removed
-        .range::<str, _>((
-            std::ops::Bound::Included(lower.as_str()),
-            std::ops::Bound::Excluded(upper.as_str()),
-        ))
-        .cloned()
-        .collect();
-    for descendant in covered {
-        removed.remove(&descendant);
-    }
-    removed.insert(candidate);
+    removed.insert(candidate.clone());
+    true
 }
 
 /// Whether `candidate` equals or lies beneath any prefix in `removed`.
@@ -2472,14 +2591,19 @@ pub(crate) fn prune_covered_by_prefix(
     set: &mut std::collections::BTreeSet<PortablePath>,
     prefix: &PortablePath,
 ) {
+    if set.is_empty() {
+        return;
+    }
     let text = prefix.as_str();
     if text.is_empty() {
         set.clear();
         return;
     }
     set.remove(text);
-    let lower = format!("{text}/");
-    let upper = format!("{text}0");
+    if set.is_empty() {
+        return;
+    }
+    let (lower, upper) = prefix_range_bounds(text);
     let covered: Vec<PortablePath> = set
         .range::<str, _>((
             std::ops::Bound::Included(lower.as_str()),

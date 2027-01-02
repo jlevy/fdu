@@ -39,6 +39,7 @@ pub use query_report::{
 pub(crate) use query_report::{
     SummaryPart, measures_subtrees_view, read_indexes, read_indexes_with_row_measures,
     report_in_shaped_view, report_summary, scope_entry_count_view, summary_totals_fit,
+    unfiltered_summary,
 };
 pub use query_request::{
     Basis, BasisHolder, Delivery, NamedRoot, ReadSpec, Request, RequestDefaults, RequestError,
@@ -49,8 +50,8 @@ pub use query_request::{
 pub(crate) use query_request::{Rejection, RootAliases};
 pub use query_selection::{
     Bound, Candidate, CompiledFilter, DirectoryMetricBasis, ExtensionLevel, Filter,
-    FilterEvaluationMode, IgnoredEntries, NameIdentity, NamePredicate, PortablePathPrefix,
-    Selection, ShareThreshold, SizeMetric, SortKey, SubtreeScope, TimeWindow,
+    FilterEvaluationMode, IgnoredEntries, NameIdentity, NamePredicate, Selection, ShareThreshold,
+    SizeMetric, SortKey, SubtreeScope, TimeWindow,
 };
 pub use query_status::{ReportProvenance, StatusIssue, TierProvenance, TierState, TreeStatus};
 pub(crate) use query_subtrees::{SubtreeValues, measure as measure_subtrees};

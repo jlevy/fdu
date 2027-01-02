@@ -94,6 +94,9 @@ pub(crate) fn measure(
     identity: NameIdentity,
     start: (EntryId, PathBuf),
 ) -> BTreeMap<EntryId, SubtreeValues> {
+    if start.0 != EntryId::ROOT && filter.has_excluded_ancestor_or_self_native(&start.1) {
+        return BTreeMap::new();
+    }
     let coverage_complete = index.state().coverage == Coverage::Complete;
     let boundary = index.scope().max_depth;
     let ignored_mode = filter.filter().ignored;

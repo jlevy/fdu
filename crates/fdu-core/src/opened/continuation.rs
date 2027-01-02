@@ -110,6 +110,7 @@ impl ContinuationTable {
     /// The outer error ends the whole read: the root closed, or no identifier is left. The
     /// inner refusal belongs to the one page whose record is too large, and every other
     /// projection in the read still answers.
+    #[cfg(test)]
     pub(super) fn insert(
         &mut self,
         session: SessionId,
@@ -118,25 +119,46 @@ impl ContinuationTable {
         if self.closed {
             return Err(Error::OpenedIndexClosed);
         }
-        let retained_bytes = record.retained_bytes();
-        if retained_bytes > crate::MAX_CONTINUATION_RECORD_BYTES {
-            return Ok(Err(ProjectionRefusal::ContinuationRecordLimit {
-                attempted: retained_bytes,
-                limit: crate::MAX_CONTINUATION_RECORD_BYTES,
-            }));
+        if let Err(refusal) = record.validate_retained_bytes() {
+            return Ok(Err(refusal));
         }
-        let ordinal = self.next;
-        self.next = self.next.checked_add(1).ok_or(Error::ContinuationIdentityExhausted)?;
-        // At or above the bound, not exactly at it: a check for equality stops firing for
-        // good the first time anything overshoots, and then the table grows by one record
-        // per page with nothing left to bound it.
-        while self.records.len() >= MAX_CONTINUATIONS {
-            let evicted = self.order.pop_front().expect("a full table has an oldest record");
-            self.records.remove(&evicted);
+        let ids = self.commit_staged(session, vec![record])?;
+        Ok(Ok(ids[0]))
+    }
+
+    /// Atomically commit all validated continuations staged during one read, checking close
+    /// state and ordinal space before mutating or evicting any existing record (`B1`).
+    pub(super) fn commit_staged(
+        &mut self,
+        session: SessionId,
+        staged: Vec<ContinuationRecord>,
+    ) -> Result<Vec<ContinuationId>> {
+        if self.closed {
+            return Err(Error::OpenedIndexClosed);
         }
-        self.records.insert(ordinal, record);
-        self.order.push_back(ordinal);
-        Ok(Ok(ContinuationId { session, ordinal }))
+        if staged.is_empty() {
+            return Ok(Vec::new());
+        }
+        let count =
+            u64::try_from(staged.len()).map_err(|_| Error::ContinuationIdentityExhausted)?;
+        let _ = self.next.checked_add(count).ok_or(Error::ContinuationIdentityExhausted)?;
+        let mut ids = Vec::with_capacity(staged.len());
+        for record in staged {
+            debug_assert!(record.validate_retained_bytes().is_ok());
+            let ordinal = self.next;
+            self.next += 1;
+            // At or above the bound, not exactly at it: a check for equality stops firing
+            // for good the first time anything overshoots, and then the table grows by one
+            // record per page with nothing left to bound it.
+            while self.records.len() >= MAX_CONTINUATIONS {
+                let evicted = self.order.pop_front().expect("a full table has an oldest record");
+                self.records.remove(&evicted);
+            }
+            self.records.insert(ordinal, record);
+            self.order.push_back(ordinal);
+            ids.push(ContinuationId { session, ordinal });
+        }
+        Ok(ids)
     }
 
     /// Take a record to resume its page, or say why this one page cannot resume.
@@ -185,14 +207,6 @@ impl ContinuationTable {
         self.order.push_front(continuation.ordinal);
     }
 
-    /// Drop a continuation that was inserted earlier in a multi-projection read whose later
-    /// projection failed, so a failed read leaves no leaked token behind.
-    pub(super) fn remove_inserted(&mut self, continuation: ContinuationId) {
-        if self.records.remove(&continuation.ordinal).is_some() {
-            self.order.retain(|ordinal| *ordinal != continuation.ordinal);
-        }
-    }
-
     /// Drop every record and refuse new ones, as part of shutdown.
     pub(super) fn close(&mut self) {
         self.closed = true;
@@ -208,6 +222,17 @@ impl ContinuationTable {
 }
 
 impl ContinuationRecord {
+    pub(super) fn validate_retained_bytes(&self) -> std::result::Result<(), ProjectionRefusal> {
+        let retained_bytes = self.retained_bytes();
+        if retained_bytes > crate::MAX_CONTINUATION_RECORD_BYTES {
+            return Err(ProjectionRefusal::ContinuationRecordLimit {
+                attempted: retained_bytes,
+                limit: crate::MAX_CONTINUATION_RECORD_BYTES,
+            });
+        }
+        Ok(())
+    }
+
     fn retained_bytes(&self) -> usize {
         let kind = match &self.kind {
             ContinuationKind::Tree { path, next, .. } => path

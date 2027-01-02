@@ -110,6 +110,5 @@ poll: opened.ChangePoll = live.changes(
 obs: opened.ObservationState = poll.state.observation
 head: opened.EngineVersion = poll.head_version
 ext_level: fdu.ExtensionLevel = fdu.ExtensionLevel.LOGICAL
-prefix: fdu.PortablePathPrefix = fdu.PortablePathPrefix.parse("src")
-print(poll.state.phase, obs.kind, head.sequence, projection_bound, lookup_bound, ext_level, prefix)
+print(poll.state.phase, obs.kind, head.sequence, projection_bound, lookup_bound, ext_level)
 live.close()

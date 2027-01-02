@@ -39,6 +39,7 @@ from ._models import (
     Report,
     RollUp,
     ScanOptions,
+    Selection,
     SnapshotClear,
     SortKey,
     Status,
@@ -230,8 +231,10 @@ class PortablePath(str):
         raw = cast(object, value)
         if not isinstance(raw, str):
             raise TypeError("PortablePath requires a str")
+        if type(raw) is cls:
+            return cast(PortablePath, raw)
         if isinstance(raw, PortablePath):
-            return raw
+            return super().__new__(cls, raw)
         try:
             canonical = _native.parse_portable_path(raw)
         except ValueError as error:
@@ -244,6 +247,14 @@ class PortablePath(str):
 
         return cls(value)
 
+    def to_native_path(self) -> Path:
+        """Decode this canonical portable path to its unique native relative ``Path``."""
+
+        try:
+            return Path(_native.decode_portable_path(str(self)))
+        except ValueError as error:
+            raise InvalidArgumentError(str(error)) from error
+
     @classmethod
     def _from_native(cls, value: str) -> PortablePath:
         """Wrap a canonical portable path already produced by ``fdu-core``."""
@@ -252,33 +263,6 @@ class PortablePath(str):
 
     def __repr__(self) -> str:
         return f"PortablePath({super().__repr__()})"
-
-
-class PortablePathPrefix(str):
-    """Validated canonical lexical prefix over portable paths."""
-
-    __slots__ = ()
-
-    def __new__(cls, value: str) -> PortablePathPrefix:
-        raw = cast(object, value)
-        if not isinstance(raw, str):
-            raise TypeError("PortablePathPrefix requires a str")
-        if isinstance(raw, PortablePathPrefix):
-            return raw
-        try:
-            canonical = _native.parse_portable_path_prefix(raw)
-        except ValueError as error:
-            raise InvalidArgumentError(str(error)) from error
-        return super().__new__(cls, canonical)
-
-    @classmethod
-    def parse(cls, value: str) -> PortablePathPrefix:
-        """Validate and construct a canonical ``PortablePathPrefix``."""
-
-        return cls(value)
-
-    def __repr__(self) -> str:
-        return f"PortablePathPrefix({super().__repr__()})"
 
 
 class FilesystemError(OSError, FduError):
@@ -373,12 +357,7 @@ def _filter_wire_fields(filt: Filter) -> dict[str, object]:
         "ignored": filt.ignored.value if filt.ignored is not None else None,
         "subtree": _entry_path_dict(filt.subtree.path) if filt.subtree is not None else None,
         "subtree_include_self": filt.subtree.include_self if filt.subtree is not None else False,
-        "path_prefix": str(filt.path_prefix) if filt.path_prefix is not None else None,
-        "directory_metrics": (
-            DirectoryMetricBasis(filt.directory_metrics).value
-            if filt.directory_metrics is not None
-            else None
-        ),
+        "directory_metrics": DirectoryMetricBasis(filt.directory_metrics).value,
         "ancestor_names": list(filt.ancestor_names),
         "logical_extensions": logical,
         "terminal_extensions": terminal,
@@ -400,17 +379,11 @@ def _call(function: Any, /, *args: object, **kwargs: object) -> Any:
         raise FduError(str(error)) from error
 
 
-def _query_kwargs(query: Query) -> dict[str, object]:
-    selection = query.selection
+def _selection_wire_dict(selection: Selection) -> dict[str, object]:
     filt = selection.effective_filter()
-    kwargs = _filter_wire_fields(filt)
-    kwargs.update(
+    wire = _filter_wire_fields(filt)
+    wire.update(
         {
-            "views": (
-                [query.views]
-                if isinstance(query.views, str)
-                else [view.value for view in query.views] or None
-            ),
             "depth": _bound(selection.depth),
             "limit": _bound(selection.limit),
             "breadth": _bound(selection.breadth),
@@ -420,11 +393,22 @@ def _query_kwargs(query: Query) -> dict[str, object]:
             "reverse": selection.reverse,
             "extension_level": ExtensionLevel(selection.extension_level).value,
             "include_ignored_from": selection.include_ignored_from,
-            "words_per_page": query.words_per_page,
-            "format": query.format.value,
         }
     )
-    return kwargs
+    return wire
+
+
+def _query_kwargs(query: Query) -> dict[str, object]:
+    return {
+        "views": (
+            [query.views]
+            if isinstance(query.views, str)
+            else [view.value for view in query.views] or None
+        ),
+        "selection": _selection_wire_dict(query.selection),
+        "words_per_page": query.words_per_page,
+        "format": query.format.value,
+    }
 
 
 class Watch(Iterator[tuple[Change, ...]]):

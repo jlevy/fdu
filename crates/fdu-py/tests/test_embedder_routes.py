@@ -170,14 +170,6 @@ def _cold_flat_catalog(index: opened.OpenedIndex) -> dict[PortablePath, tuple[En
         page = cont_result.value
 
 
-def _is_subtree_prefix(prefix: PortablePath, path: PortablePath) -> bool:
-    p = str(prefix)
-    t = str(path)
-    if p == "":
-        return True
-    return t == p or (len(t) > len(p) and t.startswith(p) and t[len(p)] == "/")
-
-
 def _apply_impact_with_lookup_many(
     index: opened.OpenedIndex,
     catalog: dict[PortablePath, tuple[EntryKind, int]],
@@ -194,7 +186,7 @@ def _apply_impact_with_lookup_many(
         return
     # 1. Apply prefix tombstones strictly BEFORE exact upserts (`A9`).
     for prefix in impact.removed_subtrees:
-        for existing in [k for k in catalog if _is_subtree_prefix(prefix, k)]:
+        for existing in [k for k in catalog if opened.Impact.is_subtree_prefix(prefix, k)]:
             del catalog[existing]
     # 2. Single batched LookupMany for exact changes + ancestors (`A10`).
     paths = tuple(impact.changed_paths) + tuple(impact.ancestor_paths)
@@ -413,7 +405,7 @@ def test_route_navigation_sidebar_breakdowns_within_projection_cap(tmp_path: Pat
     ) as index:
         _settle(index)
         projections: list[opened.Projection] = [
-            # 1-4: Types, Families, Logical Extensions, Canonical Extensions
+            # 1-3: Types/Families, Logical Extensions, Canonical Extensions
             opened.ReportProjection(
                 Query(views=(View.TYPES, View.FAMILIES), format=Format.JSON),
                 generated_at=now,
@@ -434,7 +426,7 @@ def test_route_navigation_sidebar_breakdowns_within_projection_cap(tmp_path: Pat
                 ),
                 generated_at=now,
             ),
-            # 5-9: Five preset group summaries
+            # 4-8: Five preset group summaries
             *[
                 opened.ReportProjection(
                     Query(
@@ -446,7 +438,7 @@ def test_route_navigation_sidebar_breakdowns_within_projection_cap(tmp_path: Pat
                 )
                 for gid in ("code", "docs", "data", "media", "other")
             ],
-            # 10-13: Four time-window summaries at the same fixed `now`
+            # 9-12: Four time-window summaries at the same fixed `now`
             *[
                 opened.ReportProjection(
                     Query(
@@ -458,7 +450,7 @@ def test_route_navigation_sidebar_breakdowns_within_projection_cap(tmp_path: Pat
                 )
                 for since_ns in (now_ns - hour_ns, now_ns - day_ns, now_ns - 7 * day_ns, 0)
             ],
-            # 14: Parent lookup + 15: Filtered tree = 14 projections total (<= 16 cap!)
+            # 13-14: Parent lookup + Filtered tree = 14 projections total (<= 16 cap!)
             opened.Lookup("src"),
             opened.Tree("src", depth=1),
         ]

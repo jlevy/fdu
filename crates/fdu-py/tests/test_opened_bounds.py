@@ -123,6 +123,13 @@ def test_refresh_and_prioritize_take_exactly_their_path_bounds(
     message = refusal(lambda: index.prioritize(names[: priority + 1]))
     assert message == f"priority request contains {priority + 1} paths; limit is {priority}"
 
+    # Over-limit lists fail immediately with OpenedIndexLimitError before parsing items (C2).
+    assert "limit is" in refusal(lambda: index.prioritize(["ok.txt"] * priority + [123]))  # type: ignore[list-item]
+    assert "limit is" in refusal(lambda: index.refresh(["ok.txt"] * refresh + [123]))  # type: ignore[list-item]
+    assert "limit is" in refusal(
+        lambda: index.read(*([opened.Diagnostics()] * opened.MAX_READ_PROJECTIONS), 123)  # type: ignore[arg-type]
+    )
+
 
 def test_the_oldest_continuation_past_max_continuations_is_evicted(
     index: opened.OpenedIndex,

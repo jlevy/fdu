@@ -367,11 +367,8 @@ SIX AXES, AND EVERY OPTION BELONGS TO EXACTLY ONE
   Content    --analyze none|lines|code|words|all|metrics
              which file bodies are read beyond what the views imply
   Selection  --include, --exclude, --min-size, --max-size, --kind
-             --since, --before, --time, --subtree, --subtree-include-self
-             --path-prefix, --directory-metrics, --ancestor-name, --exact-name
-             --logical-ext, --terminal-ext, --kind-id, --family-id, --group-id
-             --extension-level, --ignored-from, --sort, --reverse
-             --depth, --limit, --breadth, --min-share, --full
+             --since, --before, --time, --subtree, --extension-level
+             --sort, --reverse, --depth, --limit, --breadth, --min-share, --full
              --size, --type-mix
   View       list,summary,volumes,ages,tree,families,types,extensions,languages,code,
              documents,largest,recent,files,full
@@ -751,53 +748,9 @@ pub struct Cli {
     #[arg(long, value_name = "PATH", help_heading = "SELECTION")]
     pub subtree: Option<String>,
 
-    /// Include the --subtree directory itself when --kind admits directories.
-    #[arg(long, action = ArgAction::SetTrue, requires = "subtree", help_heading = "SELECTION")]
-    pub subtree_include_self: bool,
-
-    /// Restrict selection to entries whose canonical portable path begins with this prefix.
-    #[arg(long, value_name = "PREFIX", help_heading = "SELECTION")]
-    pub path_prefix: Option<String>,
-
-    /// How size and time bounds evaluate directories: subtree (default) or own.
-    #[arg(long, value_name = "BASIS", help_heading = "SELECTION")]
-    pub directory_metrics: Option<String>,
-
-    /// Report only entries under an ancestor directory with this exact name; repeatable.
-    #[arg(long, value_name = "NAME", help_heading = "SELECTION")]
-    pub ancestor_name: Vec<String>,
-
-    /// Report only entries with this exact basename; repeatable.
-    #[arg(long, value_name = "NAME", help_heading = "SELECTION")]
-    pub exact_name: Vec<String>,
-
-    /// Report only files with this logical extension (with leading dot, e.g. `.tar.gz`); repeatable.
-    #[arg(long, value_name = "EXT", help_heading = "SELECTION")]
-    pub logical_ext: Vec<String>,
-
-    /// Report only files with this lowercase terminal suffix (with leading dot, e.g. `.gz`); repeatable.
-    #[arg(long, value_name = "EXT", help_heading = "SELECTION")]
-    pub terminal_ext: Vec<String>,
-
-    /// Report only files matching this registry kind ID (e.g. `rust`, `python`); repeatable.
-    #[arg(long, value_name = "ID", help_heading = "SELECTION")]
-    pub kind_id: Vec<String>,
-
-    /// Report only files matching this registry family ID (e.g. `code`, `prose`); repeatable.
-    #[arg(long, value_name = "ID", help_heading = "SELECTION")]
-    pub family_id: Vec<String>,
-
-    /// Report only files matching this registry group ID; repeatable.
-    #[arg(long, value_name = "ID", help_heading = "SELECTION")]
-    pub group_id: Vec<String>,
-
     /// Extension level for `--view extensions`: raw (default), logical, or canonical.
     #[arg(long, value_name = "LEVEL", help_heading = "SELECTION")]
     pub extension_level: Option<String>,
-
-    /// Include opt-in 0-based `ignored_from` ancestor depth on machine list and tree rows.
-    #[arg(long, action = ArgAction::SetTrue, help_heading = "SELECTION")]
-    pub ignored_from: bool,
 
     /// Report only entries whose time is at or after this, as 2h or an RFC 3339 stamp.
     #[arg(long, value_name = "WHEN", help_heading = "SELECTION")]
@@ -1968,18 +1921,7 @@ impl Cli {
         spec.read.min_size = self.min_size.as_deref();
         spec.read.max_size = self.max_size.as_deref();
         spec.read.extension_level = self.extension_level.as_deref();
-        spec.read.include_ignored_from = self.ignored_from;
         spec.read.subtree = self.subtree.as_deref();
-        spec.read.subtree_include_self = self.subtree_include_self;
-        spec.read.path_prefix = self.path_prefix.as_deref();
-        spec.read.directory_metrics = self.directory_metrics.as_deref();
-        spec.read.ancestor_names = &self.ancestor_name;
-        spec.read.exact_names = &self.exact_name;
-        spec.read.logical_extensions = &self.logical_ext;
-        spec.read.terminal_extensions = &self.terminal_ext;
-        spec.read.kind_ids = &self.kind_id;
-        spec.read.family_ids = &self.family_id;
-        spec.read.group_ids = &self.group_id;
         spec.read.since = self.since.as_deref();
         spec.read.before = self.before.as_deref();
         spec.read.time = self.time.as_deref();
@@ -3085,18 +3027,7 @@ mod tests {
             min_size: None,
             max_size: None,
             subtree: None,
-            subtree_include_self: false,
-            path_prefix: None,
-            directory_metrics: None,
-            ancestor_name: Vec::new(),
-            exact_name: Vec::new(),
-            logical_ext: Vec::new(),
-            terminal_ext: Vec::new(),
-            kind_id: Vec::new(),
-            family_id: Vec::new(),
-            group_id: Vec::new(),
             extension_level: None,
-            ignored_from: false,
             since: None,
             before: None,
             time: None,

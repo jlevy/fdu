@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use crate::classify::{NameClassification, TypeRegistry};
+use crate::classify::{InlineExtension, TypeRegistry};
 use crate::engine_contract::{EntryKind, EntryPath, Error, PortablePath, Result, TimeBasis, Times};
 use crate::query::query_glob::Pattern;
 
@@ -388,10 +388,9 @@ impl ShareThreshold {
 
 /// Directory subtree scope on a [`Filter`], matching descendants of `path`.
 ///
-/// Distinct from [`PortablePathPrefix`] so `src` never aliases `src-old`. The index root
-/// (`""`) is always a traversal boundary; a non-root subtree directory is itself a
-/// selectable directory candidate when `include_self` is set and [`Filter::kinds`] admits
-/// directories.
+/// Component-anchored so `src` never aliases `src-old`. The index root (`""`) is always a
+/// traversal boundary; a non-root subtree directory is itself a selectable directory
+/// candidate when `include_self` is set and [`Filter::kinds`] admits directories.
 #[derive(Clone, PartialEq, Eq, Debug, Hash)]
 #[non_exhaustive]
 pub struct SubtreeScope {
@@ -427,139 +426,6 @@ impl SubtreeScope {
     }
 }
 
-/// A validated lexical prefix over canonical [`PortablePath`] strings.
-///
-/// Matches any entry whose canonical `portable_path` starts with this string. Rejects raw
-/// backslashes, leading or repeated slashes, traversal segments, and prefixes truncated
-/// inside or containing non-canonical `%XX` percent-escapes.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
-pub struct PortablePathPrefix(String);
-
-impl PortablePathPrefix {
-    /// Parse and validate a lexical prefix over canonical portable paths.
-    pub fn parse(input: &str) -> Result<Self> {
-        let invalid = |hint: &str| Error::InvalidValue {
-            kind: "portable path prefix",
-            value: input.to_owned(),
-            hint: hint.to_owned(),
-        };
-        if input.is_empty() {
-            return Ok(Self(String::new()));
-        }
-        if input.starts_with('/') {
-            return Err(invalid("portable path prefix must be relative with no leading slash"));
-        }
-        if input.contains('\\') {
-            return Err(invalid("portable path prefix must escape backslashes as %5C"));
-        }
-        if input.contains('\0') {
-            return Err(invalid("portable path prefix must not contain NUL bytes"));
-        }
-        let segments: Vec<&str> = input.split('/').collect();
-        for (index, segment) in segments.iter().enumerate() {
-            let is_last = index + 1 == segments.len();
-            if segment.is_empty() {
-                if !is_last {
-                    return Err(invalid("portable path prefix must not contain empty segments"));
-                }
-                continue;
-            }
-            if !is_last && (*segment == "." || *segment == "..") {
-                return Err(invalid("portable path prefix must not contain traversal segments"));
-            }
-            if is_last && *segment == ".." {
-                return Err(invalid("portable path prefix must not end with `..`"));
-            }
-        }
-        let bytes = input.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'%' {
-                if i + 2 >= bytes.len() {
-                    return Err(invalid(
-                        "portable path prefix must not be truncated inside a percent-escape",
-                    ));
-                }
-                let Some(hi) = upper_hex(bytes[i + 1]) else {
-                    return Err(invalid(
-                        "portable path prefix percent-escapes must use uppercase hex digits",
-                    ));
-                };
-                let Some(lo) = upper_hex(bytes[i + 2]) else {
-                    return Err(invalid(
-                        "portable path prefix percent-escapes must use uppercase hex digits",
-                    ));
-                };
-                let decoded = (hi << 4) | lo;
-                if decoded < 0x80 && decoded != b'%' && decoded != b'\\' {
-                    return Err(invalid(
-                        "portable path prefix contains a non-canonical percent-escape",
-                    ));
-                }
-                i += 3;
-            } else {
-                i += 1;
-            }
-        }
-        Ok(Self(input.to_owned()))
-    }
-
-    /// Borrow the validated prefix string.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// Whether `portable` starts with this prefix.
-    pub fn matches(&self, portable: &str) -> bool {
-        portable.starts_with(&self.0)
-    }
-
-    /// Tight exclusive upper bound for range-seeking a `BTreeMap<PortablePath, _>`.
-    pub(crate) fn range_upper_bound(&self) -> std::ops::Bound<String> {
-        next_lexicographical_prefix(&self.0)
-    }
-
-    /// Longest complete directory prefix guaranteed to contain every matching entry,
-    /// decoded to a native relative path (`None` when the prefix has no `/` boundary).
-    pub(crate) fn directory_anchor(&self) -> Option<PathBuf> {
-        let slash = self.0.rfind('/')?;
-        let dir_portable = &self.0[..slash];
-        PortablePath::parse(dir_portable).ok().map(|p| p.to_native_path())
-    }
-
-    pub(crate) fn retained_heap_bytes(&self) -> usize {
-        self.0.capacity()
-    }
-}
-
-/// Compute the tight exclusive upper bound for every valid UTF-8 string starting with `prefix`.
-pub(crate) fn next_lexicographical_prefix(prefix: &str) -> std::ops::Bound<String> {
-    if prefix.is_empty() {
-        return std::ops::Bound::Unbounded;
-    }
-    let mut chars: Vec<char> = prefix.chars().collect();
-    while let Some(last) = chars.pop() {
-        let next_scalar = match u32::from(last) {
-            0x0010_FFFF => continue,
-            0xD7FF => 0xE000,
-            other => other + 1,
-        };
-        if let Some(next_char) = char::from_u32(next_scalar) {
-            chars.push(next_char);
-            return std::ops::Bound::Excluded(chars.into_iter().collect());
-        }
-    }
-    std::ops::Bound::Unbounded
-}
-
-const fn upper_hex(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
-
 /// One basename or extension identity predicate on [`Filter::names`].
 ///
 /// All entries in [`Filter::names`] compose with logical OR and admit regular files only.
@@ -567,7 +433,7 @@ const fn upper_hex(byte: u8) -> Option<u8> {
 #[non_exhaustive]
 pub enum NamePredicate {
     /// Logical extension with leading dot (e.g. `.tar.gz`, `.v2.zip`), matched ASCII
-    /// case-insensitively against [`NameClassification::logical_extension`].
+    /// case-insensitively against [`crate::classify::NameClassification::logical_extension`].
     LogicalExtension(String),
     /// Canonical lowercase final dotted suffix with leading dot (e.g. `.rs`, `.c++`),
     /// matched ASCII case-insensitively against the entry's final dotted component.
@@ -584,17 +450,6 @@ impl NamePredicate {
             | Self::ExactName(value) => value.capacity(),
         }
     }
-
-    fn matches(&self, name: &str) -> bool {
-        match self {
-            Self::LogicalExtension(expected) => crate::classify::logical_ext(OsStr::new(name))
-                .is_some_and(|extension| extension.eq_ignore_ascii_case(expected)),
-            Self::TerminalSuffix(expected) => {
-                terminal_suffix(name).is_some_and(|suffix| suffix.eq_ignore_ascii_case(expected))
-            }
-            Self::ExactName(expected) => name.eq_ignore_ascii_case(expected),
-        }
-    }
 }
 
 /// Which projection family a [`Filter`] is being compiled for.
@@ -603,8 +458,8 @@ pub enum FilterEvaluationMode {
     /// Entry-level projections (`Flat`, `Aggregate`), which evaluate directories on own
     /// attributes only and reject [`DirectoryMetricBasis::Subtree`].
     EntryOwn,
-    /// Report projections (`Report`, CLI, graph), which default directories to
-    /// [`DirectoryMetricBasis::Subtree`] unless [`DirectoryMetricBasis::Own`] is requested.
+    /// Report projections (`Report`, CLI, graph), which support both
+    /// [`DirectoryMetricBasis::Own`] and [`DirectoryMetricBasis::Subtree`].
     Report,
 }
 
@@ -618,9 +473,13 @@ pub enum FilterEvaluationMode {
 ///   classification predicate — logical **OR** across all supplied IDs, admitting regular
 ///   files only.
 /// - Across distinct axes (`ignored`, size range, `kinds`, `window`, `include`, `subtree`,
-///   `path_prefix`, `ancestor_names`, `names`, classification): logical **AND**.
+///   `ancestor_names`, `names`, classification): logical **AND**.
 /// - Exclusions (`exclude` globs): always win over `include` and every other axis, and
 ///   prune excluded directories' entire subtrees on every projection.
+///
+/// Equal `Filter` values evaluate the exact same directory metric basis on every surface:
+/// `Filter::default().directory_metrics` is [`DirectoryMetricBasis::Own`], while
+/// [`Selection::default`] visibly sets [`DirectoryMetricBasis::Subtree`] for report views.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Filter {
@@ -644,8 +503,6 @@ pub struct Filter {
     pub exclude: Vec<Pattern>,
     /// Optional directory subtree scope (`src` never aliases `src-old`).
     pub subtree: Option<SubtreeScope>,
-    /// Optional lexical portable-path prefix.
-    pub path_prefix: Option<PortablePathPrefix>,
     /// Exact ancestor path-component names to admit (OR within list).
     pub ancestor_names: Vec<String>,
     /// Basename and extension predicates (OR within list, regular files only).
@@ -656,9 +513,9 @@ pub struct Filter {
     pub family_ids: Vec<String>,
     /// Registry group IDs to admit (combined OR with `kind_ids` and `family_ids`, files only).
     pub group_ids: Vec<String>,
-    /// Explicit directory size/time metric policy (`None` defaults to `Own` on `Flat` and
-    /// `Aggregate`, and `Subtree` on `Report`).
-    pub directory_metrics: Option<DirectoryMetricBasis>,
+    /// Explicit directory size/time metric policy (`Own` by default on `Filter::default()`;
+    /// `Subtree` on `Selection::default()` and rejected on `Flat`/`Aggregate`).
+    pub directory_metrics: DirectoryMetricBasis,
 }
 
 impl Filter {
@@ -707,27 +564,29 @@ impl Filter {
     /// Note that `size`, `time`, and `directory_metrics` alone constrain nothing when no
     /// predicate reads them.
     pub fn is_unfiltered(&self) -> bool {
-        self.ignored == IgnoredEntries::Include
-            && self.min_size.is_none()
-            && self.max_size.is_none()
-            && self.kinds.is_empty()
-            && self.window.is_unbounded()
-            && self.include.is_empty()
-            && self.exclude.is_empty()
-            && self.subtree.is_none()
-            && self.path_prefix.is_none()
-            && self.ancestor_names.is_empty()
-            && self.names.is_empty()
-            && self.kind_ids.is_empty()
-            && self.family_ids.is_empty()
-            && self.group_ids.is_empty()
+        self.ignored == IgnoredEntries::Include && !self.has_non_ignored_predicates()
+    }
+
+    /// Whether any predicate other than `ignored` constrains entries.
+    fn has_non_ignored_predicates(&self) -> bool {
+        self.min_size.is_some()
+            || self.max_size.is_some()
+            || !self.kinds.is_empty()
+            || !self.window.is_unbounded()
+            || !self.include.is_empty()
+            || !self.exclude.is_empty()
+            || self.subtree.is_some()
+            || !self.ancestor_names.is_empty()
+            || !self.names.is_empty()
+            || !self.kind_ids.is_empty()
+            || !self.family_ids.is_empty()
+            || !self.group_ids.is_empty()
     }
 
     /// Whether this filter narrows what a scan retaining `population` kept.
     pub(crate) fn narrows(&self, population: IgnoredEntries) -> bool {
         let ignored_narrows = self.ignored != IgnoredEntries::Include && self.ignored != population;
-        ignored_narrows
-            || !Self { ignored: IgnoredEntries::Include, ..self.clone() }.is_unfiltered()
+        ignored_narrows || self.has_non_ignored_predicates()
     }
 
     /// Validate structural predicate invariants independent of a registry or control mode.
@@ -765,15 +624,35 @@ impl Filter {
         if let Some(subtree) = &self.subtree {
             let _ = subtree.path.to_native_normalized()?;
         }
-        let terminal: Vec<String> = self
-            .names
-            .iter()
-            .filter_map(|pred| match pred {
-                NamePredicate::TerminalSuffix(value) => Some(value.clone()),
+        let mut seen_terminal: Option<HashSet<&str>> = None;
+        let mut first_terminal: Option<&str> = None;
+        for pred in &self.names {
+            if let NamePredicate::TerminalSuffix(value) = pred {
+                if let Some(seen) = &mut seen_terminal {
+                    if !seen.insert(value.as_str()) {
+                        return Err(refusal(TERMINAL_KIND, value, TERMINAL_UNIQUE));
+                    }
+                } else if let Some(first) = first_terminal {
+                    if first == value.as_str() {
+                        return Err(refusal(TERMINAL_KIND, value, TERMINAL_UNIQUE));
+                    }
+                    let mut set = HashSet::with_capacity(self.names.len());
+                    set.insert(first);
+                    set.insert(value.as_str());
+                    seen_terminal = Some(set);
+                } else {
+                    first_terminal = Some(value.as_str());
+                }
+            }
+        }
+        for (breaks, hint) in TERMINAL_RULES {
+            if let Some(value) = self.names.iter().find_map(|pred| match pred {
+                NamePredicate::TerminalSuffix(value) if breaks(value) => Some(value.as_str()),
                 _ => None,
-            })
-            .collect();
-        check_list(TERMINAL_KIND, &terminal, TERMINAL_UNIQUE, TERMINAL_RULES)?;
+            }) {
+                return Err(refusal(TERMINAL_KIND, value, hint));
+            }
+        }
         for pred in &self.names {
             match pred {
                 NamePredicate::TerminalSuffix(_) => {}
@@ -789,30 +668,27 @@ impl Filter {
         Ok(())
     }
 
-    /// Compile and validate this filter once against `(mode, read_controls, registry, identity)`.
-    pub fn compile(
+    /// Validate this filter against `(mode, read_controls, registry)` without cloning or
+    /// building compiled lookup tables.
+    pub fn validate_for(
         &self,
         mode: FilterEvaluationMode,
         read_controls: bool,
         registry: &TypeRegistry,
-        identity: NameIdentity,
-    ) -> Result<CompiledFilter> {
+    ) -> Result<()> {
         self.validate()?;
         if self.ignored != IgnoredEntries::Include && !read_controls {
             return Err(Error::ControlStateNotObserved);
         }
-        let directory_metrics = match (mode, self.directory_metrics) {
-            (FilterEvaluationMode::EntryOwn, Some(DirectoryMetricBasis::Subtree)) => {
-                return Err(Error::InvalidValue {
-                    kind: "directory_metrics",
-                    value: "subtree".to_owned(),
-                    hint: "entry-level Flat and Aggregate projections evaluate own directory attributes only; use Report for subtree directory metrics".to_owned(),
-                });
-            }
-            (FilterEvaluationMode::EntryOwn, _) => DirectoryMetricBasis::Own,
-            (FilterEvaluationMode::Report, Some(basis)) => basis,
-            (FilterEvaluationMode::Report, None) => DirectoryMetricBasis::Subtree,
-        };
+        if mode == FilterEvaluationMode::EntryOwn
+            && self.directory_metrics == DirectoryMetricBasis::Subtree
+        {
+            return Err(Error::InvalidValue {
+                kind: "directory_metrics",
+                value: "subtree".to_owned(),
+                hint: "entry-level Flat and Aggregate projections evaluate own directory attributes only; use Report for subtree directory metrics".to_owned(),
+            });
+        }
         for id in &self.kind_ids {
             if !registry.has_kind(id) {
                 return Err(Error::InvalidValue {
@@ -840,6 +716,18 @@ impl Filter {
                 });
             }
         }
+        Ok(())
+    }
+
+    /// Compile and validate this filter once against `(mode, read_controls, registry, identity)`.
+    pub fn compile(
+        &self,
+        mode: FilterEvaluationMode,
+        read_controls: bool,
+        registry: &TypeRegistry,
+        identity: NameIdentity,
+    ) -> Result<CompiledFilter> {
+        self.validate_for(mode, read_controls, registry)?;
         let subtree = match &self.subtree {
             Some(scope) => {
                 let native = scope.path.to_native_normalized()?;
@@ -848,15 +736,7 @@ impl Filter {
             }
             None => None,
         };
-        Ok(CompiledFilter {
-            filter: self.clone(),
-            directory_metrics,
-            identity,
-            subtree,
-            has_classification: !self.kind_ids.is_empty()
-                || !self.family_ids.is_empty()
-                || !self.group_ids.is_empty(),
-        })
+        Ok(CompiledFilter::build(self.clone(), self.directory_metrics, identity, subtree, registry))
     }
 
     /// Evaluate this filter against `candidate` using the compiled default type registry
@@ -873,19 +753,23 @@ impl Filter {
         registry: &TypeRegistry,
         identity: NameIdentity,
     ) -> bool {
-        let compiled = CompiledFilter {
-            filter: self.clone(),
-            directory_metrics: self.directory_metrics.unwrap_or(DirectoryMetricBasis::Own),
-            identity,
-            subtree: self.subtree.as_ref().and_then(|scope| {
-                let native = scope.path.to_native_normalized().ok()?;
+        let subtree = match &self.subtree {
+            Some(scope) => {
+                let Ok(native) = scope.path.to_native_normalized() else {
+                    return false;
+                };
                 let portable = crate::path_identity::portable_path(&native);
                 Some(CompiledSubtree { native, portable, include_self: scope.include_self })
-            }),
-            has_classification: !self.kind_ids.is_empty()
-                || !self.family_ids.is_empty()
-                || !self.group_ids.is_empty(),
+            }
+            None => None,
         };
+        let compiled = CompiledFilter::build(
+            self.clone(),
+            self.directory_metrics,
+            identity,
+            subtree,
+            registry,
+        );
         compiled.admits_with_native_name(candidate, native_name, registry)
     }
 
@@ -919,9 +803,6 @@ impl Filter {
             .saturating_add(pattern_bytes)
             .saturating_add(self.kinds.capacity().saturating_mul(std::mem::size_of::<EntryKind>()))
             .saturating_add(self.subtree.as_ref().map_or(0, SubtreeScope::retained_heap_bytes))
-            .saturating_add(
-                self.path_prefix.as_ref().map_or(0, PortablePathPrefix::retained_heap_bytes),
-            )
             .saturating_add(retained_strings(&self.ancestor_names, self.ancestor_names.capacity()))
             .saturating_add(name_bytes)
             .saturating_add(retained_strings(&self.kind_ids, self.kind_ids.capacity()))
@@ -937,6 +818,65 @@ struct CompiledSubtree {
     include_self: bool,
 }
 
+/// Precompiled lookup structure for string predicates: avoids `HashSet` hashing for tiny
+/// lists (`<= 4` items) while scaling in `O(1)` for large predicate sets.
+#[derive(Clone, Debug, Default)]
+enum StringLookup {
+    #[default]
+    Empty,
+    Small(Vec<String>),
+    Set(HashSet<String>),
+}
+
+impl StringLookup {
+    fn from_items(items: Vec<String>) -> Self {
+        if items.is_empty() {
+            Self::Empty
+        } else if items.len() <= 4 {
+            Self::Small(items)
+        } else {
+            Self::Set(items.into_iter().collect())
+        }
+    }
+
+    const fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    fn contains(&self, value: &str) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::Small(items) => items.iter().any(|item| item == value),
+            Self::Set(set) => set.contains(value),
+        }
+    }
+
+    /// ASCII case-insensitive lookup against pre-lowercased items, allocating nothing for
+    /// inputs up to 256 bytes.
+    fn contains_ascii_case_insensitive(&self, value: &str) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::Small(items) => items.iter().any(|item| item.eq_ignore_ascii_case(value)),
+            Self::Set(set) => {
+                if !value.bytes().any(|byte| byte.is_ascii_uppercase()) {
+                    return set.contains(value);
+                }
+                if value.len() <= 256 {
+                    let mut buf = [0_u8; 256];
+                    for (dst, src) in buf[..value.len()].iter_mut().zip(value.bytes()) {
+                        *dst = src.to_ascii_lowercase();
+                    }
+                    let lowered = std::str::from_utf8(&buf[..value.len()])
+                        .expect("ASCII lowercasing preserves UTF-8");
+                    set.contains(lowered)
+                } else {
+                    set.contains(&value.to_ascii_lowercase())
+                }
+            }
+        }
+    }
+}
+
 /// A validated, compiled [`Filter`] bound to an evaluation mode, path identity, and
 /// [`TypeRegistry`].
 #[derive(Clone, Debug)]
@@ -945,10 +885,78 @@ pub struct CompiledFilter {
     directory_metrics: DirectoryMetricBasis,
     identity: NameIdentity,
     subtree: Option<CompiledSubtree>,
+    ancestor_names: StringLookup,
+    logical_exts: StringLookup,
+    terminal_suffixes: StringLookup,
+    exact_names: StringLookup,
+    has_names: bool,
     has_classification: bool,
+    admitted_rules: Vec<bool>,
+    admits_unmatched: bool,
 }
 
 impl CompiledFilter {
+    fn build(
+        filter: Filter,
+        directory_metrics: DirectoryMetricBasis,
+        identity: NameIdentity,
+        subtree: Option<CompiledSubtree>,
+        registry: &TypeRegistry,
+    ) -> Self {
+        let ancestor_names = StringLookup::from_items(filter.ancestor_names.clone());
+        let mut logical_items = Vec::new();
+        let mut terminal_items = Vec::new();
+        let mut exact_items = Vec::new();
+        for pred in &filter.names {
+            match pred {
+                NamePredicate::LogicalExtension(value) => {
+                    logical_items.push(value.to_ascii_lowercase());
+                }
+                NamePredicate::TerminalSuffix(value) => {
+                    terminal_items.push(value.to_ascii_lowercase());
+                }
+                NamePredicate::ExactName(value) => {
+                    exact_items.push(value.to_ascii_lowercase());
+                }
+            }
+        }
+        let has_names = !filter.names.is_empty();
+        let has_classification = !filter.kind_ids.is_empty()
+            || !filter.family_ids.is_empty()
+            || !filter.group_ids.is_empty();
+        let (admitted_rules, admits_unmatched) = if has_classification {
+            let len = registry.rules_len();
+            let mut rules = Vec::with_capacity(len);
+            for idx in 0..len {
+                rules.push(registry.rule_matches_classification(
+                    idx,
+                    &filter.kind_ids,
+                    &filter.family_ids,
+                    &filter.group_ids,
+                ));
+            }
+            let unmatched =
+                registry.unmatched_matches_classification(&filter.family_ids, &filter.group_ids);
+            (rules, unmatched)
+        } else {
+            (Vec::new(), false)
+        };
+        Self {
+            filter,
+            directory_metrics,
+            identity,
+            subtree,
+            ancestor_names,
+            logical_exts: StringLookup::from_items(logical_items),
+            terminal_suffixes: StringLookup::from_items(terminal_items),
+            exact_names: StringLookup::from_items(exact_items),
+            has_names,
+            has_classification,
+            admitted_rules,
+            admits_unmatched,
+        }
+    }
+
     /// Borrow the underlying [`Filter`].
     pub fn filter(&self) -> &Filter {
         &self.filter
@@ -985,11 +993,6 @@ impl CompiledFilter {
         self.subtree.as_ref().is_some_and(|sub| sub.include_self)
     }
 
-    /// Lexical portable-path prefix, when [`Filter::path_prefix`] was set.
-    pub fn path_prefix(&self) -> Option<&PortablePathPrefix> {
-        self.filter.path_prefix.as_ref()
-    }
-
     /// A clone of this compiled filter with its time window cleared (used to count files
     /// timed by modification that pass all non-window predicates).
     pub(crate) fn without_window(&self) -> Self {
@@ -1015,9 +1018,155 @@ impl CompiledFilter {
         self.filter.exclude.iter().any(|pattern| pattern.matches(relative, name))
     }
 
+    /// Whether any strict ancestor directory of `relative` (in this filter's `identity`)
+    /// is pruned by an `exclude` glob.
+    #[cfg(feature = "watch")]
+    pub(crate) fn has_excluded_ancestor(&self, relative: &Path) -> bool {
+        if self.filter.exclude.is_empty() {
+            return false;
+        }
+        let mut prefix = PathBuf::new();
+        let Some(parent) = relative.parent() else {
+            return false;
+        };
+        for component in parent.components() {
+            let std::path::Component::Normal(segment) = component else {
+                continue;
+            };
+            prefix.push(segment);
+            let name = segment.to_string_lossy();
+            if self.prunes_ancestor_by_exclude(&prefix, &name) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether `relative` itself or any ancestor directory above it (in this filter's
+    /// `identity`, encoded to portable when `NameIdentity::Portable`) is pruned by an
+    /// `exclude` glob.
+    pub(crate) fn has_excluded_ancestor_or_self_native(&self, native_path: &Path) -> bool {
+        if self.filter.exclude.is_empty() || native_path.as_os_str().is_empty() {
+            return false;
+        }
+        match self.identity {
+            NameIdentity::Native => {
+                let mut prefix = PathBuf::new();
+                for component in native_path.components() {
+                    let std::path::Component::Normal(segment) = component else {
+                        continue;
+                    };
+                    prefix.push(segment);
+                    let name = segment.to_string_lossy();
+                    if self.prunes_ancestor_by_exclude(&prefix, &name) {
+                        return true;
+                    }
+                }
+                false
+            }
+            NameIdentity::Portable => {
+                let portable = crate::path_identity::portable_path_cow(native_path);
+                let mut end = 0;
+                for segment in portable.split('/') {
+                    if end > 0 {
+                        end += 1;
+                    }
+                    end += segment.len();
+                    let prefix = &portable[..end];
+                    if self.prunes_ancestor_by_exclude(Path::new(prefix), segment) {
+                        return true;
+                    }
+                }
+                false
+            }
+        }
+    }
+
     /// Whether `candidate` passes every predicate in this compiled filter.
     pub fn admits(&self, candidate: &Candidate<'_>, registry: &TypeRegistry) -> bool {
         self.admits_with_native_name(candidate, None, registry)
+    }
+
+    /// Evaluate all non-attribute predicates (subtree, ancestor exclusion, exclude/include
+    /// globs, ancestor names, file-name predicates, classification IDs, and optional entry
+    /// kind) for watch removal / attribute-leaving checks.
+    #[cfg(feature = "watch")]
+    pub(crate) fn admits_by_path(
+        &self,
+        relative: &Path,
+        name: &str,
+        kind: Option<EntryKind>,
+        native_name: Option<&OsStr>,
+        registry: &TypeRegistry,
+    ) -> bool {
+        if let Some(kind) = kind
+            && !self.filter.kinds.is_empty()
+            && !self.filter.kinds.contains(&kind)
+        {
+            return false;
+        }
+        if let Some(subtree) = &self.subtree {
+            let inside = match self.identity {
+                NameIdentity::Portable => {
+                    let target = subtree.portable.as_str();
+                    let rel = relative.to_str().unwrap_or_default();
+                    if target.is_empty() {
+                        !rel.is_empty()
+                    } else if rel == target {
+                        subtree.include_self && kind.is_none_or(|k| k == EntryKind::Dir)
+                    } else {
+                        rel.len() > target.len()
+                            && rel.starts_with(target)
+                            && rel.as_bytes()[target.len()] == b'/'
+                    }
+                }
+                NameIdentity::Native => {
+                    let target = subtree.native.as_path();
+                    if target.as_os_str().is_empty() {
+                        !relative.as_os_str().is_empty()
+                    } else if relative == target {
+                        subtree.include_self && kind.is_none_or(|k| k == EntryKind::Dir)
+                    } else {
+                        relative.starts_with(target)
+                    }
+                }
+            };
+            if !inside {
+                return false;
+            }
+        }
+        if self.has_excluded_ancestor(relative) {
+            return false;
+        }
+        if self.filter.exclude.iter().any(|pattern| pattern.matches(relative, name)) {
+            return false;
+        }
+        if !self.filter.include.is_empty()
+            && !self.filter.include.iter().any(|pattern| pattern.matches(relative, name))
+        {
+            return false;
+        }
+        if !self.ancestor_names.is_empty() && !self.matches_ancestor_names(relative) {
+            return false;
+        }
+        if self.has_names {
+            if kind.is_some_and(|k| k != EntryKind::File) {
+                return false;
+            }
+            if !self.matches_name_predicates(name) {
+                return false;
+            }
+        }
+        if self.has_classification {
+            if kind.is_some_and(|k| k != EntryKind::File) {
+                return false;
+            }
+            let raw_name = native_name.unwrap_or_else(|| OsStr::new(name));
+            if !self.matches_classification(raw_name, registry) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Whether `candidate` passes every predicate, classifying by `native_name` when
@@ -1058,20 +1207,6 @@ impl CompiledFilter {
                 return false;
             }
         }
-        if let Some(prefix) = &self.filter.path_prefix {
-            let matches_prefix = match self.identity {
-                NameIdentity::Portable => {
-                    candidate.relative.to_str().is_some_and(|rel| prefix.matches(rel))
-                }
-                NameIdentity::Native => {
-                    let portable = crate::path_identity::portable_path(candidate.relative);
-                    prefix.matches(portable.as_str())
-                }
-            };
-            if !matches_prefix {
-                return false;
-            }
-        }
         if !self.filter.kinds.is_empty() && !self.filter.kinds.contains(&candidate.kind) {
             return false;
         }
@@ -1109,24 +1244,14 @@ impl CompiledFilter {
         {
             return false;
         }
-        if !self.filter.ancestor_names.is_empty() {
-            let matches_ancestor = candidate.relative.parent().is_some_and(|parent| {
-                parent.components().any(|component| {
-                    let std::path::Component::Normal(name) = component else {
-                        return false;
-                    };
-                    self.filter.ancestor_names.iter().any(|expected| name == expected.as_str())
-                })
-            });
-            if !matches_ancestor {
-                return false;
-            }
+        if !self.ancestor_names.is_empty() && !self.matches_ancestor_names(candidate.relative) {
+            return false;
         }
-        if !self.filter.names.is_empty() {
+        if self.has_names {
             if candidate.kind != EntryKind::File {
                 return false;
             }
-            if !self.filter.names.iter().any(|predicate| predicate.matches(candidate.name)) {
+            if !self.matches_name_predicates(candidate.name) {
                 return false;
             }
         }
@@ -1135,37 +1260,49 @@ impl CompiledFilter {
                 return false;
             }
             let raw_name = native_name.unwrap_or_else(|| OsStr::new(candidate.name));
-            let classification = registry.classify_name(raw_name);
-            if !self.classification_matches(&classification, registry) {
+            if !self.matches_classification(raw_name, registry) {
                 return false;
             }
         }
         true
     }
 
-    fn classification_matches(
-        &self,
-        classification: &NameClassification,
-        registry: &TypeRegistry,
-    ) -> bool {
-        let kind_hit = !self.filter.kind_ids.is_empty()
-            && classification
-                .kind_id()
-                .is_some_and(|id| self.filter.kind_ids.iter().any(|expected| expected == id));
-        let family_hit = !self.filter.family_ids.is_empty()
-            && if registry.uses_content_families() {
-                let family = classification.content_family().as_str();
-                self.filter.family_ids.iter().any(|expected| expected == family)
-            } else {
-                classification
-                    .family_id()
-                    .is_some_and(|id| self.filter.family_ids.iter().any(|expected| expected == id))
-            };
-        let group_hit = !self.filter.group_ids.is_empty()
-            && classification
-                .group_id()
-                .is_some_and(|id| self.filter.group_ids.iter().any(|expected| expected == id));
-        kind_hit || family_hit || group_hit
+    fn matches_ancestor_names(&self, relative: &Path) -> bool {
+        relative.parent().is_some_and(|parent| {
+            parent.components().any(|component| {
+                let std::path::Component::Normal(name) = component else {
+                    return false;
+                };
+                name.to_str().is_some_and(|text| self.ancestor_names.contains(text))
+            })
+        })
+    }
+
+    fn matches_name_predicates(&self, name: &str) -> bool {
+        if !self.exact_names.is_empty() && self.exact_names.contains_ascii_case_insensitive(name) {
+            return true;
+        }
+        if !self.terminal_suffixes.is_empty()
+            && terminal_suffix(name).is_some_and(|suffix| {
+                self.terminal_suffixes.contains_ascii_case_insensitive(suffix)
+            })
+        {
+            return true;
+        }
+        if !self.logical_exts.is_empty()
+            && InlineExtension::logical(OsStr::new(name))
+                .is_some_and(|ext| self.logical_exts.contains(ext.as_str()))
+        {
+            return true;
+        }
+        false
+    }
+
+    fn matches_classification(&self, raw_name: &OsStr, registry: &TypeRegistry) -> bool {
+        match registry.matching_rule_index(raw_name) {
+            Some(idx) => self.admitted_rules.get(idx).copied().unwrap_or(false),
+            None => self.admits_unmatched,
+        }
     }
 }
 
@@ -1176,9 +1313,9 @@ impl CompiledFilter {
 /// [`Filter::size`] and [`Filter::time`] directly from [`Self::filter`].
 ///
 /// Non-exhaustive, so a later field is an additive change. Every field is optional: code
-/// outside the engine starts from [`Self::default`], which selects everything, and sets
-/// the public fields it needs.
-#[derive(Clone, Debug, Default)]
+/// outside the engine starts from [`Self::default`], which selects everything with
+/// [`DirectoryMetricBasis::Subtree`], and sets the public fields it needs.
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Selection {
     /// Entry admission predicates and effective `(size, time)` basis.
@@ -1203,6 +1340,26 @@ pub struct Selection {
     pub extension_level: ExtensionLevel,
     /// Whether report rows compute opt-in 0-based `ignored_from` provenance.
     pub include_ignored_from: bool,
+}
+
+impl Default for Selection {
+    fn default() -> Self {
+        Self {
+            filter: Filter {
+                directory_metrics: DirectoryMetricBasis::Subtree,
+                ..Filter::default()
+            },
+            depth: None,
+            min_share: None,
+            breadth: None,
+            limit: None,
+            sort: None,
+            reverse: false,
+            type_mix: None,
+            extension_level: ExtensionLevel::default(),
+            include_ignored_from: false,
+        }
+    }
 }
 
 impl From<Filter> for Selection {
@@ -1321,10 +1478,23 @@ fn not_terminal_suffix(value: &str) -> bool {
 }
 
 fn not_logical_extension(value: &str) -> bool {
-    value.chars().count() < 2
-        || value.contains(['/', '\\'])
-        || value.ends_with('.')
-        || value.contains("..")
+    let Some(rest) = value.strip_prefix('.') else {
+        return true;
+    };
+    let mut parts = rest.split('.');
+    let Some(first) = parts.next() else {
+        return true;
+    };
+    let second = parts.next();
+    if parts.next().is_some() {
+        return true;
+    }
+    let valid_part = |part: &str| {
+        !part.is_empty()
+            && part.len() <= 12
+            && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    };
+    !valid_part(first) || second.is_some_and(|part| !valid_part(part))
 }
 
 fn not_path_component(value: &str) -> bool {
@@ -1699,7 +1869,7 @@ mod tests {
     }
 
     #[test]
-    fn subtree_scope_and_portable_path_prefix_stay_distinct() {
+    fn subtree_scope_stays_component_anchored_and_handles_include_self() {
         let subtree = Filter {
             subtree: Some(SubtreeScope::new(EntryPath::parse_portable("src").expect("portable"))),
             ..Filter::default()
@@ -1718,25 +1888,44 @@ mod tests {
         assert!(filter_admits(&including, "src/lib.rs", EntryKind::File, 1, 0, false));
         assert!(!filter_admits(&including, "src-old/lib.rs", EntryKind::File, 1, 0, false));
 
-        let prefix = Filter {
-            path_prefix: Some(PortablePathPrefix::parse("src").expect("prefix")),
+        // Invalid subtree on an unvalidated Filter rejects instead of matching everything.
+        let invalid = Filter {
+            subtree: Some(SubtreeScope::new(EntryPath::Native(PathBuf::from("../escape")))),
             ..Filter::default()
         };
-        assert!(filter_admits(&prefix, "src/lib.rs", EntryKind::File, 1, 0, false));
-        assert!(filter_admits(&prefix, "src-old/lib.rs", EntryKind::File, 1, 0, false));
+        assert!(!invalid.admits(&Candidate {
+            relative: Path::new("src/lib.rs"),
+            name: "lib.rs",
+            kind: EntryKind::File,
+            bytes: 1,
+            allocated: 512,
+            times: Times { modified: 0, changed: 0 },
+            ignored: false,
+        }));
     }
 
     #[test]
-    fn portable_path_prefix_rejects_truncated_and_non_canonical_escapes() {
-        for bad in [
-            "/src", "src//a", "src\\a", "../src", "src/../a", "src/..", "a%", "a%2", "a%2f",
-            "a%41", "a%5c",
-        ] {
-            assert!(PortablePathPrefix::parse(bad).is_err(), "{bad:?}");
+    fn logical_extension_validation_matches_classify_grammar() {
+        for bad in [".", "..", ".rs.", "..rs", ".c++", ".a.b.c", ".abcdefghijklm", "rs", ".a/b"] {
+            let mut filter = Filter::default();
+            assert!(filter.admit_logical_extension(bad).is_err(), "{bad:?}");
         }
-        for good in ["", "src", "src/", "a%25", "a%5C", "a%FF", "src/sub/na"] {
-            assert!(PortablePathPrefix::parse(good).is_ok(), "{good:?}");
+        for good in [".rs", ".RS", ".tar.gz", ".v2.zip", ".d.ts", ".abcdefghijkl"] {
+            let mut filter = Filter::default();
+            assert!(filter.admit_logical_extension(good).is_ok(), "{good:?}");
         }
+    }
+
+    #[test]
+    fn directory_metrics_defaults_stay_explicit_and_distinguishable() {
+        assert_eq!(Filter::default().directory_metrics, DirectoryMetricBasis::Own);
+        assert_eq!(Selection::default().filter.directory_metrics, DirectoryMetricBasis::Subtree);
+        assert!(Selection::default().is_unfiltered());
+        assert!(!Selection::default().narrows(IgnoredEntries::Include));
+        assert_eq!(
+            Selection::from(Filter::default()).filter.directory_metrics,
+            DirectoryMetricBasis::Own
+        );
     }
 
     #[test]
@@ -1800,7 +1989,7 @@ mod tests {
         );
         // Subtree directory metrics refused on EntryOwn (Flat / Aggregate)
         let _ = compile_err(
-            Filter { directory_metrics: Some(DirectoryMetricBasis::Subtree), ..Filter::default() },
+            Filter { directory_metrics: DirectoryMetricBasis::Subtree, ..Filter::default() },
             FilterEvaluationMode::EntryOwn,
             true,
         );

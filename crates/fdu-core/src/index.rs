@@ -39,11 +39,11 @@ use std::sync::{Arc, RwLock};
 mod index_arena;
 
 #[cfg(test)]
+use index_arena::CHUNK_SIZE;
+#[cfg(test)]
 pub(crate) use index_arena::PinStats;
-use index_arena::{
-    Arena, CHUNK_SIZE, PinCoordinator, PinLease, Tracked, TrackedCow, TransitiveBytes, WritePermit,
-};
-pub(crate) use index_arena::{PinCancelled, PinPolicy};
+use index_arena::{Arena, PinGate, PinLease};
+pub(crate) use index_arena::{DEFAULT_MAX_CONCURRENT_PINS, PinCancelled};
 
 use crate::content::{
     AnalysisApplyOutcome, AnalysisCandidate, AnalysisObservation, AnalysisSet, ContentIndex,
@@ -55,7 +55,7 @@ use crate::engine_contract::{
     IndexState, InvalidateReason, Issue, IssueKind, LifecyclePhase, MAX_ANCESTOR_PATHS,
     MAX_CHANGED_PATHS, MAX_REMOVED_SUBTREES, MAX_RETAINED_ISSUES, Observation, ObservationOp,
     ObservationState, Op, PathExpectation, PathState, PortablePath, Provenance, ScanScope, Source,
-    StateTransition, Status, Times, Work, insert_collapsed_removed_subtree, is_covered_by_removed,
+    StateTransition, Status, Times, Work, insert_collapsed_removed_subtree,
     prune_covered_by_prefix,
 };
 
@@ -1153,7 +1153,9 @@ impl DirectoryChildren {
 
 #[derive(Clone, Debug)]
 struct DirectoryEntry {
-    children: DirectoryChildren,
+    /// Child map shared behind `Arc` separately from `rollup` (`fdu-rztb`, `C1`) so
+    /// roll-up-only ancestor updates never clone a directory's child map while pinned.
+    children: Arc<DirectoryChildren>,
     rollup: InternedPartitionRollUp,
     children_revision: u64,
     children_complete: bool,
@@ -1161,12 +1163,20 @@ struct DirectoryEntry {
 
 impl DirectoryEntry {
     fn new(children_complete: bool) -> Self {
+        Self::with_children(DirectoryChildren::Mutable(BTreeMap::new()), children_complete)
+    }
+
+    fn with_children(children: DirectoryChildren, children_complete: bool) -> Self {
         Self {
-            children: DirectoryChildren::Mutable(BTreeMap::new()),
+            children: Arc::new(children),
             rollup: InternedPartitionRollUp::default(),
             children_revision: 0,
             children_complete,
         }
+    }
+
+    fn children_mut(&mut self) -> &mut DirectoryChildren {
+        Arc::make_mut(&mut self.children)
     }
 }
 
@@ -1203,9 +1213,10 @@ struct Entry {
     kind: EntryKind,
     attrs: Attrs,
     /// Child topology, subtree roll-ups, and discovery state exist only for directories.
-    /// Keeping them behind one pointer prevents every file from paying for two roll-up
-    /// planes and an empty child map.
-    directory: Option<Box<DirectoryEntry>>,
+    /// Keeping them behind one `Arc` pointer preserves the 96-byte slot budget (niche
+    /// optimization keeps `Option<Arc<DirectoryEntry>>` at 8 bytes) while sharing untouched
+    /// sibling directories across copy-on-write chunk forks (`fdu-rztb`, `C1`).
+    directory: Option<Arc<DirectoryEntry>>,
 }
 
 struct NewEntry {
@@ -1220,6 +1231,10 @@ struct NewEntry {
 
 impl Entry {
     fn new(entry: NewEntry, children_complete: bool) -> Self {
+        Self::new_with_directory(entry, || DirectoryEntry::new(children_complete))
+    }
+
+    fn new_with_directory(entry: NewEntry, make_dir: impl FnOnce() -> DirectoryEntry) -> Self {
         let NewEntry { parent, name, ext_id, ignored, source, kind, attrs } = entry;
         Self {
             parent,
@@ -1232,7 +1247,7 @@ impl Entry {
             source,
             kind,
             attrs,
-            directory: kind.is_dir().then(|| Box::new(DirectoryEntry::new(children_complete))),
+            directory: kind.is_dir().then(|| Arc::new(make_dir())),
         }
     }
 
@@ -1245,11 +1260,9 @@ impl Entry {
     }
 
     fn new_detached(new_entry: NewEntry, children_complete: bool) -> Self {
-        let mut entry = Self::new(new_entry, children_complete);
-        if let Some(directory) = entry.directory.as_deref_mut() {
-            directory.children = DirectoryChildren::Sorted(Vec::new());
-        }
-        entry
+        Self::new_with_directory(new_entry, || {
+            DirectoryEntry::with_children(DirectoryChildren::Sorted(Vec::new()), children_complete)
+        })
     }
 
     fn directory(&self) -> &DirectoryEntry {
@@ -1257,7 +1270,7 @@ impl Entry {
     }
 
     fn directory_mut(&mut self) -> &mut DirectoryEntry {
-        self.directory.as_deref_mut().expect("directory entry must retain directory state")
+        Arc::make_mut(self.directory.as_mut().expect("directory entry must retain directory state"))
     }
 
     fn rollup(&self) -> &InternedPartitionRollUp {
@@ -1460,64 +1473,6 @@ fn unmerge_semantic_map(
 enum Slot {
     Occupied(Entry),
     Free { generation: u32, next_free: Option<u32> },
-}
-
-impl ExtTallyMap {
-    fn heap_bytes(&self) -> usize {
-        self.0.capacity().saturating_mul(std::mem::size_of::<(ExtId, ExtTally)>())
-    }
-}
-
-impl InternedRollUp {
-    fn heap_bytes(&self) -> usize {
-        self.by_ext.heap_bytes()
-    }
-}
-
-impl InternedPartitionRollUp {
-    fn heap_bytes(&self) -> usize {
-        let unignored = self.unignored.as_deref().map_or(0, |rollup| {
-            std::mem::size_of::<InternedRollUp>().saturating_add(rollup.heap_bytes())
-        });
-        self.all.heap_bytes().saturating_add(unignored)
-    }
-}
-
-impl DirectoryChildren {
-    fn heap_bytes(&self) -> usize {
-        match self {
-            Self::Sorted(ids) => ids.capacity().saturating_mul(std::mem::size_of::<EntryId>()),
-            Self::Mutable(children) => children
-                .keys()
-                .map(|name| {
-                    name.capacity().saturating_add(std::mem::size_of::<(OsString, EntryId)>() + 48)
-                })
-                .sum(),
-        }
-    }
-}
-
-impl DirectoryEntry {
-    fn heap_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            .saturating_add(self.children.heap_bytes())
-            .saturating_add(self.rollup.heap_bytes())
-    }
-}
-
-impl TransitiveBytes for Slot {
-    /// Extra heap bytes owned by this slot beyond its inline `size_of::<Slot>()` storage
-    /// (which `Vec<Slot>::transitive_bytes` already counts via `capacity * size_of::<Slot>()`).
-    fn transitive_bytes(&self) -> usize {
-        match self {
-            Self::Free { .. } => 0,
-            Self::Occupied(entry) => {
-                let name_bytes = entry.name.len();
-                let dir_bytes = entry.directory.as_deref().map_or(0, DirectoryEntry::heap_bytes);
-                name_bytes.saturating_add(dir_bytes)
-            }
-        }
-    }
 }
 
 /// The spare slots an arena keeps once bulk construction ends, as a fraction of its
@@ -1841,10 +1796,10 @@ pub struct Index {
     /// no-ops, and because one record per sweep costs nothing against millions of
     /// entries. Nested and repeated sweeps collapse: a new record replaces any it
     /// covers.
-    verified: TrackedCow<Vec<(PathBuf, i64)>>,
+    verified: Vec<(PathBuf, i64)>,
     /// Interner storage: id → live name. Ids are indexes into this vector, and a
     /// vacant slot holds `None` until it is reissued.
-    ext_names: TrackedCow<Vec<Option<String>>>,
+    ext_names: Arc<Vec<Option<String>>>,
     /// Interner lookup: name → id.
     ext_ids: BTreeMap<String, ExtId>,
     /// Live file entries holding each extension id, parallel to `ext_names`.
@@ -1866,12 +1821,12 @@ pub struct Index {
     /// another would serve a snapshot that is wrong in a way nothing checks.
     types: std::sync::Arc<crate::classify::TypeRegistry>,
     /// Exact fixed control sources and their derived matchers.
-    controls: TrackedCow<crate::control::ControlTable>,
+    controls: Arc<crate::control::ControlTable>,
     /// Control files whose text could not be read in the latest owning pass.
     /// Their governing descendants have unknown ignore classification.
-    unreadable_control_paths: TrackedCow<BTreeSet<PathBuf>>,
+    unreadable_control_paths: Arc<BTreeSet<PathBuf>>,
     freshness_epoch: u64,
-    freshness_marks: TrackedCow<BTreeMap<PathBuf, FreshnessMark>>,
+    freshness_marks: BTreeMap<PathBuf, FreshnessMark>,
     /// Scopes the observer could not register a watch for
     /// ([`InvalidateReason::WatchRegistrationFailed`]).
     ///
@@ -1880,12 +1835,12 @@ pub struct Index {
     /// reconciliation, and keeps the observation gap that says why, until the observer
     /// reports it watched ([`InvalidateReason::WatchSetupRace`] at or above it) or it is
     /// removed. Freshness marks cannot carry this: a reconciliation of a scope clears them.
-    unobserved: TrackedCow<BTreeSet<PathBuf>>,
+    unobserved: BTreeSet<PathBuf>,
     /// Coherent opened-root state. Detached indexes retain the settled default and do
     /// not acquire live identity or worker ownership by carrying this value.
     state: IndexState,
     /// Bounded diagnostic details summarized by `state.issues`.
-    issues: TrackedCow<Vec<Issue>>,
+    issues: Arc<Vec<Issue>>,
     /// The freshness epoch at which each retained issue was last observed, in step with
     /// `issues`. A reconciliation only disproves an issue observed before it began.
     issue_epochs: Vec<u64>,
@@ -2039,7 +1994,7 @@ enum IndexChildren<'a> {
 
 impl<'a> IndexChildren<'a> {
     fn new(arena: &'a Arena<Slot>, entry: &'a Entry) -> Self {
-        match entry.directory.as_deref().map(|directory| &directory.children) {
+        match entry.directory.as_deref().map(|directory| directory.children.as_ref()) {
             None => Self::Empty,
             Some(DirectoryChildren::Sorted(ids)) => Self::Sorted { arena, ids: ids.iter() },
             Some(DirectoryChildren::Mutable(children)) => Self::Mutable(children.iter()),
@@ -2110,37 +2065,26 @@ impl ExactSizeIterator for IndexChildren<'_> {
 /// Built by exhaustive destructuring of [`Index`] so serving orders (`serving`), commit
 /// history (`journal`), and mutation-only structures are excluded by construction.
 ///
-/// Field drop order invariant: every `Arc<Tracked<...>>` allocation is declared BEFORE
-/// `_lease` so historical copy-on-write bytes are released back to [`PinCoordinator`]
-/// *before* `active_pins` decrements and wakes waiting writers.
+/// Field drop order invariant: every pinned `Arc` allocation is declared BEFORE `_lease`
+/// so historical chunks release before `active_pins` decrements and wakes a waiting reader.
 #[derive(Debug)]
 pub(crate) struct PinnedIndex {
     root_path: PathBuf,
     scope: ScanScope,
     arena: Arena<Slot>,
     live: u64,
-    #[allow(dead_code)]
+    #[cfg(test)]
     clock: Clock,
-    #[allow(dead_code)]
-    scanned_at_ns: i64,
-    #[allow(dead_code)]
-    captured_at_ns: i64,
     writing_pass_started_at_ns: i64,
-    #[allow(dead_code)]
-    verified: Arc<Tracked<Vec<(PathBuf, i64)>>>,
-    ext_names: Arc<Tracked<Vec<Option<String>>>>,
+    ext_names: Arc<Vec<Option<String>>>,
     content: Option<Arc<ContentIndex>>,
     types: Arc<crate::classify::TypeRegistry>,
-    controls: Arc<Tracked<crate::control::ControlTable>>,
-    unreadable_control_paths: Arc<Tracked<BTreeSet<PathBuf>>>,
-    #[allow(dead_code)]
-    freshness_marks: Arc<Tracked<BTreeMap<PathBuf, FreshnessMark>>>,
-    #[allow(dead_code)]
-    unobserved: Arc<Tracked<BTreeSet<PathBuf>>>,
+    controls: Arc<crate::control::ControlTable>,
+    unreadable_control_paths: Arc<BTreeSet<PathBuf>>,
     state: IndexState,
-    issues: Arc<Tracked<Vec<Issue>>>,
+    issues: Arc<Vec<Issue>>,
     folded: Option<Arc<Vec<FoldedFiles>>>,
-    /// Dropped LAST after all pinned `Arc<Tracked<...>>` chunks release their bytes.
+    /// Dropped LAST after all pinned `Arc` chunks release.
     _lease: Option<PinLease>,
 }
 
@@ -2204,7 +2148,7 @@ impl<'a> IndexView<'a> {
     }
 
     fn child(self, parent: EntryId, name: &OsStr) -> Option<EntryId> {
-        let children = &self.entry(parent).directory.as_deref()?.children;
+        let children = self.entry(parent).directory.as_deref()?.children.as_ref();
         match children {
             DirectoryChildren::Sorted(ids) => ids
                 .binary_search_by(|id| self.entry(*id).name().cmp(name))
@@ -2269,10 +2213,8 @@ impl<'a> IndexView<'a> {
                 match entry.kind {
                     EntryKind::Dir => stack.push((child, path)),
                     EntryKind::File => {
-                        if !crate::control::is_control_file(&path)
-                            && self
-                                .ignored_classification_of(&path, child)
-                                .is_some_and(|ignored| self.scope.population.admits(ignored))
+                        if self.scope.population.admits(entry.ignored)
+                            && self.control_classification_known(&path)
                             && content.file(&path).is_none_or(|record| {
                                 record.fingerprint != entry.attrs.fingerprint()
                             })
@@ -2532,6 +2474,26 @@ impl<'a> IndexView<'a> {
         if id == EntryId::ROOT {
             return crate::IgnoredFrom::NotIgnored;
         }
+        if self.all_controls_known() {
+            let mut depth = 0_u32;
+            let mut shallowest_from_leaf: Option<u32> = None;
+            let mut current = Some(id);
+            while let Some(node) = current {
+                if node == EntryId::ROOT {
+                    break;
+                }
+                let entry = self.entry(node);
+                if entry.ignored {
+                    shallowest_from_leaf = Some(depth);
+                }
+                depth = depth.saturating_add(1);
+                current = entry.parent;
+            }
+            return match shallowest_from_leaf {
+                Some(from_leaf) => crate::IgnoredFrom::Depth(depth - 1 - from_leaf),
+                None => crate::IgnoredFrom::NotIgnored,
+            };
+        }
         let mut chain = Vec::new();
         let mut current = Some(id);
         while let Some(node) = current {
@@ -2542,17 +2504,9 @@ impl<'a> IndexView<'a> {
             current = self.entry(node).parent;
         }
         chain.reverse();
-        if self.controls.refused_len() == 0 {
-            for (depth, &node) in chain.iter().enumerate() {
-                if self.entry(node).ignored {
-                    return crate::IgnoredFrom::Depth(u32::try_from(depth).unwrap_or(u32::MAX));
-                }
-            }
-            return crate::IgnoredFrom::NotIgnored;
-        }
         let mut parent_path = PathBuf::new();
         for (depth, &node) in chain.iter().enumerate() {
-            if self.controls.has_refusal_at(&parent_path) {
+            if !self.controls_known_in(&parent_path) {
                 return crate::IgnoredFrom::Unknown;
             }
             let entry = self.entry(node);
@@ -2616,31 +2570,7 @@ struct FreshnessMark {
 #[derive(Clone, Debug)]
 pub struct IndexHandle {
     inner: Arc<RwLock<Index>>,
-    pin_coordinator: Option<Arc<PinCoordinator>>,
-}
-
-/// Write guard holding the index write lock paired with a pre-acquired [`WritePermit`].
-///
-/// Field drop order invariant: `guard` (`RwLockWriteGuard`) drops BEFORE `_permit`
-/// (`WritePermit`), so the write lock is always released before an exclusive budget
-/// permit clears and admits waiting readers.
-struct WriteGuard<'a> {
-    guard: std::sync::RwLockWriteGuard<'a, Index>,
-    _permit: Option<WritePermit>,
-}
-
-impl std::ops::Deref for WriteGuard<'_> {
-    type Target = Index;
-
-    fn deref(&self) -> &Self::Target {
-        &self.guard
-    }
-}
-
-impl std::ops::DerefMut for WriteGuard<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.guard
-    }
+    pin_gate: Option<Arc<PinGate>>,
 }
 
 /// Index-owned part of one progressive discovery commit.
@@ -2651,6 +2581,14 @@ impl std::ops::DerefMut for WriteGuard<'_> {
 pub(crate) struct DiscoveryCommit {
     pub(crate) directory_complete: Option<PathBuf>,
     pub(crate) transition: Option<DiscoveryTransition>,
+}
+
+/// Single-pass root-to-leaf lookup outcome (`C4`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LookupOutcome {
+    Present(EntryId),
+    KnownAbsent,
+    Unknown,
 }
 
 #[derive(Clone, Debug)]
@@ -2696,8 +2634,8 @@ pub(crate) enum ObservationTransition {
 impl IndexHandle {
     /// Wrap an owned index in the shared single-writer owner.
     pub fn new(index: Index) -> Self {
-        let pin_coordinator = index.arena.coordinator().cloned();
-        Self { inner: Arc::new(RwLock::new(index)), pin_coordinator }
+        let pin_gate = index.arena.gate().cloned();
+        Self { inner: Arc::new(RwLock::new(index)), pin_gate }
     }
 
     fn read_index(&self) -> crate::Result<std::sync::RwLockReadGuard<'_, Index>> {
@@ -2708,45 +2646,21 @@ impl IndexHandle {
         self.inner.write().map_err(|_| crate::Error::IndexLockPoisoned)
     }
 
-    /// Estimate the minimum copy-on-write fork footprint of a commit carrying `op_count`
-    /// mutations for pre-lock budget reservation (`A4`).
-    const fn write_fork_estimate(op_count: usize) -> usize {
-        if op_count == 0 {
-            return 0;
-        }
-        let chunks = if op_count > 8 { 8 } else { op_count };
-        chunks.saturating_mul(CHUNK_SIZE.saturating_mul(std::mem::size_of::<Slot>()))
-    }
-
-    /// Acquire a pre-lock copy-budget permit and then the index write guard.
-    ///
-    /// Never waits while holding `RwLock::write`; the returned [`WriteGuard`] releases
-    /// `RwLock::write` before dropping its permit.
-    fn write_index_budgeted(&self, op_count: usize) -> crate::Result<WriteGuard<'_>> {
-        let estimate = Self::write_fork_estimate(op_count);
-        let permit = self
-            .pin_coordinator
-            .as_ref()
-            .map(|coordinator| coordinator.acquire_write_permit(estimate));
-        let guard = self.write_index()?;
-        Ok(WriteGuard { guard, _permit: permit })
-    }
-
     /// Admit one pinned read before acquiring the index read guard.
     pub(crate) fn acquire_pin(&self) -> std::result::Result<Option<PinLease>, PinCancelled> {
-        self.pin_coordinator.as_ref().map(PinCoordinator::acquire_pin).transpose()
+        self.pin_gate.as_ref().map(PinGate::acquire_pin).transpose()
     }
 
-    /// Wake any readers or writers waiting on pin concurrency or copy-budget pressure.
+    /// Wake any readers waiting for a pin slot (shutdown).
     pub(crate) fn cancel_pin_waits(&self) {
-        if let Some(coordinator) = &self.pin_coordinator {
-            coordinator.cancel();
+        if let Some(gate) = &self.pin_gate {
+            gate.cancel();
         }
     }
 
     #[cfg(test)]
     pub(crate) fn pin_stats(&self) -> Option<PinStats> {
-        self.pin_coordinator.as_ref().map(|coordinator| coordinator.stats())
+        self.pin_gate.as_ref().map(|gate| gate.stats())
     }
 
     /// Evaluate one owned result while holding exactly one coherent read boundary.
@@ -2774,8 +2688,7 @@ impl IndexHandle {
     /// Arbitrate and apply one observation under the single-writer lock.
     pub fn apply(&self, observation: &Observation) -> crate::Result<ApplyOutcome> {
         let prepared = prepare_observation(observation)?;
-        let outcome =
-            self.write_index_budgeted(observation.len())?.commit_prepared(prepared, true)?;
+        let outcome = self.write_index()?.commit_prepared(prepared, true)?;
         record_batch(BatchProvenance::Public, observation.len(), outcome.stats);
         Ok(outcome)
     }
@@ -2786,9 +2699,7 @@ impl IndexHandle {
         discovery: DiscoveryCommit,
     ) -> crate::Result<ApplyOutcome> {
         let prepared = prepare_observation(observation)?;
-        let op_count =
-            observation.len().saturating_add(usize::from(discovery.directory_complete.is_some()));
-        let outcome = self.write_index_budgeted(op_count)?.commit_prepared_with(
+        let outcome = self.write_index()?.commit_prepared_with(
             prepared,
             true,
             Some(discovery),
@@ -2817,7 +2728,7 @@ impl IndexHandle {
     ) -> crate::Result<ApplyOutcome> {
         let prepared = prepare_observation(observation)?;
         let outcome = self
-            .write_index_budgeted(observation.len())?
+            .write_index()?
             .commit_prepared_with(prepared, true, None, None, max_files, true)?;
         record_batch(BatchProvenance::Opened, observation.len(), outcome.stats);
         Ok(outcome)
@@ -2830,7 +2741,7 @@ impl IndexHandle {
         max_files: Option<u64>,
     ) -> crate::Result<ApplyOutcome> {
         let observed = batch.len();
-        let mut index = self.write_index_budgeted(observed)?;
+        let mut index = self.write_index()?;
         let prepared = index.prepare_scanner_batch(batch)?;
         let outcome =
             index.commit_prepared_with(prepared, true, Some(discovery), None, max_files, true)?;
@@ -2854,7 +2765,7 @@ impl IndexHandle {
         transition: ObservationTransition,
     ) -> crate::Result<ApplyOutcome> {
         let prepared = prepare_observation(&Observation::default())?;
-        let outcome = self.write_index_budgeted(0)?.commit_prepared_with(
+        let outcome = self.write_index()?.commit_prepared_with(
             prepared,
             true,
             None,
@@ -3030,7 +2941,7 @@ impl IndexHandle {
     }
 
     pub(crate) fn begin_reconcile(&self, path: &Path) -> crate::Result<(u64, Option<Commit>)> {
-        self.write_index_budgeted(0)?.begin_reconcile(path)
+        self.write_index()?.begin_reconcile(path)
     }
 
     pub(crate) fn begin_reconciles(
@@ -3038,18 +2949,18 @@ impl IndexHandle {
         paths: &[PathBuf],
         announce: ReconcileAnnouncement,
     ) -> crate::Result<(Vec<u64>, Option<Commit>)> {
-        self.write_index_budgeted(0)?.begin_reconciles(paths, announce)
+        self.write_index()?.begin_reconciles(paths, announce)
     }
 
     pub(crate) fn finish_reconciles(
         &self,
         closes: &[ReconcileClose<'_>],
     ) -> crate::Result<ReconcileFinish> {
-        self.write_index_budgeted(0)?.finish_reconciles(closes)
+        self.write_index()?.finish_reconciles(closes)
     }
 
     pub(crate) fn announce_reconcile(&self, started_at: u64) -> crate::Result<Option<Commit>> {
-        self.write_index_budgeted(0)?.announce_reconcile(started_at)
+        self.write_index()?.announce_reconcile(started_at)
     }
 
     pub(crate) fn finish_reconcile(
@@ -3061,7 +2972,7 @@ impl IndexHandle {
         failed_paths: &[PathBuf],
         errors: ReconcileErrors<'_>,
     ) -> crate::Result<ReconcileFinish> {
-        self.write_index_budgeted(0)?.finish_reconcile(
+        self.write_index()?.finish_reconcile(
             path,
             started_at,
             complete,
@@ -3096,7 +3007,7 @@ impl IndexHandle {
         provenance: BatchProvenance,
     ) -> crate::Result<ApplyOutcome> {
         let prepared = prepare_observation(observation)?;
-        let mut index = self.write_index_budgeted(observation.len())?;
+        let mut index = self.write_index()?;
         if index
             .active_reconciles
             .get(&started_at)
@@ -3128,7 +3039,7 @@ impl IndexHandle {
         observation: &Observation,
     ) -> crate::Result<Option<ApplyOutcome>> {
         let prepared = prepare_observation(observation)?;
-        let mut index = self.write_index_budgeted(observation.len())?;
+        let mut index = self.write_index()?;
         if index.clock() != clock {
             return Ok(None);
         }
@@ -3143,7 +3054,7 @@ impl IndexHandle {
         max_files: Option<u64>,
     ) -> crate::Result<Option<ApplyOutcome>> {
         let prepared = prepare_observation(observation)?;
-        let mut index = self.write_index_budgeted(observation.len())?;
+        let mut index = self.write_index()?;
         if index.clock() != clock {
             return Ok(None);
         }
@@ -3285,7 +3196,7 @@ impl DetachedIndexBuilder {
         types: std::sync::Arc<crate::classify::TypeRegistry>,
     ) -> Self {
         let mut index = Index::new_with_scope_and_types(root_path, scope, types);
-        index.entry_mut(EntryId::ROOT).directory_mut().children =
+        *index.entry_mut(EntryId::ROOT).directory_mut().children_mut() =
             DirectoryChildren::Sorted(Vec::new());
         Self {
             index,
@@ -3372,10 +3283,10 @@ impl DetachedIndexBuilder {
             );
             match control {
                 Op::ControlUpsert { path, source } => {
-                    self.index.controls.make_mut().upsert(&path, source)?;
+                    Arc::make_mut(&mut self.index.controls).upsert(&path, source)?;
                 }
                 Op::ControlRemove { path } => {
-                    self.index.controls.make_mut().remove(&path)?;
+                    Arc::make_mut(&mut self.index.controls).remove(&path)?;
                 }
                 _ => unreachable!("detached directory retains only fixed-control operations"),
             }
@@ -3650,21 +3561,21 @@ impl Index {
         types: std::sync::Arc<crate::classify::TypeRegistry>,
         journal_capacity_bytes: usize,
     ) -> Self {
-        Self::new_opened_with_scope_types_journal_and_pin_policy(
+        Self::new_opened_with_scope_types_journal_and_max_pins(
             root_path,
             scope,
             types,
             journal_capacity_bytes,
-            PinPolicy::default(),
+            DEFAULT_MAX_CONCURRENT_PINS,
         )
     }
 
-    pub(crate) fn new_opened_with_scope_types_journal_and_pin_policy(
+    pub(crate) fn new_opened_with_scope_types_journal_and_max_pins(
         root_path: impl Into<PathBuf>,
         scope: ScanScope,
         types: std::sync::Arc<crate::classify::TypeRegistry>,
         journal_capacity_bytes: usize,
-        pin_policy: PinPolicy,
+        max_concurrent_pins: usize,
     ) -> Self {
         assert_eq!(
             scope.type_rules_fingerprint,
@@ -3672,14 +3583,14 @@ impl Index {
             "an index's registry must match its semantic scope"
         );
         let serving = ServingIndexes::default();
-        let coordinator = PinCoordinator::new(pin_policy);
+        let gate = PinGate::new(max_concurrent_pins);
         Self::new_with_journal_capacity_bytes(
             root_path,
             scope,
             journal_capacity_bytes,
             types,
             Some(Box::new(serving)),
-            Some(coordinator),
+            Some(gate),
         )
     }
 
@@ -3689,7 +3600,7 @@ impl Index {
         journal_capacity_bytes: usize,
         types: std::sync::Arc<crate::classify::TypeRegistry>,
         serving: Option<Box<ServingIndexes>>,
-        pin_coordinator: Option<Arc<PinCoordinator>>,
+        pin_gate: Option<Arc<PinGate>>,
     ) -> Self {
         let root = Entry::new(
             NewEntry {
@@ -3704,8 +3615,8 @@ impl Index {
             true,
         );
         let constructed_at_ns = Self::now_unix_nanos();
-        let mut arena = match &pin_coordinator {
-            Some(coordinator) => Arena::new_shared(Some(Arc::clone(coordinator))),
+        let mut arena = match pin_gate {
+            Some(gate) => Arena::new_shared(Some(gate)),
             None => Arena::new_owned(),
         };
         arena.push(Slot::Occupied(root));
@@ -3724,10 +3635,10 @@ impl Index {
             pending_invalidations: Vec::new(),
             stale_maxima: BTreeSet::new(),
             freshness_epoch: 0,
-            freshness_marks: TrackedCow::new(BTreeMap::new(), pin_coordinator.clone()),
-            unobserved: TrackedCow::new(BTreeSet::new(), pin_coordinator.clone()),
+            freshness_marks: BTreeMap::new(),
+            unobserved: BTreeSet::new(),
             state: IndexState::default(),
-            issues: TrackedCow::new(Vec::new(), pin_coordinator.clone()),
+            issues: Arc::new(Vec::new()),
             issue_epochs: Vec::new(),
             omitted_issue_epochs: BTreeMap::new(),
             serving,
@@ -3738,18 +3649,15 @@ impl Index {
             persistence_owed: true,
             active_root_reconciles: BTreeMap::new(),
             active_reconciles: BTreeMap::new(),
-            verified: TrackedCow::new(Vec::new(), pin_coordinator.clone()),
-            ext_names: TrackedCow::new(Vec::new(), pin_coordinator.clone()),
+            verified: Vec::new(),
+            ext_names: Arc::new(Vec::new()),
             ext_ids: BTreeMap::new(),
             ext_refcounts: Vec::new(),
             free_ext_ids: Vec::new(),
             content: None,
             types,
-            controls: TrackedCow::new(
-                crate::control::ControlTable::default(),
-                pin_coordinator.clone(),
-            ),
-            unreadable_control_paths: TrackedCow::new(BTreeSet::new(), pin_coordinator),
+            controls: Arc::new(crate::control::ControlTable::default()),
+            unreadable_control_paths: Arc::new(BTreeSet::new()),
             folded: None,
         }
     }
@@ -3794,13 +3702,13 @@ impl Index {
             pending_invalidations: _,
             stale_maxima: _,
             applying_source: _,
-            scanned_at_ns,
-            captured_at_ns,
+            scanned_at_ns: _,
+            captured_at_ns: _,
             writing_pass_started_at_ns,
             persistence_owed: _,
             active_root_reconciles: _,
             active_reconciles: _,
-            verified,
+            verified: _,
             ext_names,
             ext_ids: _,
             ext_refcounts: _,
@@ -3810,8 +3718,8 @@ impl Index {
             controls,
             unreadable_control_paths,
             freshness_epoch: _,
-            freshness_marks,
-            unobserved,
+            freshness_marks: _,
+            unobserved: _,
             state,
             issues,
             issue_epochs: _,
@@ -3819,25 +3727,22 @@ impl Index {
             serving: _,
             folded,
         } = self;
+        let _ = clock;
         PinnedIndex {
             root_path: root_path.clone(),
             scope: *scope,
             arena: arena.pin(),
             live: *live,
+            #[cfg(test)]
             clock: *clock,
-            scanned_at_ns: *scanned_at_ns,
-            captured_at_ns: *captured_at_ns,
             writing_pass_started_at_ns: *writing_pass_started_at_ns,
-            verified: verified.pin(),
-            ext_names: ext_names.pin(),
+            ext_names: Arc::clone(ext_names),
             content: content.as_ref().map(Arc::clone),
             types: Arc::clone(types),
-            controls: controls.pin(),
-            unreadable_control_paths: unreadable_control_paths.pin(),
-            freshness_marks: freshness_marks.pin(),
-            unobserved: unobserved.pin(),
+            controls: Arc::clone(controls),
+            unreadable_control_paths: Arc::clone(unreadable_control_paths),
             state: *state,
-            issues: issues.pin(),
+            issues: Arc::clone(issues),
             folded: folded.as_ref().map(Arc::clone),
             _lease: lease,
         }
@@ -3940,7 +3845,7 @@ impl Index {
     /// refusals are only meaningful under the limits that made them.
     pub(crate) fn set_control_limits(&mut self, limits: crate::control::ControlLimits) {
         debug_assert!(self.controls.is_vacant(), "the control limits are set before any control");
-        self.controls.replace(crate::control::ControlTable::with_limits(limits));
+        self.controls = Arc::new(crate::control::ControlTable::with_limits(limits));
     }
 
     /// Refuse `limits` unless they are the ones this index's scope was taken under.
@@ -3990,7 +3895,7 @@ impl Index {
         // governs anything no bit can move. Walking the tree to confirm it allocated a path
         // per entry on every snapshot load, including the common load with no controls.
         let unchanged = controls.is_empty() && self.controls.is_empty();
-        self.controls.replace(controls);
+        self.controls = Arc::new(controls);
         if unchanged {
             return Ok(());
         }
@@ -4145,7 +4050,7 @@ impl Index {
 
     /// Owned, self-describing roll-up state for the whole tree.
     pub fn total(&self) -> RollUp {
-        self.named_rollup(&self.entry(EntryId::ROOT).rollup().all)
+        self.view().total()
     }
 
     /// Both fixed aggregate partitions for the complete tree.
@@ -4156,8 +4061,7 @@ impl Index {
     /// state: its unignored partition equals `all` only because no rule was read.
     /// [`Self::total`] answers the `all` partition for any index.
     pub fn partition_total(&self) -> crate::Result<PartitionRollUp> {
-        self.require_observed_controls()?;
-        Ok(self.named_partitions(self.entry(EntryId::ROOT).rollup()))
+        self.view().partition_total()
     }
 
     /// Map-free whole-tree totals for in-crate reporting paths.
@@ -4354,12 +4258,12 @@ impl Index {
                     self.pending_invalidations.push((path.clone(), *reason));
                     match reason {
                         InvalidateReason::WatchRegistrationFailed => {
-                            self.unobserved.make_mut().insert(path.clone());
+                            self.unobserved.insert(path.clone());
                         }
                         // Watched now, so what is below is observed from here on; the
                         // reconciliation this requests retires the gaps that said not.
                         InvalidateReason::WatchSetupRace => {
-                            self.unobserved.make_mut().retain(|scope| !scope.starts_with(path));
+                            self.unobserved.retain(|scope| !scope.starts_with(path));
                         }
                         _ => {}
                     }
@@ -4552,13 +4456,21 @@ impl Index {
                             DiscoveryTransition::BeginWithObservation(obs) => obs,
                             _ => self.state.observation,
                         };
-                        self.arena.for_each_mut(|slot| {
-                            if let Slot::Occupied(entry) = slot
-                                && entry.kind == EntryKind::Dir
-                            {
-                                entry.directory_mut().children_complete = false;
-                            }
-                        });
+                        self.arena.for_each_mut_if(
+                            |slot| {
+                                matches!(
+                                    slot,
+                                    Slot::Occupied(entry)
+                                        if entry.kind == EntryKind::Dir
+                                            && entry.directory().children_complete
+                                )
+                            },
+                            |slot| {
+                                if let Slot::Occupied(entry) = slot {
+                                    entry.directory_mut().children_complete = false;
+                                }
+                            },
+                        );
                         self.recompute_incomplete_dirs();
                         self.state = IndexState {
                             phase: LifecyclePhase::Discovering,
@@ -4569,7 +4481,7 @@ impl Index {
                             progress: DiscoveryProgress::default(),
                             issues: crate::IssueSummary::default(),
                         };
-                        self.issues.make_mut().clear();
+                        Arc::make_mut(&mut self.issues).clear();
                         self.issue_epochs.clear();
                         self.omitted_issue_epochs.clear();
                     }
@@ -4583,6 +4495,7 @@ impl Index {
                                 self.state.observation,
                                 ObservationState::Unavailable { .. }
                             ) {
+                                self.mark_root_at_least_stale();
                                 Freshness::Stale
                             } else {
                                 Freshness::Fresh
@@ -4623,6 +4536,13 @@ impl Index {
                         self.state.phase = LifecyclePhase::Stopped;
                         if self.state.coverage != Coverage::Complete {
                             self.state.coverage = Coverage::Partial(CoverageReason::Cancelled);
+                        }
+                        if matches!(
+                            self.state.observation,
+                            ObservationState::Starting | ObservationState::Active
+                        ) {
+                            self.state.observation =
+                                ObservationState::Unavailable { reason: IssueKind::ObservationGap };
                         }
                     }
                     DiscoveryTransition::Failed(issue) => {
@@ -4691,11 +4611,10 @@ impl Index {
                     }
                 }
                 ObservationTransition::Unavailable(issue) => {
-                    if self.state.phase == LifecyclePhase::Stopped
-                        && self.state.observation == ObservationState::Disabled
+                    if matches!(self.state.phase, LifecyclePhase::Stopped | LifecyclePhase::Failed)
                     {
-                        // A terminal stopped root that never requested observation ignores
-                        // late observer degradation.
+                        // Terminal roots keep their terminal ObservationState reason,
+                        // Freshness, and issue set immutable against late watch exits (`B5`).
                     } else {
                         if matches!(
                             self.state.phase,
@@ -4705,22 +4624,17 @@ impl Index {
                         }
                         self.state.observation =
                             ObservationState::Unavailable { reason: issue.kind };
-                        if !matches!(
-                            self.state.phase,
-                            LifecyclePhase::Stopped | LifecyclePhase::Failed
-                        ) {
-                            self.mark_unfresh(Path::new(""), Freshness::Stale);
-                            if self.state.coverage
-                                == Coverage::Partial(CoverageReason::Inaccessible)
-                                || self.state.freshness == Freshness::Partial
-                            {
-                                self.state.freshness = Freshness::Partial;
-                            } else {
-                                self.state.freshness = Freshness::Stale;
-                            }
-                        } else if self.state.phase == LifecyclePhase::Stopped
-                            && self.state.freshness == Freshness::Fresh
+                        // Clear per-subtree watcher registration gaps so subsequent manual
+                        // full refreshes can reach `Freshness::Fresh` while durable
+                        // `ObservationState::Unavailable` keeps lost observation visible (`B4`).
+                        self.unobserved.clear();
+                        self.mark_root_at_least_stale();
+                        if self.state.coverage == Coverage::Partial(CoverageReason::Inaccessible)
+                            || self.state.freshness == Freshness::Partial
+                            || self.freshness() == Freshness::Partial
                         {
+                            self.state.freshness = Freshness::Partial;
+                        } else {
                             self.state.freshness = Freshness::Stale;
                         }
                         self.retain_issue(issue);
@@ -4732,6 +4646,7 @@ impl Index {
                         self.state.freshness = Freshness::Partial;
                         self.state.observation =
                             ObservationState::Unavailable { reason: issue.kind };
+                        self.unobserved.clear();
                         self.retain_issue(issue);
                     }
                 }
@@ -4894,7 +4809,7 @@ impl Index {
                 .binary_search_by(|retained| compare_issues(retained, &issue))
                 .unwrap_or_else(|position| position);
             if position < MAX_RETAINED_ISSUES {
-                let issues = self.issues.make_mut();
+                let issues = Arc::make_mut(&mut self.issues);
                 issues.insert(position, issue);
                 self.issue_epochs.insert(position, epoch);
                 if issues.len() > MAX_RETAINED_ISSUES {
@@ -4976,7 +4891,7 @@ impl Index {
                         && self.unobserved.contains(issue_path))
             }) && self.issue_epochs[position] < started_at;
             if disproven {
-                self.issues.make_mut().remove(position);
+                Arc::make_mut(&mut self.issues).remove(position);
                 self.issue_epochs.remove(position);
             } else {
                 position += 1;
@@ -5130,7 +5045,7 @@ impl Index {
     /// was written, and replaying that verbatim would let an unverified answer claim
     /// currency it has not earned.
     pub(crate) fn mark_unverified(&mut self) {
-        self.freshness_marks.make_mut().clear();
+        self.freshness_marks.clear();
         self.mark_unfresh(Path::new(""), Freshness::Stale);
         self.state.source = Source::Cached;
         self.state.freshness = Freshness::Stale;
@@ -5138,18 +5053,32 @@ impl Index {
 
     pub(crate) fn set_initial_freshness(&mut self, complete: bool) {
         if complete {
-            self.arena.for_each_mut(|slot| {
-                if let Slot::Occupied(entry) = slot
-                    && entry.kind == EntryKind::Dir
-                {
-                    let dir = entry.directory_mut();
-                    dir.children_complete = true;
-                    dir.rollup.all.incomplete_dirs = 0;
-                    if let Some(unignored) = dir.rollup.unignored.as_deref_mut() {
-                        unignored.incomplete_dirs = 0;
+            self.arena.for_each_mut_if(
+                |slot| {
+                    matches!(
+                        slot,
+                        Slot::Occupied(entry)
+                            if entry.kind == EntryKind::Dir
+                                && (!entry.directory().children_complete
+                                    || entry.rollup().all.incomplete_dirs != 0
+                                    || entry
+                                        .rollup()
+                                        .unignored
+                                        .as_deref()
+                                        .is_some_and(|u| u.incomplete_dirs != 0))
+                    )
+                },
+                |slot| {
+                    if let Slot::Occupied(entry) = slot {
+                        let dir = entry.directory_mut();
+                        dir.children_complete = true;
+                        dir.rollup.all.incomplete_dirs = 0;
+                        if let Some(unignored) = dir.rollup.unignored.as_deref_mut() {
+                            unignored.incomplete_dirs = 0;
+                        }
                     }
-                }
-            });
+                },
+            );
         }
         self.set_initial_state(complete);
     }
@@ -5181,7 +5110,7 @@ impl Index {
     /// The index-wide lifecycle state a first pass leaves, whatever it records of each
     /// directory's own listing.
     fn set_initial_state(&mut self, complete: bool) {
-        self.freshness_marks.make_mut().clear();
+        self.freshness_marks.clear();
         if complete {
             self.state.phase = LifecyclePhase::Ready;
             self.state.coverage = Coverage::Complete;
@@ -5203,13 +5132,20 @@ impl Index {
         if errors.is_empty() {
             return;
         }
-        self.arena.for_each_mut(|slot| {
-            if let Slot::Occupied(entry) = slot
-                && entry.kind.is_dir()
-            {
-                entry.directory_mut().children_complete = false;
-            }
-        });
+        self.arena.for_each_mut_if(
+            |slot| {
+                matches!(
+                    slot,
+                    Slot::Occupied(entry)
+                        if entry.kind == EntryKind::Dir && entry.directory().children_complete
+                )
+            },
+            |slot| {
+                if let Slot::Occupied(entry) = slot {
+                    entry.directory_mut().children_complete = false;
+                }
+            },
+        );
         let mut failed = Vec::with_capacity(errors.len());
         for error in errors {
             let Some(path) = Issue::from_error_under(&self.root_path, error).path else {
@@ -5226,7 +5162,7 @@ impl Index {
         failed.dedup();
         let listings: Vec<_> =
             failed.iter().map(|path| self.failed_listing_boundary(path)).collect();
-        self.freshness_marks.make_mut().clear();
+        self.freshness_marks.clear();
         for path in &failed {
             self.mark_unfresh(path, Freshness::Partial);
         }
@@ -5268,16 +5204,16 @@ impl Index {
     }
 
     pub(crate) fn record_walk_errors(&mut self, errors: &mut Vec<crate::Error>) {
-        self.issues.make_mut().clear();
+        Arc::make_mut(&mut self.issues).clear();
         self.issue_epochs.clear();
         self.omitted_issue_epochs.clear();
         self.state.issues = crate::IssueSummary::default();
         let root = self.root_path.clone();
         crate::scan::normalize_walk_errors(&root, errors);
-        self.unreadable_control_paths.make_mut().clear();
+        Arc::make_mut(&mut self.unreadable_control_paths).clear();
         for error in errors {
             if let Some(path) = crate::control::unreadable_control(&root, error) {
-                self.unreadable_control_paths.make_mut().insert(path);
+                Arc::make_mut(&mut self.unreadable_control_paths).insert(path);
             }
             self.retain_issue(Issue::from_error_under(&root, error));
         }
@@ -5394,7 +5330,7 @@ impl Index {
         }
         let previous_index_state = self.state;
         let previous = self.freshness_at(&path);
-        self.freshness_marks.make_mut().insert(
+        self.freshness_marks.insert(
             path.clone(),
             FreshnessMark { state: Freshness::Reconciling, epoch: started_at },
         );
@@ -5533,7 +5469,6 @@ impl Index {
             }
         }
         self.freshness_marks
-            .make_mut()
             .retain(|marked, mark| !marked.starts_with(&path) || mark.epoch > started_at);
         if fully_superseded {
             self.active_root_reconciles.remove(&started_at);
@@ -5558,8 +5493,7 @@ impl Index {
             control.starts_with(&path) || verified_control.as_deref() == Some(control)
         };
         if errors.disproves_old {
-            self.unreadable_control_paths
-                .make_mut()
+            Arc::make_mut(&mut self.unreadable_control_paths)
                 .retain(|control| !in_scope(control) || !still_owned(control));
         }
         for error in errors.errors.iter().chain(errors.terminal) {
@@ -5567,7 +5501,7 @@ impl Index {
                 && in_scope(&control)
                 && still_owned(&control)
             {
-                self.unreadable_control_paths.make_mut().insert(control);
+                Arc::make_mut(&mut self.unreadable_control_paths).insert(control);
             }
         }
         // Each listed directory is recorded on its own listing, complete pass or not: the
@@ -5661,7 +5595,7 @@ impl Index {
             // which carry stronger `Partial` marks below. Record the successful interval
             // once rather than manufacturing millions of unchanged entry updates.
             let now = Self::now_unix_nanos();
-            let verified = self.verified.make_mut();
+            let verified = &mut self.verified;
             verified.retain(|(verified_path, _)| !verified_path.starts_with(&path));
             verified.push((path.clone(), now));
             if verified.len() > MAX_VERIFIED_INTERVALS {
@@ -5764,8 +5698,19 @@ impl Index {
 
     fn mark_unfresh(&mut self, path: &Path, state: Freshness) -> u64 {
         let epoch = self.next_freshness_epoch();
-        self.freshness_marks.make_mut().insert(path.to_path_buf(), FreshnessMark { state, epoch });
+        self.freshness_marks.insert(path.to_path_buf(), FreshnessMark { state, epoch });
         epoch
+    }
+
+    /// Mark the root at least `Stale` without downgrading an existing `Partial` mark (`A5`, `B6`).
+    fn mark_root_at_least_stale(&mut self) {
+        if self
+            .freshness_marks
+            .get(Path::new(""))
+            .is_none_or(|mark| mark.state.rank() < Freshness::Stale.rank())
+        {
+            self.mark_unfresh(Path::new(""), Freshness::Stale);
+        }
     }
 
     /// Mint the next freshness epoch, which orders passes and marks against each other.
@@ -5861,10 +5806,15 @@ impl Index {
         let first = &self.journal[start];
         let last = &self.journal[end - 1];
         let count = u64::try_from(take).unwrap_or(u64::MAX);
-        let mut impact = Impact::default();
-        for entry in self.journal.range(start..end) {
-            impact.merge(&entry.commit.impact);
-        }
+        let impact = if take == 1 {
+            first.commit.impact.clone()
+        } else {
+            let mut accumulator = crate::engine_contract::ImpactAccumulator::default();
+            for entry in self.journal.range(start..end) {
+                accumulator.fold(&entry.commit.impact);
+            }
+            accumulator.finish()
+        };
         match detail {
             ChangeDetail::Commits => {
                 let commits =
@@ -5902,11 +5852,18 @@ impl Index {
             return Impact::full_reset();
         }
         let start = self.journal.partition_point(|entry| entry.commit.clock <= after);
-        let mut impact = Impact::default();
-        for entry in self.journal.range(start..) {
-            impact.merge(&entry.commit.impact);
+        let remaining = self.journal.len().saturating_sub(start);
+        if remaining == 0 {
+            return Impact::default();
         }
-        impact
+        if remaining == 1 {
+            return self.journal[start].commit.impact.clone();
+        }
+        let mut accumulator = crate::engine_contract::ImpactAccumulator::default();
+        for entry in self.journal.range(start..) {
+            accumulator.fold(&entry.commit.impact);
+        }
+        accumulator.finish()
     }
 
     /// Take the subtrees that producers escalated for re-scan.
@@ -5928,11 +5885,41 @@ impl Index {
 
     /// Look up an entry id by path relative to the root.
     pub fn lookup(&self, path: &Path) -> Option<EntryId> {
+        self.view().lookup(path)
+    }
+
+    /// Resolve `path` in a single zero-allocation root-to-leaf walk, classifying a missing
+    /// path as [`LookupOutcome::KnownAbsent`] whenever a complete parent directory omits the
+    /// next component or an intermediate ancestor is not a directory (`C4`).
+    pub(crate) fn lookup_or_known_absent(&self, path: &Path) -> LookupOutcome {
         let mut current = EntryId::ROOT;
-        for part in normalize(path)? {
-            current = self.child(current, part)?;
+        for component in path.components() {
+            let part = match component {
+                Component::Normal(part) => part,
+                Component::CurDir => continue,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return LookupOutcome::Unknown;
+                }
+            };
+            let entry = self.entry(current);
+            if entry.kind != EntryKind::Dir {
+                return LookupOutcome::KnownAbsent;
+            }
+            let Some(next) = self.child(current, part) else {
+                return if entry.directory().children_complete {
+                    LookupOutcome::KnownAbsent
+                } else {
+                    LookupOutcome::Unknown
+                };
+            };
+            current = next;
         }
-        Some(current)
+        LookupOutcome::Present(current)
+    }
+
+    /// Direct child lookup from an already-resolved parent [`EntryId`].
+    pub(crate) fn child_of(&self, parent: EntryId, name: &OsStr) -> Option<EntryId> {
+        self.child(parent, name)
     }
 
     /// Owned, self-describing roll-up state for a directory by relative path.
@@ -5998,6 +5985,7 @@ impl Index {
     }
 
     /// Capture one retained entry, optionally computing 0-based `ignored_from` provenance.
+    #[cfg(test)]
     pub(crate) fn entry_value_with_ignored_from(
         &self,
         path: &Path,
@@ -6044,48 +6032,14 @@ impl Index {
 
     /// Compute opt-in 0-based `ignored_from` provenance for retained entry `id`.
     ///
-    /// Walks root-to-entry along retained parent pointers so the fast path (no refused
-    /// control files) allocates nothing and returns the 0-based index of the first
-    /// effectively ignored component (including the entry itself). When governing rules
-    /// were not observed or an earlier directory had a refused `.gitignore` before any
-    /// ignored component was reached, returns [`crate::IgnoredFrom::Unknown`].
+    /// On the fast path (all governing `.gitignore` files read and admitted), walks upward
+    /// along retained parent pointers with zero heap allocations and returns the 0-based
+    /// index of the first effectively ignored component (including the entry itself). When
+    /// governing rules were not observed or an earlier directory had a refused or
+    /// unreadable `.gitignore` before any ignored component was reached, returns
+    /// [`crate::IgnoredFrom::Unknown`].
     pub(crate) fn ignored_from_of(&self, id: EntryId) -> crate::IgnoredFrom {
-        if !self.observes_controls() {
-            return crate::IgnoredFrom::Unknown;
-        }
-        if id == EntryId::ROOT {
-            return crate::IgnoredFrom::NotIgnored;
-        }
-        let mut chain = Vec::new();
-        let mut current = Some(id);
-        while let Some(node) = current {
-            if node == EntryId::ROOT {
-                break;
-            }
-            chain.push(node);
-            current = self.entry(node).parent;
-        }
-        chain.reverse();
-        if self.controls.refused_len() == 0 {
-            for (depth, &node) in chain.iter().enumerate() {
-                if self.entry(node).ignored {
-                    return crate::IgnoredFrom::Depth(u32::try_from(depth).unwrap_or(u32::MAX));
-                }
-            }
-            return crate::IgnoredFrom::NotIgnored;
-        }
-        let mut parent_path = PathBuf::new();
-        for (depth, &node) in chain.iter().enumerate() {
-            if self.controls.has_refusal_at(&parent_path) {
-                return crate::IgnoredFrom::Unknown;
-            }
-            let entry = self.entry(node);
-            if entry.ignored {
-                return crate::IgnoredFrom::Depth(u32::try_from(depth).unwrap_or(u32::MAX));
-            }
-            parent_path.push(entry.name());
-        }
-        crate::IgnoredFrom::NotIgnored
+        self.view().ignored_from_of(id)
     }
 
     pub(crate) fn portable_children(&self, path: &Path) -> Option<&PortableChildren> {
@@ -6326,72 +6280,31 @@ impl Index {
     /// A refusal may hide an ignore or a negation. Its descendants cannot be counted
     /// as known members of either population.
     pub fn ignored_classification(&self, path: &Path) -> Option<bool> {
-        let id = self.lookup(path)?;
-        self.ignored_classification_of(path, id)
-    }
-
-    /// Classification for a retained entry whose handle the caller already has.
-    pub(crate) fn ignored_classification_of(&self, path: &Path, id: EntryId) -> Option<bool> {
-        if !self.observes_controls() || !self.control_classification_known(path) {
-            return None;
-        }
-        self.try_entry(id).map(|entry| entry.ignored)
+        self.view().ignored_classification(path)
     }
 
     pub(crate) fn control_classification_known(&self, path: &Path) -> bool {
-        path.parent().is_none_or(|directory| self.controls_known_in(directory))
+        self.view().control_classification_known(path)
     }
 
     /// Whether the entries directly in `directory` have a known ignore classification, as
-    /// [`Self::ignored_classification_of`] decides it for each of them: it depends on
+    /// [`IndexView::ignored_classification_of`] decides it for each of them: it depends on
     /// their parent alone, so it is also what a folded tally of them may state
     /// ([`FoldedFiles::ignored`]).
     #[cfg(test)]
     pub(crate) fn children_classification_known(&self, directory: &Path) -> bool {
-        self.observes_controls() && self.controls_known_in(directory)
+        self.view().children_classification_known(directory)
     }
 
     /// Whether every control file in this index was admitted and read, so every directory
     /// has a known child ignore classification without per-directory ancestor checks.
-    #[cfg(test)]
     pub(crate) fn all_controls_known(&self) -> bool {
-        self.observes_controls()
-            && self.controls.refused_len() == 0
-            && self.unreadable_control_paths.is_empty()
-    }
-
-    /// Whether every control file that governs the entries in `directory` was admitted
-    /// and read: none was refused, and none could not be read.
-    fn controls_known_in(&self, directory: &Path) -> bool {
-        self.controls.children_classification_known(directory)
-            && (self.unreadable_control_paths.is_empty()
-                || !directory.ancestors().any(|ancestor| {
-                    self.unreadable_control_paths
-                        .iter()
-                        .any(|control| control.parent() == Some(ancestor))
-                }))
+        self.view().all_controls_known()
     }
 
     /// Whether ignored classification is known throughout this retained subtree.
     pub fn ignored_classification_complete_below(&self, path: &Path) -> bool {
-        self.observes_controls()
-            && self.controls.classification_known(path)
-            && !self.unreadable_control_paths.iter().any(|control| {
-                control.starts_with(path)
-                    || path
-                        .parent()
-                        .into_iter()
-                        .flat_map(Path::ancestors)
-                        .any(|directory| control.parent() == Some(directory))
-            })
-            && !self.controls.refusals().any(|refusal| {
-                refusal.path.starts_with(path)
-                    || path
-                        .parent()
-                        .into_iter()
-                        .flat_map(Path::ancestors)
-                        .any(|directory| refusal.path.parent() == Some(directory))
-            })
+        self.view().ignored_classification_complete_below(path)
     }
 
     /// Borrow direct children of a directory as `(name, id)` pairs in name order.
@@ -6423,34 +6336,7 @@ impl Index {
     /// deeper path spills to the heap. Collecting them into a vector and the path into a
     /// growing buffer cost three to five allocations a row on every opened read.
     pub fn path_of(&self, id: EntryId) -> Option<PathBuf> {
-        let mut inline = [OsStr::new(""); PATH_OF_INLINE_DEPTH];
-        let mut spilled: Vec<&OsStr> = Vec::new();
-        let (mut depth, mut bytes) = (0_usize, 0_usize);
-        let mut current = Some(id);
-        while let Some(node) = current {
-            let entry = self.try_entry(node)?;
-            if entry.parent.is_some() {
-                let name = entry.name();
-                if let Some(slot) = inline.get_mut(depth) {
-                    *slot = name;
-                } else {
-                    if spilled.is_empty() {
-                        spilled.extend_from_slice(&inline);
-                    }
-                    spilled.push(name);
-                }
-                depth += 1;
-                bytes += name.len();
-            }
-            current = entry.parent;
-        }
-        let names = if spilled.is_empty() { &inline[..depth] } else { spilled.as_slice() };
-        // One separator between each pair of names.
-        let mut path = PathBuf::with_capacity(bytes + depth.saturating_sub(1));
-        for name in names.iter().rev() {
-            path.push(name);
-        }
-        Some(path)
+        self.view().path_of(id)
     }
 
     /// Owned, self-describing roll-up state for an entry id, if it is a directory.
@@ -6467,15 +6353,7 @@ impl Index {
     /// is why a reader of activity takes it rather than only the files it can list.
     #[cfg(test)]
     pub(crate) fn newest_file_of(&self, id: EntryId) -> Option<Times> {
-        let entry = self.try_entry(id)?;
-        if !entry.kind.is_dir() {
-            return None;
-        }
-        let rollup = &entry.rollup().all;
-        (rollup.files > 0).then_some(Times {
-            modified: rollup.newest_mtime_ns,
-            changed: rollup.newest_changed_ns,
-        })
+        self.view().newest_file_of(id)
     }
 
     /// The newest time on each clock among every entry beneath a live directory, of any
@@ -6486,12 +6364,7 @@ impl Index {
     /// walk counted without keeping. The directory's own time is not part of it: whether
     /// that counts is the reader's rule, since a report root's never does.
     pub(crate) fn newest_activity_below(&self, id: EntryId) -> Option<Times> {
-        let entry = self.try_entry(id)?;
-        entry
-            .kind
-            .is_dir()
-            .then(|| entry.rollup().newest_activity)
-            .filter(|&newest| newest != NO_ACTIVITY)
+        self.view().newest_activity_below(id)
     }
 
     /// The directory below the root, least by path, that this index entered and whose
@@ -6562,9 +6435,7 @@ impl Index {
     /// omits.
     #[cfg(test)]
     pub(crate) fn folded_children(&self, id: EntryId) -> Option<FoldedFiles> {
-        let folded = self.folded.as_ref()?;
-        self.try_entry(id)?;
-        folded.get(id.idx()).copied().filter(|folded| folded.files > 0)
+        self.view().folded_children(id)
     }
 
     /// Attributes for an entry id, or `None` when the handle is stale.
@@ -6605,36 +6476,13 @@ impl Index {
     /// pending, while deleting a file removes both its entry and its content record.
     #[cfg(test)]
     pub(crate) fn content_has_pending(&self, profile: AnalysisSet) -> bool {
-        if !profile.is_enabled() {
-            return false;
-        }
-        let wanted = self.content_identity(profile);
-        let Some(content) = self.content().and_then(|content| content.admit(&wanted)) else {
-            return true;
-        };
-        if self.scope.population == crate::query::IgnoredEntries::Include {
-            return u64::try_from(content.len()).unwrap_or(u64::MAX)
-                < self.entry(EntryId::ROOT).rollup().files;
-        }
-        // Narrow populations retain control files for reconciliation and unknown
-        // files until their governing rules can be verified. Neither is an analysis
-        // candidate, so comparing against all retained regular files would make a
-        // complete analysis look perpetually partial.
-        let mut pending = false;
-        self.for_each_analysis_file(profile, |_, _, attrs, path| {
-            pending |=
-                content.file(&path).is_none_or(|record| record.fingerprint != attrs.fingerprint());
-        });
-        pending
+        self.view().content_has_pending(profile)
     }
 
     /// The content tier identity this index gives records of `analysis`: its own entry tier,
     /// which holds its type rules, the analyzer set, and the analyzers' versions and options.
     pub fn content_identity(&self, analysis: AnalysisSet) -> crate::ContentTierIdentity {
-        crate::ContentTierIdentity::for_request(
-            crate::EntryTierIdentity::of_scope(self.scope),
-            analysis,
-        )
+        self.view().content_identity(analysis)
     }
 
     /// Prepare the content tier to hold records of `request`'s identity, clearing it when
@@ -6844,7 +6692,7 @@ impl Index {
         use std::ops::Bound::{Excluded, Unbounded};
 
         let Some(entry) = self.try_entry(parent) else { return ResumedChildren::Empty };
-        match entry.directory.as_deref().map(|directory| &directory.children) {
+        match entry.directory.as_deref().map(|directory| directory.children.as_ref()) {
             None => ResumedChildren::Empty,
             Some(DirectoryChildren::Sorted(ids)) => {
                 let from = resume.map_or(0, |resume| resume.position).min(ids.len());
@@ -7446,7 +7294,7 @@ impl Index {
             .iter()
             .filter_map(|(path, _, _)| crate::control::ControlTable::affected_subtree(path).ok())
             .collect();
-        self.controls.replace(projected);
+        self.controls = Arc::new(projected);
         stats.controls = u64::try_from(changes.len() + refusals.len()).unwrap_or(u64::MAX);
         for (path, previous, current) in changes {
             effects.change(|| EffectiveChange::ControlUpdated { path, previous, current });
@@ -7767,7 +7615,7 @@ impl Index {
     }
 
     fn child(&self, parent: EntryId, name: &OsStr) -> Option<EntryId> {
-        let children = &self.entry(parent).directory.as_deref()?.children;
+        let children = self.entry(parent).directory.as_deref()?.children.as_ref();
         match children {
             DirectoryChildren::Sorted(ids) => ids
                 .binary_search_by(|id| self.entry(*id).name().cmp(name))
@@ -7787,7 +7635,11 @@ impl Index {
     /// mutation needs keyed insertion and removal, so the touched parent pays the
     /// name clones once; untouched one-shot topology stays compact.
     fn promote_children(&mut self, parent: EntryId) {
-        let ids = match &mut self.entry_mut(parent).directory_mut().children {
+        if matches!(self.entry(parent).directory().children.as_ref(), DirectoryChildren::Mutable(_))
+        {
+            return;
+        }
+        let ids = match self.entry_mut(parent).directory_mut().children_mut() {
             DirectoryChildren::Sorted(ids) => std::mem::take(ids),
             DirectoryChildren::Mutable(_) => return,
         };
@@ -7801,13 +7653,14 @@ impl Index {
             expected,
             "compact child names must remain unique before promotion"
         );
-        self.entry_mut(parent).directory_mut().children = DirectoryChildren::Mutable(children);
+        *self.entry_mut(parent).directory_mut().children_mut() =
+            DirectoryChildren::Mutable(children);
     }
 
     fn insert_child(&mut self, parent: EntryId, name: OsString, child: EntryId) {
         self.promote_children(parent);
         let entry = self.entry_mut(parent);
-        let DirectoryChildren::Mutable(children) = &mut entry.directory_mut().children else {
+        let DirectoryChildren::Mutable(children) = entry.directory_mut().children_mut() else {
             unreachable!("child promotion produces mutable storage")
         };
         children.insert(name, child);
@@ -7816,7 +7669,7 @@ impl Index {
 
     fn reserve_detached_children(&mut self, parent: EntryId, additional: usize) {
         let entry = self.entry_mut(parent);
-        let DirectoryChildren::Sorted(children) = &mut entry.directory_mut().children else {
+        let DirectoryChildren::Sorted(children) = entry.directory_mut().children_mut() else {
             unreachable!("detached directories retain sorted child storage")
         };
         children.reserve(additional);
@@ -7824,7 +7677,7 @@ impl Index {
 
     fn push_detached_child(&mut self, parent: EntryId, child: EntryId) {
         let entry = self.entry_mut(parent);
-        let DirectoryChildren::Sorted(children) = &mut entry.directory_mut().children else {
+        let DirectoryChildren::Sorted(children) = entry.directory_mut().children_mut() else {
             unreachable!("detached directories retain sorted child storage")
         };
         children.push(child);
@@ -7834,13 +7687,13 @@ impl Index {
     /// Put a detached directory's children back in name order after entries were
     /// appended to it out of order.
     fn sort_detached_children(&mut self, parent: EntryId) {
-        let DirectoryChildren::Sorted(ids) = &mut self.entry_mut(parent).directory_mut().children
+        let DirectoryChildren::Sorted(ids) = self.entry_mut(parent).directory_mut().children_mut()
         else {
             unreachable!("detached directories retain sorted child storage")
         };
         let mut ids = std::mem::take(ids);
         ids.sort_unstable_by(|left, right| self.entry(*left).name.cmp(&self.entry(*right).name));
-        self.entry_mut(parent).directory_mut().children = DirectoryChildren::Sorted(ids);
+        *self.entry_mut(parent).directory_mut().children_mut() = DirectoryChildren::Sorted(ids);
     }
 
     /// Merge a completed detached directory without cloning its retained roll-up.
@@ -7865,7 +7718,7 @@ impl Index {
     fn remove_child(&mut self, parent: EntryId, name: &OsStr) {
         self.promote_children(parent);
         let entry = self.entry_mut(parent);
-        let DirectoryChildren::Mutable(children) = &mut entry.directory_mut().children else {
+        let DirectoryChildren::Mutable(children) = entry.directory_mut().children_mut() else {
             unreachable!("child promotion produces mutable storage")
         };
         if children.remove(name).is_some() {
@@ -8098,7 +7951,7 @@ impl Index {
         }
         let id = if let Some(id) = self.free_ext_ids.pop() {
             let slot = id as usize;
-            self.ext_names.make_mut()[slot] = Some(name.to_string());
+            Arc::make_mut(&mut self.ext_names)[slot] = Some(name.to_string());
             self.ext_refcounts[slot] = 1;
             id
         } else {
@@ -8107,7 +7960,7 @@ impl Index {
                 .ok()
                 .filter(|id| *id != ExtId::MAX)
                 .expect("extension interner exhausted");
-            self.ext_names.make_mut().push(Some(name.to_string()));
+            Arc::make_mut(&mut self.ext_names).push(Some(name.to_string()));
             self.ext_refcounts.push(1);
             id
         };
@@ -8124,7 +7977,7 @@ impl Index {
         if *refcount != 0 {
             return;
         }
-        let name = self.ext_names.make_mut()[slot].take().expect("a live id has a name");
+        let name = Arc::make_mut(&mut self.ext_names)[slot].take().expect("a live id has a name");
         let removed = self.ext_ids.remove(&name);
         debug_assert_eq!(removed, Some(id), "the interner's two maps disagreed");
         self.free_ext_ids.push(id);
@@ -8132,30 +7985,7 @@ impl Index {
 
     /// Resolve hot-path integer keys exactly once at a public query boundary.
     fn named_rollup(&self, rollup: &InternedRollUp) -> RollUp {
-        let by_ext = rollup
-            .by_ext
-            .iter()
-            .map(|(id, tally)| {
-                let name = self
-                    .ext_names
-                    .get(*id as usize)
-                    .and_then(Option::as_ref)
-                    .expect("a live roll-up's extension id has a name");
-                (name.clone(), *tally)
-            })
-            .collect();
-        RollUp {
-            files: rollup.files,
-            dirs: rollup.dirs,
-            symlinks: rollup.symlinks,
-            others: rollup.others,
-            incomplete_dirs: rollup.incomplete_dirs,
-            bytes: rollup.bytes,
-            allocated: rollup.allocated,
-            newest_mtime_ns: rollup.newest_mtime_ns,
-            newest_changed_ns: rollup.newest_changed_ns,
-            by_ext,
-        }
+        self.view().named_rollup(rollup)
     }
 
     fn named_partitions(&self, rollup: &InternedPartitionRollUp) -> PartitionRollUp {
@@ -8203,7 +8033,6 @@ impl Index {
         for id in order.into_iter().rev() {
             let mut all_inc = 0_u64;
             let mut unignored_inc = 0_u64;
-            let mut ignored_inc = false;
             for child in self.child_ids(id) {
                 let child_entry = self.entry(child);
                 if !child_entry.kind.is_dir() {
@@ -8211,11 +8040,7 @@ impl Index {
                 }
                 let child_own_inc = u64::from(!child_entry.directory().children_complete);
                 all_inc += child_entry.rollup().all.incomplete_dirs + child_own_inc;
-                if child_entry.ignored {
-                    if child_own_inc > 0 || child_entry.rollup().all.incomplete_dirs > 0 {
-                        ignored_inc = true;
-                    }
-                } else {
+                if !child_entry.ignored {
                     unignored_inc +=
                         child_entry.rollup().unignored_ref().incomplete_dirs + child_own_inc;
                 }
@@ -8224,7 +8049,7 @@ impl Index {
             rollup.all.incomplete_dirs = all_inc;
             if let Some(unignored) = rollup.unignored.as_deref_mut() {
                 unignored.incomplete_dirs = unignored_inc;
-            } else if ignored_inc {
+            } else if all_inc != unignored_inc {
                 let mut unignored = Box::new(rollup.all.clone());
                 unignored.incomplete_dirs = unignored_inc;
                 rollup.unignored = Some(unignored);
@@ -8783,7 +8608,7 @@ impl Index {
         debug_assert_eq!(self.arena.len(), 1, "snapshot load runs on a fresh index");
         debug_assert!(self.serving.is_none(), "snapshot load runs on a non-serving index");
         self.try_reserve_entries(expected_entries)?;
-        self.entry_mut(EntryId::ROOT).directory_mut().children =
+        *self.entry_mut(EntryId::ROOT).directory_mut().children_mut() =
             DirectoryChildren::Sorted(Vec::new());
         Ok(())
     }
@@ -8808,7 +8633,7 @@ impl Index {
         if parent_entry.kind != EntryKind::Dir {
             return None;
         }
-        let push_sorted = match &parent_entry.directory().children {
+        let push_sorted = match parent_entry.directory().children.as_ref() {
             DirectoryChildren::Sorted(ids) => match ids.last() {
                 None => true,
                 Some(&prev) => match self.entry(prev).name().cmp(name.as_os_str()) {
@@ -8956,7 +8781,7 @@ impl Index {
         }
         let previous_index_state = self.state;
         let previous = self.freshness_at(path);
-        self.unobserved.make_mut().retain(|scope| !scope.starts_with(path));
+        self.unobserved.retain(|scope| !scope.starts_with(path));
         let current = self.freshness_at(path);
         self.state.freshness = self.published_freshness();
         if previous != current {
@@ -9208,21 +9033,32 @@ fn canonical_relative_path(path: &Path) -> crate::Result<PathBuf> {
     let mut canonical = PathBuf::with_capacity(path.as_os_str().as_encoded_bytes().len());
     for component in path.components() {
         match component {
-            Component::Normal(part) => canonical.push(part),
+            Component::Normal(part) => {
+                if !crate::path_identity::is_valid_normal_component(part) {
+                    return Err(crate::Error::PathEscapesRoot(path.to_path_buf()));
+                }
+                canonical.push(part);
+            }
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err(crate::Error::PathEscapesRoot(path.to_path_buf()));
             }
         }
     }
+    if canonical.has_root()
+        || !canonical.components().all(|component| matches!(component, Component::Normal(_)))
+    {
+        return Err(crate::Error::PathEscapesRoot(path.to_path_buf()));
+    }
     Ok(canonical)
 }
 
 fn derive_impact(changes: &[EffectiveChange], state: &[StateTransition]) -> Impact {
-    let mut domains = BTreeSet::new();
+    let mut domains_mask = 0_u8;
     let mut removed_subtrees = BTreeSet::new();
     let mut changed_paths = BTreeSet::new();
     let mut ancestor_paths = BTreeSet::new();
+    let mut invalidated_indices = Vec::new();
     let mut all_dirty = false;
     let mut ancestor_visits = 0_u64;
     let count_impact = crate::counters::enabled();
@@ -9237,60 +9073,65 @@ fn derive_impact(changes: &[EffectiveChange], state: &[StateTransition]) -> Impa
         *all_dirty = true;
     };
 
-    for change in changes {
+    // Only a later directory removal can collapse earlier `removed_subtrees`, and only a
+    // later removal of any kind can prune earlier `changed_paths`. Computing these two
+    // indices once lets unrelated multi-thousand-file commits escalate immediately at 257
+    // while child-before-parent removals still collapse before overflow (`A4`, `B7`).
+    let last_dir_remove_idx = changes.iter().rposition(|change| {
+        matches!(change, EffectiveChange::Removed { kind: EntryKind::Dir, .. })
+    });
+    let last_remove_idx =
+        changes.iter().rposition(|change| matches!(change, EffectiveChange::Removed { .. }));
+    let mut last_removed_native: Option<&Path> = None;
+
+    for (idx, change) in changes.iter().enumerate() {
         match change {
             EffectiveChange::Inserted { .. } | EffectiveChange::Removed { .. } => {
-                domains.extend([
-                    ImpactDomain::Topology,
-                    ImpactDomain::Metadata,
-                    ImpactDomain::Classification,
-                    ImpactDomain::Aggregates,
-                    ImpactDomain::Content,
-                ]);
+                domains_mask |= crate::engine_contract::impact_domain_bit(ImpactDomain::Topology)
+                    | crate::engine_contract::impact_domain_bit(ImpactDomain::Metadata)
+                    | crate::engine_contract::impact_domain_bit(ImpactDomain::Classification)
+                    | crate::engine_contract::impact_domain_bit(ImpactDomain::Aggregates)
+                    | crate::engine_contract::impact_domain_bit(ImpactDomain::Content);
             }
             EffectiveChange::Updated { .. } => {
-                domains.extend([
-                    ImpactDomain::Metadata,
-                    ImpactDomain::Aggregates,
-                    ImpactDomain::Content,
-                ]);
+                domains_mask |= crate::engine_contract::impact_domain_bit(ImpactDomain::Metadata)
+                    | crate::engine_contract::impact_domain_bit(ImpactDomain::Aggregates)
+                    | crate::engine_contract::impact_domain_bit(ImpactDomain::Content);
             }
             EffectiveChange::ControlUpdated { .. } | EffectiveChange::Reclassified { .. } => {
-                domains.extend([ImpactDomain::Classification, ImpactDomain::Aggregates]);
+                domains_mask |=
+                    crate::engine_contract::impact_domain_bit(ImpactDomain::Classification)
+                        | crate::engine_contract::impact_domain_bit(ImpactDomain::Aggregates);
             }
             EffectiveChange::ControlRefusalUpdated { .. } => {
-                domains.insert(ImpactDomain::Classification);
+                domains_mask |=
+                    crate::engine_contract::impact_domain_bit(ImpactDomain::Classification);
             }
             EffectiveChange::Invalidated { .. } => {
-                domains.insert(ImpactDomain::State);
+                domains_mask |= crate::engine_contract::impact_domain_bit(ImpactDomain::State);
             }
         }
         if all_dirty {
             continue;
         }
-        let portable = crate::path_identity::portable_path(change.path());
         match change {
-            EffectiveChange::Removed { .. } => {
-                insert_collapsed_removed_subtree(&mut removed_subtrees, portable.clone());
-                if removed_subtrees.len() > MAX_REMOVED_SUBTREES {
-                    escalate(
-                        &mut removed_subtrees,
-                        &mut changed_paths,
-                        &mut ancestor_paths,
-                        &mut all_dirty,
-                    );
+            EffectiveChange::Removed { path, .. } => {
+                // Contiguous descendants emitted by `remove_subtree` are already covered
+                // by their removed subtree root, avoiding portable encoding and set churn (`C2`).
+                if last_removed_native.is_some_and(|prefix| path.starts_with(prefix)) {
                     continue;
                 }
-                prune_covered_by_prefix(&mut changed_paths, &portable);
-                prune_covered_by_prefix(&mut ancestor_paths, &portable);
-                if !insert_strict_ancestors(
-                    &portable,
-                    &changed_paths,
-                    Some(&removed_subtrees),
-                    &mut ancestor_paths,
-                    count_impact,
-                    &mut ancestor_visits,
-                ) {
+                let portable = crate::path_identity::portable_path(path);
+                let inserted = insert_collapsed_removed_subtree(&mut removed_subtrees, &portable);
+                if inserted {
+                    last_removed_native = Some(path.as_path());
+                }
+                if !changed_paths.is_empty() {
+                    prune_covered_by_prefix(&mut changed_paths, &portable);
+                }
+                if last_dir_remove_idx.is_none_or(|last| idx >= last)
+                    && removed_subtrees.len() > MAX_REMOVED_SUBTREES
+                {
                     escalate(
                         &mut removed_subtrees,
                         &mut changed_paths,
@@ -9299,30 +9140,17 @@ fn derive_impact(changes: &[EffectiveChange], state: &[StateTransition]) -> Impa
                     );
                 }
             }
-            EffectiveChange::Inserted { .. }
-            | EffectiveChange::Updated { .. }
-            | EffectiveChange::Reclassified { .. }
-            | EffectiveChange::ControlUpdated { .. }
-            | EffectiveChange::ControlRefusalUpdated { .. } => {
-                ancestor_paths.remove(&portable);
-                changed_paths.insert(portable.clone());
-                if changed_paths.len() > MAX_CHANGED_PATHS {
-                    escalate(
-                        &mut removed_subtrees,
-                        &mut changed_paths,
-                        &mut ancestor_paths,
-                        &mut all_dirty,
-                    );
-                    continue;
-                }
-                if !insert_strict_ancestors(
-                    &portable,
-                    &changed_paths,
-                    None,
-                    &mut ancestor_paths,
-                    count_impact,
-                    &mut ancestor_visits,
-                ) {
+            EffectiveChange::Inserted { path, .. }
+            | EffectiveChange::Updated { path, .. }
+            | EffectiveChange::Reclassified { path, .. }
+            | EffectiveChange::ControlUpdated { path, .. }
+            | EffectiveChange::ControlRefusalUpdated { path, .. } => {
+                last_removed_native = None;
+                let portable = crate::path_identity::portable_path(path);
+                changed_paths.insert(portable);
+                if last_remove_idx.is_none_or(|last| idx >= last)
+                    && changed_paths.len() > MAX_CHANGED_PATHS
+                {
                     escalate(
                         &mut removed_subtrees,
                         &mut changed_paths,
@@ -9332,26 +9160,83 @@ fn derive_impact(changes: &[EffectiveChange], state: &[StateTransition]) -> Impa
                 }
             }
             EffectiveChange::Invalidated { .. } => {
-                if !insert_self_and_ancestors(
-                    &portable,
-                    &changed_paths,
-                    &removed_subtrees,
+                last_removed_native = None;
+                invalidated_indices.push(idx);
+            }
+        }
+    }
+    if !all_dirty
+        && (removed_subtrees.len() > MAX_REMOVED_SUBTREES
+            || changed_paths.len() > MAX_CHANGED_PATHS)
+    {
+        escalate(&mut removed_subtrees, &mut changed_paths, &mut ancestor_paths, &mut all_dirty);
+    }
+
+    // Insert strict ancestors only after all removals have collapsed so dead subdirectories
+    // beneath a later parent removal never overflow `ancestor_paths` (`B7`, `C2`).
+    if !all_dirty {
+        for removed in &removed_subtrees {
+            if !insert_strict_ancestors(
+                removed,
+                &changed_paths,
+                Some(&removed_subtrees),
+                &mut ancestor_paths,
+                count_impact,
+                &mut ancestor_visits,
+            ) {
+                escalate(
+                    &mut removed_subtrees,
+                    &mut changed_paths,
                     &mut ancestor_paths,
-                    count_impact,
-                    &mut ancestor_visits,
-                ) {
-                    escalate(
-                        &mut removed_subtrees,
-                        &mut changed_paths,
-                        &mut ancestor_paths,
-                        &mut all_dirty,
-                    );
-                }
+                    &mut all_dirty,
+                );
+                break;
+            }
+        }
+    }
+    if !all_dirty {
+        for changed in &changed_paths {
+            if !insert_strict_ancestors(
+                changed,
+                &changed_paths,
+                None,
+                &mut ancestor_paths,
+                count_impact,
+                &mut ancestor_visits,
+            ) {
+                escalate(
+                    &mut removed_subtrees,
+                    &mut changed_paths,
+                    &mut ancestor_paths,
+                    &mut all_dirty,
+                );
+                break;
+            }
+        }
+    }
+    if !all_dirty {
+        for idx in invalidated_indices {
+            let portable = crate::path_identity::portable_path(changes[idx].path());
+            if !insert_self_and_ancestors(
+                &portable,
+                &changed_paths,
+                &removed_subtrees,
+                &mut ancestor_paths,
+                count_impact,
+                &mut ancestor_visits,
+            ) {
+                escalate(
+                    &mut removed_subtrees,
+                    &mut changed_paths,
+                    &mut ancestor_paths,
+                    &mut all_dirty,
+                );
+                break;
             }
         }
     }
     for transition in state {
-        domains.insert(ImpactDomain::State);
+        domains_mask |= crate::engine_contract::impact_domain_bit(ImpactDomain::State);
         if all_dirty {
             continue;
         }
@@ -9394,7 +9279,7 @@ fn derive_impact(changes: &[EffectiveChange], state: &[StateTransition]) -> Impa
     }
 
     Impact {
-        domains: domains.into_iter().collect(),
+        domains: crate::engine_contract::impact_domains_from_mask(domains_mask),
         removed_subtrees: if all_dirty {
             Vec::new()
         } else {
@@ -9428,33 +9313,32 @@ fn insert_strict_ancestors(
     if text.is_empty() {
         return true;
     }
-    let mut slice = text;
-    while let Some((parent, _)) = slice.rsplit_once('/') {
+    // Single top-down O(d) walk: stop immediately upon hitting a removed prefix (`C2`).
+    if count_impact {
+        *ancestor_visits = ancestor_visits.saturating_add(1);
+    }
+    if skip_removed.is_some_and(|removed| removed.contains("")) {
+        return true;
+    }
+    if !changed.contains("") && !ancestors.contains("") {
+        ancestors.insert(PortablePath::new(String::new()));
+        if ancestors.len() > MAX_ANCESTOR_PATHS {
+            return false;
+        }
+    }
+    for (slash_idx, _) in text.match_indices('/') {
+        let parent = &text[..slash_idx];
         if count_impact {
             *ancestor_visits = ancestor_visits.saturating_add(1);
         }
-        if !changed.contains(parent)
-            && !skip_removed.is_some_and(|removed| is_covered_by_removed(removed, parent))
-            && !ancestors.contains(parent)
-        {
+        if skip_removed.is_some_and(|removed| removed.contains(parent)) {
+            return true;
+        }
+        if !changed.contains(parent) && !ancestors.contains(parent) {
             ancestors.insert(PortablePath::new(parent.to_owned()));
             if ancestors.len() > MAX_ANCESTOR_PATHS {
                 return false;
             }
-        }
-        slice = parent;
-    }
-    // Root "" is the topmost ancestor of every non-empty path.
-    if count_impact {
-        *ancestor_visits = ancestor_visits.saturating_add(1);
-    }
-    if !changed.contains("")
-        && !skip_removed.is_some_and(|removed| removed.contains(""))
-        && !ancestors.contains("")
-    {
-        ancestors.insert(PortablePath::new(String::new()));
-        if ancestors.len() > MAX_ANCESTOR_PATHS {
-            return false;
         }
     }
     true
@@ -9468,26 +9352,50 @@ fn insert_self_and_ancestors(
     count_impact: bool,
     ancestor_visits: &mut u64,
 ) -> bool {
+    let text = portable.as_str();
     if count_impact {
         *ancestor_visits = ancestor_visits.saturating_add(1);
     }
-    if !changed.contains(portable)
-        && !is_covered_by_removed(removed, portable.as_str())
-        && !ancestors.contains(portable)
-    {
+    if removed.contains("") {
+        return true;
+    }
+    if !changed.contains("") && !ancestors.contains("") {
+        ancestors.insert(PortablePath::new(String::new()));
+        if ancestors.len() > MAX_ANCESTOR_PATHS {
+            return false;
+        }
+    }
+    if text.is_empty() {
+        return true;
+    }
+    for (slash_idx, _) in text.match_indices('/') {
+        let parent = &text[..slash_idx];
+        if count_impact {
+            *ancestor_visits = ancestor_visits.saturating_add(1);
+        }
+        if removed.contains(parent) {
+            return true;
+        }
+        if !changed.contains(parent) && !ancestors.contains(parent) {
+            ancestors.insert(PortablePath::new(parent.to_owned()));
+            if ancestors.len() > MAX_ANCESTOR_PATHS {
+                return false;
+            }
+        }
+    }
+    if count_impact {
+        *ancestor_visits = ancestor_visits.saturating_add(1);
+    }
+    if removed.contains(text) {
+        return true;
+    }
+    if !changed.contains(portable) && !ancestors.contains(portable) {
         ancestors.insert(portable.clone());
         if ancestors.len() > MAX_ANCESTOR_PATHS {
             return false;
         }
     }
-    insert_strict_ancestors(
-        portable,
-        changed,
-        Some(removed),
-        ancestors,
-        count_impact,
-        ancestor_visits,
-    )
+    true
 }
 
 fn same_target(
@@ -10085,20 +9993,14 @@ mod tests {
         }
     }
 
-    /// Escaping touches exactly two things and leaves everything else byte-identical.
+    /// Escaping touches exactly three things and leaves everything else byte-identical.
     ///
-    /// The rule is narrow on purpose: a byte that is not valid UTF-8, and `%` itself.
-    /// Everything else — spaces, non-ASCII scalars, punctuation — passes through, because
-    /// this produces a JSON string rather than a URL and mangling readable names would be
-    /// a cost with no benefit.
-    ///
-    /// This test used to assert the opposite property, that the derived name could be
-    /// turned back into a filesystem path with `PathBuf::from`. That held only while the
-    /// derivation was the identity, and it is now unsound: `100%.txt` derives to
-    /// `100%25.txt`, which names no file. The conversion was deleted rather than kept
-    /// working, and callers ask the arena for a native path instead.
+    /// The rule is narrow on purpose: a byte that is not valid UTF-8, `%` itself (`%25`),
+    /// and a backslash (`%5C`). Everything else — spaces, non-ASCII scalars, punctuation —
+    /// passes through, because this produces a JSON string rather than a URL and mangling
+    /// readable names would be a cost with no benefit.
     #[test]
-    fn escaping_touches_only_invalid_bytes_and_percent() {
+    fn escaping_touches_only_invalid_bytes_percent_and_backslash() {
         let mut index = Index::new_opened_with_scope_types_and_journal_capacity_bytes(
             "/root",
             ScanScope::default(),
@@ -10130,8 +10032,39 @@ mod tests {
                 "dir/plain.txt",
                 "日本語.md",
             ],
-            "only the literal percent is rewritten; separators, spaces and non-ASCII are not"
+            "only invalid bytes, literal percent, and backslashes are rewritten"
         );
+
+        // On Unix, a literal backslash escapes to %5C (0x25) and sorts before bytes in
+        // 0x26..=0x5B such as `-` (0x2D) and `Z` (0x5A).
+        #[cfg(unix)]
+        {
+            index.apply_ok(&Observation::new(vec![
+                upsert("a\\b", EntryKind::Dir, Attrs::default()),
+                upsert("a\\b/inner.txt", EntryKind::File, file_attrs(6, 6)),
+                upsert("a\\b.txt", EntryKind::File, file_attrs(7, 7)),
+                upsert("a-b.txt", EntryKind::File, file_attrs(8, 8)),
+                upsert("aZb.txt", EntryKind::File, file_attrs(9, 9)),
+            ]));
+            let ordered: Vec<_> = index
+                .portable_entries()
+                .keys()
+                .map(crate::PortablePath::as_str)
+                .filter(|name| name.starts_with('a'))
+                .collect();
+            assert_eq!(
+                ordered,
+                vec![
+                    "a b",
+                    "a b/c d.txt",
+                    "a%5Cb",
+                    "a%5Cb.txt",
+                    "a%5Cb/inner.txt",
+                    "a-b.txt",
+                    "aZb.txt",
+                ]
+            );
+        }
     }
 
     #[test]
@@ -15436,7 +15369,7 @@ mod tests {
     fn detached_uses_owned_arena_and_opened_uses_shared_chunked_arena() {
         let detached = Index::new("/root");
         assert!(!detached.uses_shared_arena(), "detached indexes must use Owned Vec storage");
-        assert!(detached.arena.coordinator().is_none());
+        assert!(detached.arena.gate().is_none());
 
         let opened = Index::new_opened_with_scope_types_and_journal_capacity_bytes(
             "/root",
@@ -15445,14 +15378,13 @@ mod tests {
             DEFAULT_JOURNAL_CAPACITY_BYTES,
         );
         assert!(opened.uses_shared_arena(), "opened roots must use Shared chunked arena");
-        let coordinator = opened.arena.coordinator().expect("opened root has pin coordinator");
-        assert_eq!(coordinator.policy(), PinPolicy::default());
+        let gate = opened.arena.gate().expect("opened root has pin gate");
+        assert_eq!(gate.max_concurrent_pins(), DEFAULT_MAX_CONCURRENT_PINS);
         assert!(opened.arena_is_fitted());
     }
 
     /// Unpinned mutations perform zero copies; overlapping pins stay completely isolated
-    /// across slot mutations, control-table edits, and new extensions, charging transitive
-    /// bytes on fork and releasing every byte back to zero when pins drop (`fdu-p7q1`, `A4`).
+    /// across slot mutations, control-table edits, and new extensions (`fdu-p7q1`, `A4`).
     #[test]
     fn zero_copy_unpinned_mutation_and_cow_isolation_across_overlapping_pins() {
         let mut index = Index::new_opened_with_scope_types_and_journal_capacity_bytes(
@@ -15461,7 +15393,7 @@ mod tests {
             crate::classify::TypeRegistry::compiled_shared(),
             DEFAULT_JOURNAL_CAPACITY_BYTES,
         );
-        let coordinator = Arc::clone(index.arena.coordinator().expect("coordinator"));
+        let gate = Arc::clone(index.arena.gate().expect("pin gate"));
 
         // 1. Mutate 620 entries (20 dirs + 600 files, spanning > 2 chunks) with no pins held -> ZERO copies!
         let mut ops = Vec::with_capacity(620);
@@ -15482,8 +15414,7 @@ mod tests {
             });
         }
         index.apply_ok(&Observation::new(ops));
-        assert_eq!(coordinator.stats().cow_forks, 0, "unpinned mutations must be zero-copy");
-        assert_eq!(coordinator.stats().retained_cow_bytes, 0);
+        assert_eq!(gate.stats().cow_forks, 0, "unpinned mutations must be zero-copy");
 
         // 2. Pin V1 and build a reference report over live V1 before mutating.
         let pin1 = index.pin();
@@ -15519,12 +15450,7 @@ mod tests {
                 attrs: file_attrs(777, 3),
             },
         ]));
-        let after_v2 = coordinator.stats();
-        assert!(after_v2.cow_forks > 0, "mutating shared chunks/controls/interner must CoW fork");
-        assert!(
-            after_v2.retained_cow_bytes >= CHUNK_SIZE * std::mem::size_of::<Slot>(),
-            "transitive bytes must charge forked chunks, names, dirs, controls, and interner: {after_v2:?}"
-        );
+        assert!(gate.stats().cow_forks > 0, "mutating shared chunks while pinned must CoW fork");
 
         // Pin V2 while V1 is still pinned (overlapping pins!).
         let pin2 = index.pin();
@@ -15541,13 +15467,12 @@ mod tests {
                 attrs: file_attrs(55, 4),
             },
         ]));
-        let peak_during_v3 = coordinator.stats().retained_cow_bytes;
-        assert!(peak_during_v3 >= after_v2.retained_cow_bytes);
 
         // Verify pin1 == live_v1 AND pin2 == live_v2 bit-for-bit after V3 mutations!
         let (pinned_v1, _) = crate::query::report_in_shaped_view(
             pin1.view(),
             &req,
+            None,
             std::time::UNIX_EPOCH,
             crate::query::NameIdentity::Native,
             None,
@@ -15558,6 +15483,7 @@ mod tests {
         let (pinned_v2, _) = crate::query::report_in_shaped_view(
             pin2.view(),
             &req,
+            None,
             std::time::UNIX_EPOCH,
             crate::query::NameIdentity::Native,
             None,
@@ -15581,30 +15507,21 @@ mod tests {
         );
         assert_ne!(render(&pinned_v1), render(&pinned_v2));
 
-        // Drop pin1: V1-only historical allocations release immediately.
         drop(pin1);
-        let after_drop1 = coordinator.stats();
-        assert!(after_drop1.retained_cow_bytes < peak_during_v3);
-
-        // Drop pin2: EVERY historical byte returns to zero!
         drop(pin2);
-        let after_drop2 = coordinator.stats();
-        assert_eq!(after_drop2.retained_cow_bytes, 0, "all historical bytes must release");
-        assert_eq!(after_drop2.active_pins, 0);
-        assert!(after_drop2.peak_retained_cow_bytes >= peak_during_v3);
+        assert_eq!(gate.stats().active_pins, 0);
     }
 
-    /// Tight copy budget makes writers wait off-lock (never blocking concurrent reads or
-    /// pin drops), enforces `max_concurrent_pins`, and wakes cleanly on cancellation (`A4`).
+    /// `PinGate` bounds concurrent pins without ever blocking writers and wakes blocked
+    /// readers cleanly on cancellation (`fdu-p7q1`, `A1`, `A2`, `B2`).
     #[test]
-    fn copy_budget_wait_for_pins_fallback_and_cancellation() {
-        let tight = PinPolicy { max_concurrent_pins: 2, copy_budget_bytes: 1_024 };
-        let index = Index::new_opened_with_scope_types_journal_and_pin_policy(
+    fn pin_gate_enforces_max_concurrent_pins_without_writer_waits_and_wakes_on_cancel() {
+        let index = Index::new_opened_with_scope_types_journal_and_max_pins(
             "/root",
             ScanScope::default(),
             crate::classify::TypeRegistry::compiled_shared(),
             DEFAULT_JOURNAL_CAPACITY_BYTES,
-            tight,
+            2,
         );
         let handle = IndexHandle::new(index);
         handle
@@ -15615,50 +15532,25 @@ mod tests {
             }]))
             .expect("seed");
 
-        // 1. Hold one pin with tight budget -> writer waits off-lock without blocking reads!
-        let lease1 = handle.acquire_pin().expect("lease1");
-        let pin1 = handle.read_with(|idx| idx.pin_with_lease(lease1)).expect("pin1");
-        assert_eq!(handle.pin_stats().expect("stats").active_pins, 1);
+        // 1. Hold both pin slots -> writers proceed immediately without waiting on readers!
+        let l1 = handle.acquire_pin().expect("l1");
+        let pin1 = handle.read_with(|idx| idx.pin_with_lease(l1)).expect("pin1");
+        let l2 = handle.acquire_pin().expect("l2");
+        let pin2 = handle.read_with(|idx| idx.pin_with_lease(l2)).expect("pin2");
+        assert_eq!(handle.pin_stats().expect("stats").active_pins, 2);
 
-        let writer_handle = handle.clone();
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        let writer = std::thread::spawn(move || {
-            let outcome = writer_handle.apply(&Observation::new(vec![Op::Upsert {
-                path: "after_pin.txt".into(),
+        let outcome = handle
+            .apply(&Observation::new(vec![Op::Upsert {
+                path: "while_pinned.txt".into(),
                 kind: EntryKind::File,
                 attrs: file_attrs(20, 2),
-            }]));
-            let _ = done_tx.send(outcome);
-        });
-
-        // Wait until the writer enters the budget wait.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while handle.pin_stats().expect("stats").budget_waits == 0 {
-            assert!(std::time::Instant::now() < deadline, "writer did not hit budget wait");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-
-        // Crucial A4 invariant: while writer waits on copy budget, point lookups MUST NOT block!
-        let seen = handle.read_with(|idx| idx.kind(Path::new("seed.txt"))).expect("read_with");
-        assert_eq!(seen, Some(EntryKind::File));
-        assert!(done_rx.try_recv().is_err(), "writer must still be waiting while pin1 is held");
-
-        // Drop pin1 -> writer wakes up, runs under exclusive permit with ZERO CoW copies!
-        drop(pin1);
-        let outcome = done_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("writer woke after pin1 drop")
-            .expect("writer applied");
+            }]))
+            .expect("writer never waits on active pins");
         assert_eq!(outcome.inserted, 1);
-        writer.join().expect("writer join");
-        let stats = handle.pin_stats().expect("stats");
-        assert_eq!(stats.cow_forks, 0, "exclusive drain commits in-place with zero copies");
-        assert_eq!(stats.active_pins, 0);
-        assert_eq!(stats.retained_cow_bytes, 0);
+        assert_eq!(handle.len().expect("len"), 3);
+        assert_eq!(pin1.view().len(), 2);
 
-        // 2. Enforce max_concurrent_pins = 2 and verify cancellation wakes blocked readers!
-        let l1 = handle.acquire_pin().expect("l1");
-        let l2 = handle.acquire_pin().expect("l2");
+        // 2. A 3rd pin waits on max_concurrent_pins = 2 and wakes when one pin drops.
         let reader_handle = handle.clone();
         let (pin_tx, pin_rx) = std::sync::mpsc::channel();
         let reader = std::thread::spawn(move || {
@@ -15669,14 +15561,448 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "3rd pin did not wait on cap");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        drop(pin1);
+        let l3 = pin_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("waiting reader woke on pin drop")
+            .expect("acquired 3rd pin");
+        reader.join().expect("reader join");
+
+        // 3. Cancellation wakes any reader blocked at the cap with PinCancelled.
+        let cancel_handle = handle.clone();
+        let (cancel_tx, cancel_rx) = std::sync::mpsc::channel();
+        let cancel_reader = std::thread::spawn(move || {
+            let _ = cancel_tx.send(cancel_handle.acquire_pin());
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while handle.pin_stats().expect("stats").pin_waits < 2 {
+            assert!(std::time::Instant::now() < deadline, "4th pin did not wait on cap");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         handle.cancel_pin_waits();
-        let cancelled = pin_rx
+        let cancelled = cancel_rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("blocked pin woke on cancel");
         assert!(matches!(cancelled, Err(PinCancelled)));
-        reader.join().expect("reader join");
-        drop(l1);
-        drop(l2);
+        cancel_reader.join().expect("cancel reader join");
+
+        drop(pin2);
+        drop(l3);
         assert_eq!(handle.pin_stats().expect("stats").active_pins, 0);
+    }
+
+    /// Shallow per-directory sharing (`fdu-rztb`, `C1`): a pinned 1-file roll-up edit shares
+    /// both `ROOT`'s wide `DirectoryChildren` map and untouched sibling directories in Chunk 0
+    /// by pointer identity rather than deep-cloning them.
+    #[test]
+    fn pinned_rollup_update_shares_directory_children_and_sibling_directories() {
+        let mut index = Index::new_opened_with_scope_types_and_journal_capacity_bytes(
+            "/root",
+            ScanScope::default(),
+            crate::classify::TypeRegistry::compiled_shared(),
+            DEFAULT_JOURNAL_CAPACITY_BYTES,
+        );
+        let mut ops = vec![
+            Op::Upsert { path: "sub".into(), kind: EntryKind::Dir, attrs: file_attrs(0, 1) },
+            Op::Upsert { path: "sib".into(), kind: EntryKind::Dir, attrs: file_attrs(0, 1) },
+            Op::Upsert {
+                path: "sub/leaf.rs".into(),
+                kind: EntryKind::File,
+                attrs: file_attrs(100, 1),
+            },
+            Op::Upsert {
+                path: "sib/other.rs".into(),
+                kind: EntryKind::File,
+                attrs: file_attrs(50, 1),
+            },
+        ];
+        // Pack 2,000 direct children into ROOT so any BTreeMap clone would be unmistakable.
+        for i in 0..2_000_u64 {
+            ops.push(Op::Upsert {
+                path: format!("wide_{i:04}.txt").into(),
+                kind: EntryKind::File,
+                attrs: file_attrs(10, 1),
+            });
+        }
+        index.apply_ok(&Observation::new(ops));
+
+        let sib_id = index.lookup(Path::new("sib")).expect("sib");
+        let pin = index.pin();
+
+        // Roll-up-only edit to `sub/leaf.rs` while `pin` holds Chunk 0.
+        index.apply_ok(&Observation::new(vec![Op::Upsert {
+            path: "sub/leaf.rs".into(),
+            kind: EntryKind::File,
+            attrs: file_attrs(500, 2),
+        }]));
+
+        let pinned_root_dir = pin.view().entry(EntryId::ROOT).directory.as_ref().expect("root dir");
+        let live_root_dir = index.entry(EntryId::ROOT).directory.as_ref().expect("root dir");
+        assert!(
+            !Arc::ptr_eq(pinned_root_dir, live_root_dir),
+            "ROOT DirectoryEntry forked for its updated roll-up"
+        );
+        assert!(
+            Arc::ptr_eq(&pinned_root_dir.children, &live_root_dir.children),
+            "ROOT's 2,000-entry DirectoryChildren must stay shared across roll-up updates"
+        );
+
+        let pinned_sib_dir = pin.view().entry(sib_id).directory.as_ref().expect("sib dir");
+        let live_sib_dir = index.entry(sib_id).directory.as_ref().expect("sib dir");
+        assert!(
+            Arc::ptr_eq(pinned_sib_dir, live_sib_dir),
+            "untouched sibling directory in Chunk 0 must stay shared across Chunk-0 fork"
+        );
+        assert_eq!(pin.view().total().bytes, 100 + 50 + 2_000 * 10);
+        assert_eq!(index.total().bytes, 500 + 50 + 2_000 * 10);
+    }
+
+    /// `for_each_mut_if` skips untouched file-only chunks while pinned (`A6`).
+    #[test]
+    fn for_each_mut_if_skips_file_only_chunks_while_pinned() {
+        let mut index = Index::new_opened_with_scope_types_and_journal_capacity_bytes(
+            "/root",
+            ScanScope::default(),
+            crate::classify::TypeRegistry::compiled_shared(),
+            DEFAULT_JOURNAL_CAPACITY_BYTES,
+        );
+        let ops: Vec<Op> = (0..600_u64)
+            .map(|i| Op::Upsert {
+                path: format!("f_{i:04}.txt").into(),
+                kind: EntryKind::File,
+                attrs: file_attrs(10, 1),
+            })
+            .collect();
+        index.apply_ok(&Observation::new(ops));
+        // Chunks 1 and 2 hold only regular files (ROOT is at slot 0 in chunk 0).
+        let pin = index.pin();
+        let chunk1_before = pin.arena.chunk_ptr(1).expect("chunk 1");
+        let chunk2_before = pin.arena.chunk_ptr(2).expect("chunk 2");
+
+        // `set_initial_freshness(true)` when ROOT is already complete touches 0 chunks.
+        index.set_initial_freshness(true);
+        assert_eq!(index.arena.chunk_ptr(0), pin.arena.chunk_ptr(0));
+        assert_eq!(index.arena.chunk_ptr(1), Some(chunk1_before));
+        assert_eq!(index.arena.chunk_ptr(2), Some(chunk2_before));
+
+        // Flipping ROOT's completeness via `DiscoveryTransition::Begin` forks chunk 0 ONLY,
+        // leaving file-only chunks 1 and 2 completely untouched.
+        let prepared = prepare_observation(&Observation::default()).expect("prepared");
+        index
+            .commit_prepared_with(
+                prepared,
+                true,
+                Some(DiscoveryCommit {
+                    directory_complete: None,
+                    transition: Some(DiscoveryTransition::Begin),
+                }),
+                None,
+                None,
+                true,
+            )
+            .expect("begin discovery");
+        assert_ne!(index.arena.chunk_ptr(0), pin.arena.chunk_ptr(0));
+        assert_eq!(index.arena.chunk_ptr(1), Some(chunk1_before));
+        assert_eq!(index.arena.chunk_ptr(2), Some(chunk2_before));
+    }
+
+    /// Regression for `B1`: `IndexView::content_has_pending` must track admitted `.gitignore`
+    /// files under narrow populations (`Exclude` and `Only`) identically to
+    /// `walk_analysis_files`, so `TreeStatus::of` and `ReportProvenance::of` never report
+    /// complete/fresh content when an admitted `.gitignore` is missing or invalidated.
+    #[test]
+    fn content_has_pending_tracks_admitted_control_files_under_narrow_populations() {
+        let profile = AnalysisSet::LINES_ONLY;
+        for (population, control_to_invalidate) in [
+            (crate::query::IgnoredEntries::Exclude, ".gitignore"),
+            (crate::query::IgnoredEntries::Only, "vendor/.gitignore"),
+        ] {
+            let root = tempfile::tempdir().expect("temp root");
+            std::fs::create_dir(root.path().join("vendor")).expect("vendor");
+            std::fs::write(root.path().join(".gitignore"), b"vendor/\n").expect("root gitignore");
+            std::fs::write(root.path().join("main.rs"), b"fn main() {}\n").expect("main");
+            std::fs::write(root.path().join("vendor/.gitignore"), b"*.tmp\n")
+                .expect("vendor gitignore");
+            std::fs::write(root.path().join("vendor/lib.rs"), b"pub fn f() {}\n")
+                .expect("vendor lib");
+
+            let config = crate::ScanConfig { population, ..crate::ScanConfig::default() };
+            let (mut index, _) =
+                crate::scan::scan_into_index(root.path(), &config).expect("scan narrow");
+            let analyzed = crate::content::analyze_index(
+                &mut index,
+                crate::content::AnalysisRequest::new(profile, 1),
+            );
+            assert_eq!(analyzed.candidates, 2, "{population:?} must analyze admitted .gitignore");
+            assert!(!index.content_has_pending(profile));
+            assert!(!index.view().content_has_pending(profile));
+
+            let mut basis = crate::query::Basis::held_by(&index);
+            basis.content = profile;
+            let req = crate::query::Request::new(
+                basis,
+                crate::query::Query::default(),
+                std::time::UNIX_EPOCH,
+            );
+            let status_before = crate::query::TreeStatus::of(&index, &req);
+            assert!(status_before.complete, "{population:?} should be complete before edit");
+
+            // Update the admitted control file's metadata so its content record is invalidated.
+            let updated_attrs = Attrs {
+                size: 99,
+                mtime_ns: 999_999,
+                ..*index.attrs(Path::new(control_to_invalidate)).expect("control attrs")
+            };
+            index.apply_ok(&Observation::new(vec![Op::Upsert {
+                path: PathBuf::from(control_to_invalidate),
+                kind: EntryKind::File,
+                attrs: updated_attrs,
+            }]));
+
+            assert!(
+                index.content_has_pending(profile),
+                "{population:?}: invalidated `{control_to_invalidate}` must keep content pending"
+            );
+            assert!(
+                index.view().content_has_pending(profile),
+                "{population:?}: IndexView must match Index on invalidated `{control_to_invalidate}`"
+            );
+            let status_after = crate::query::TreeStatus::of(&index, &req);
+            assert!(
+                !status_after.complete,
+                "{population:?}: TreeStatus::of must not report complete with pending `{control_to_invalidate}`"
+            );
+            let prov = crate::query::ReportProvenance::of(&index, profile, std::time::UNIX_EPOCH);
+            assert_ne!(
+                prov.freshness,
+                Freshness::Fresh,
+                "{population:?}: ReportProvenance::of must not report Fresh with pending `{control_to_invalidate}`"
+            );
+        }
+    }
+
+    /// `Impact::merge` collapses later parent tombstones before checking `MAX_REMOVED_SUBTREES` (`A4`),
+    /// and `derive_impact` collapses child-before-parent removals before inserting strict
+    /// ancestors or checking `MAX_ANCESTOR_PATHS` (`A4`, `B7`).
+    #[test]
+    fn impact_merge_and_derive_collapse_later_parent_tombstones_before_overflow() {
+        let mut first = Impact {
+            domains: vec![ImpactDomain::Topology],
+            removed_subtrees: (0..200)
+                .map(|i| PortablePath::parse(&format!("z/f{i:03}")).expect("path"))
+                .collect(),
+            ..Impact::default()
+        };
+
+        let second = Impact {
+            domains: vec![ImpactDomain::Topology],
+            removed_subtrees: (0..60)
+                .map(|i| PortablePath::parse(&format!("a/f{i:03}")).expect("path"))
+                .chain(std::iter::once(PortablePath::parse("z").expect("z")))
+                .collect(),
+            ..Impact::default()
+        };
+
+        first.merge(&second);
+        assert!(!first.all_dirty, "collapsing `z/*` into `z` keeps removed_subtrees at 61 <= 256");
+        assert_eq!(first.removed_subtrees.len(), 61);
+        assert!(first.removed_subtrees.contains(&PortablePath::parse("z").expect("z")));
+
+        // Single-batch child-before-parent removal (`B7`): 256 nested children + parent `z`
+        // must collapse to `removed_subtrees = ["z"], ancestor_paths = [""]` without
+        // overflowing `ancestor_paths`.
+        let mut index = Index::new("/root");
+        let mut setup = vec![Op::Upsert {
+            path: PathBuf::from("z"),
+            kind: EntryKind::Dir,
+            attrs: Attrs::default(),
+        }];
+        for i in 0..256 {
+            setup.push(Op::Upsert {
+                path: PathBuf::from(format!("z/d{i:03}")),
+                kind: EntryKind::Dir,
+                attrs: Attrs::default(),
+            });
+            setup.push(Op::Upsert {
+                path: PathBuf::from(format!("z/d{i:03}/f.txt")),
+                kind: EntryKind::File,
+                attrs: file_attrs(1, 1),
+            });
+        }
+        index.apply_ok(&Observation::new(setup));
+
+        let mut removals: Vec<Op> = (0..256)
+            .map(|i| Op::Remove { path: PathBuf::from(format!("z/d{i:03}/f.txt")) })
+            .collect();
+        removals.push(Op::Remove { path: PathBuf::from("z") });
+        let outcome = index.apply_ok(&Observation::new(removals));
+        let commit = outcome.commit.expect("commit");
+        assert!(!commit.impact.all_dirty, "child-before-parent removal must collapse cleanly");
+        assert_eq!(commit.impact.removed_subtrees, vec![PortablePath::parse("z").expect("z")]);
+        assert_eq!(commit.impact.changed_paths, Vec::<PortablePath>::new());
+        assert_eq!(commit.impact.ancestor_paths, vec![PortablePath::parse("").expect("root")]);
+    }
+
+    /// `ObservationTransition::Unavailable` preserves stronger root `Freshness::Partial` (`A5`),
+    /// clears `unobserved` so manual root refresh reaches `Freshness::Fresh` (`B4`), ignores
+    /// terminal `Stopped`/`Failed` roots (`B5`), and `DiscoveryTransition::{Finish,Cancelled}`
+    /// keep `freshness()` and `observation` coherent (`B6`).
+    #[test]
+    fn observation_and_discovery_transitions_keep_freshness_unobserved_and_terminal_state_coherent()
+    {
+        let new_opened = || {
+            Index::new_opened_with_scope_types_and_journal_capacity_bytes(
+                "/root",
+                ScanScope::default(),
+                crate::classify::TypeRegistry::compiled_shared(),
+                crate::DEFAULT_JOURNAL_CAPACITY_BYTES,
+            )
+        };
+        let disc = |index: &mut Index, transition: DiscoveryTransition| {
+            let prepared = prepare_observation(&Observation::default()).expect("prepared");
+            index
+                .commit_prepared_with(
+                    prepared,
+                    true,
+                    Some(DiscoveryCommit {
+                        directory_complete: None,
+                        transition: Some(transition),
+                    }),
+                    None,
+                    None,
+                    true,
+                )
+                .expect("discovery transition")
+        };
+        let obs = |index: &mut Index, transition: ObservationTransition| {
+            let prepared = prepare_observation(&Observation::default()).expect("prepared");
+            index
+                .commit_prepared_with(prepared, true, None, Some(transition), None, true)
+                .expect("observation transition")
+        };
+        let clean_reconcile_root = |index: &mut Index| {
+            let (token, _) = index.begin_reconcile(Path::new("")).expect("begin");
+            index
+                .finish_reconcile(
+                    Path::new(""),
+                    token,
+                    true,
+                    &[],
+                    &[],
+                    ReconcileErrors { errors: &[], terminal: None, disproves_old: true },
+                )
+                .expect("finish");
+        };
+        let gap_issue = || Issue {
+            kind: IssueKind::ObservationGap,
+            path: None,
+            message: "watcher lost".to_owned(),
+            os_error: None,
+        };
+
+        // A5: Unavailable must not downgrade an existing root `Partial` freshness mark.
+        let mut partial_idx = new_opened();
+        disc(
+            &mut partial_idx,
+            DiscoveryTransition::BeginWithObservation(ObservationState::Starting),
+        );
+        partial_idx.mark_unfresh(Path::new(""), Freshness::Partial);
+        partial_idx.state.freshness = Freshness::Partial;
+        obs(&mut partial_idx, ObservationTransition::Unavailable(gap_issue()));
+        assert_eq!(partial_idx.freshness(), Freshness::Partial);
+        assert_eq!(partial_idx.state().freshness, Freshness::Partial);
+
+        // B4: Unavailable clears dead watcher's `unobserved` so manual root refresh reaches Fresh.
+        let mut unobserved_idx = new_opened();
+        disc(
+            &mut unobserved_idx,
+            DiscoveryTransition::BeginWithObservation(ObservationState::Starting),
+        );
+        disc(&mut unobserved_idx, DiscoveryTransition::Finish);
+        obs(&mut unobserved_idx, ObservationTransition::Reconciling);
+        obs(
+            &mut unobserved_idx,
+            ObservationTransition::Watching { issues: Vec::new(), omitted: 0 },
+        );
+        unobserved_idx.apply_ok(&Observation::new(vec![Op::InvalidateSubtree {
+            path: PathBuf::from("sub"),
+            reason: InvalidateReason::WatchRegistrationFailed,
+        }]));
+        assert_eq!(unobserved_idx.freshness(), Freshness::Stale);
+        obs(&mut unobserved_idx, ObservationTransition::Unavailable(gap_issue()));
+        clean_reconcile_root(&mut unobserved_idx);
+        assert_eq!(unobserved_idx.freshness(), Freshness::Fresh);
+        assert_eq!(unobserved_idx.state().freshness, Freshness::Fresh);
+        assert_eq!(
+            unobserved_idx.state().observation,
+            ObservationState::Unavailable { reason: IssueKind::ObservationGap }
+        );
+
+        // B5: Terminal Stopped (BudgetRefused) and Failed roots ignore late Unavailable.
+        let mut budget_idx = new_opened();
+        disc(
+            &mut budget_idx,
+            DiscoveryTransition::BeginWithObservation(ObservationState::Starting),
+        );
+        disc(
+            &mut budget_idx,
+            DiscoveryTransition::BudgetRefused(Issue {
+                kind: IssueKind::ResourceBudget,
+                path: None,
+                message: "budget".to_owned(),
+                os_error: None,
+            }),
+        );
+        let terminal_budget = budget_idx.state();
+        let noop = obs(&mut budget_idx, ObservationTransition::Unavailable(gap_issue()));
+        assert!(noop.commit.is_none());
+        assert_eq!(budget_idx.state(), terminal_budget);
+        assert_eq!(budget_idx.freshness(), Freshness::Fresh);
+
+        let mut failed_idx = new_opened();
+        disc(
+            &mut failed_idx,
+            DiscoveryTransition::BeginWithObservation(ObservationState::Starting),
+        );
+        disc(
+            &mut failed_idx,
+            DiscoveryTransition::Failed(Issue {
+                kind: IssueKind::ProviderFailure,
+                path: None,
+                message: "failed".to_owned(),
+                os_error: None,
+            }),
+        );
+        let terminal_failed = failed_idx.state();
+        let noop = obs(&mut failed_idx, ObservationTransition::Unavailable(gap_issue()));
+        assert!(noop.commit.is_none());
+        assert_eq!(failed_idx.state(), terminal_failed);
+
+        // B6 (a): Finish under Unavailable installs a root Stale freshness mark so
+        // `index.freshness()` matches `index.state().freshness`.
+        let mut finish_idx = new_opened();
+        disc(
+            &mut finish_idx,
+            DiscoveryTransition::BeginWithObservation(ObservationState::Starting),
+        );
+        obs(&mut finish_idx, ObservationTransition::Unavailable(gap_issue()));
+        clean_reconcile_root(&mut finish_idx);
+        assert_eq!(finish_idx.freshness(), Freshness::Fresh);
+        disc(&mut finish_idx, DiscoveryTransition::Finish);
+        assert_eq!(finish_idx.state().freshness, Freshness::Stale);
+        assert_eq!(finish_idx.freshness(), Freshness::Stale);
+
+        // B6 (b): Cancelled discovery transitions Starting observation to Unavailable.
+        let mut cancelled_idx = new_opened();
+        disc(
+            &mut cancelled_idx,
+            DiscoveryTransition::BeginWithObservation(ObservationState::Starting),
+        );
+        disc(&mut cancelled_idx, DiscoveryTransition::Cancelled);
+        assert_eq!(cancelled_idx.state().phase, LifecyclePhase::Stopped);
+        assert_eq!(
+            cancelled_idx.state().observation,
+            ObservationState::Unavailable { reason: IssueKind::ObservationGap }
+        );
     }
 }
