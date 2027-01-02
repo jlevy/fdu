@@ -743,11 +743,6 @@ impl ControlTable {
             || !directory.ancestors().any(|ancestor| self.refused.contains_key(ancestor))
     }
 
-    /// Whether `directory` itself recorded a refused control file.
-    pub(crate) fn has_refusal_at(&self, directory: &Path) -> bool {
-        !self.refused.is_empty() && self.refused.contains_key(directory)
-    }
-
     /// Number of refused control files.
     pub fn refused_len(&self) -> usize {
         self.refused.len()

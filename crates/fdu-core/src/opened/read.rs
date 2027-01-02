@@ -27,7 +27,7 @@ pub(super) fn read(opened: &OpenedIndex, request: ReadRequest) -> Result<ReadRes
             limit: crate::MAX_READ_PROJECTIONS,
         });
     }
-    validate_request(&request)?;
+    validate_request(opened, &request)?;
     let capacity = observe_report_capacity(opened, &request)?;
 
     opened.state.index.read_with(|index| {
@@ -229,7 +229,8 @@ pub(super) fn read(opened: &OpenedIndex, request: ReadRequest) -> Result<ReadRes
     })?
 }
 
-fn validate_request(request: &ReadRequest) -> Result<()> {
+fn validate_request(opened: &OpenedIndex, request: &ReadRequest) -> Result<()> {
+    let mut cached_types: Option<std::sync::Arc<crate::classify::TypeRegistry>> = None;
     for projection in &request.projections {
         match projection {
             crate::ReadProjection::Tree { path, depth, page, .. } => {
@@ -246,7 +247,10 @@ fn validate_request(request: &ReadRequest) -> Result<()> {
                 filter.validate()?;
                 validate_count(*count_cap, *max_work)?;
             }
-            crate::ReadProjection::Report(request) => validate_report(request)?,
+            crate::ReadProjection::Report(request) => {
+                let types = cached_types.get_or_insert_with(|| opened.types());
+                validate_report(request, Some(types.clone()))?;
+            }
             crate::ReadProjection::Lookup { path, .. }
             | crate::ReadProjection::RollUp { path, .. } => {
                 let _ = path.to_native_normalized()?;
@@ -313,9 +317,11 @@ fn report_projection(
     capacity: Option<&crate::query::VolumesObservation>,
     work: &mut Work,
 ) -> Result<ProjectionResult> {
-    validate_report(request)?;
-    // Validate and compile the report's filter against this index's live type registry
-    // before preflight pricing so unknown registry IDs or invalid combinations fail cleanly.
+    let types = index.types_shared();
+    // Compile the report's filter once against this index's live type registry so unknown
+    // registry IDs or invalid combinations fail cleanly before preflight pricing, and reuse
+    // that compiled filter directly inside `report_in_shaped`.
+    let read = read_request(request, Some(types));
     let compiled = request.query.selection.filter.compile(
         crate::query::FilterEvaluationMode::Report,
         index.observes_controls(),
@@ -337,13 +343,13 @@ fn report_projection(
     // opened read matches portable names, where a one-shot report matches native ones.
     // Capacity was observed before this read took its guard
     // ([`observe_report_capacity`]), and only a report that names `volumes` reads it.
-    let read = read_request(request);
     let capacity = capacity.filter(|_| read.query.views.contains(&crate::query::ViewSpec::Volumes));
     // What is left once the walk and the costs no walk changes are paid is what the views
     // may shape from the walk's retained result.
     let Some((report, shaped)) = crate::query::report_in_shaped(
         index,
         &read,
+        Some(&compiled),
         request.now,
         crate::query::NameIdentity::Portable,
         capacity,
@@ -375,14 +381,23 @@ fn report_projection(
 ///
 /// A caller names neither root, scope, nor analyzers, because an opened root owns them for
 /// its lifetime; composing them here is what lets one rule refuse a read that the root
-/// cannot answer. The basis is [`OpenedIndex::basis`](crate::OpenedIndex::basis), the one
-/// statement of what an opened root holds, rather than a second reading of the index this
-/// read already validated against.
-fn read_request(request: &crate::ReportRequest) -> crate::query::Request {
-    crate::query::Request::new(crate::OpenedIndex::basis(), request.query.clone(), request.now)
+/// cannot answer. The basis is [`OpenedIndex::basis_with_types`], the one statement of
+/// what an opened root holds, carrying the root's active type registry.
+fn read_request(
+    request: &crate::ReportRequest,
+    types: Option<std::sync::Arc<crate::classify::TypeRegistry>>,
+) -> crate::query::Request {
+    crate::query::Request::new(
+        crate::OpenedIndex::basis_with_types(types),
+        request.query.clone(),
+        request.now,
+    )
 }
 
-fn validate_report(request: &crate::ReportRequest) -> Result<()> {
+fn validate_report(
+    request: &crate::ReportRequest,
+    types: Option<std::sync::Arc<crate::classify::TypeRegistry>>,
+) -> Result<()> {
     if request.max_work == 0 || request.max_work > crate::MAX_PAGE_WORK {
         return Err(Error::PageWorkLimit {
             attempted: request.max_work,
@@ -397,7 +412,7 @@ fn validate_report(request: &crate::ReportRequest) -> Result<()> {
     // `documents` view is refused here rather than answered with zero words, because
     // nothing analyzed a file, and the refusal says an opened root runs no analyzer rather
     // than naming an option its constructor does not take.
-    read_request(request).validate_opened().map_err(Error::InvalidRequest)
+    read_request(request, types).validate_opened().map_err(Error::InvalidRequest)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -463,11 +478,12 @@ fn report_work_entries(
     query: &crate::query::Query,
     entries: u64,
 ) -> ReportWork {
+    let full_entries = index.len().saturating_sub(1);
     if query.needs_selection_walk() {
         let views = query.views.iter().fold(0_u64, |total, view| {
             let rows = match view {
                 crate::query::ViewSpec::Summary => 1,
-                crate::query::ViewSpec::Volumes => volumes_passes(index, entries),
+                crate::query::ViewSpec::Volumes => volumes_passes(index, full_entries),
                 crate::query::ViewSpec::List
                 | crate::query::ViewSpec::Tree
                 | crate::query::ViewSpec::Types
@@ -503,7 +519,7 @@ fn report_work_entries(
                 }
             }
             crate::query::ViewSpec::Volumes => {
-                work.views = work.views.saturating_add(volumes_passes(index, entries));
+                work.views = work.views.saturating_add(volumes_passes(index, full_entries));
             }
             crate::query::ViewSpec::List
             | crate::query::ViewSpec::Tree
@@ -577,44 +593,81 @@ fn validate_count(count_cap: u64, max_work: u64) -> Result<()> {
     Ok(())
 }
 
-/// Check whether any ancestor directory of `portable` is pruned by an `exclude` glob in
-/// `compiled`, caching the most recent parent check so siblings pay O(1).
-fn ancestor_excluded(
-    compiled: &crate::query::CompiledFilter,
-    portable: &str,
-    cache: &mut Option<(String, bool)>,
-) -> bool {
-    if !compiled.has_exclude_patterns() {
-        return false;
+/// Zero-allocation ancestor-exclude tracker borrowing directly from `BTreeMap` keys.
+///
+/// Tracks the last verified non-excluded parent path so sibling runs, single-segment
+/// descents, and ascents back to an already-cleared parent allocate nothing.
+struct ParentExcludeTracker<'a> {
+    last_cleared_parent: Option<&'a str>,
+}
+
+impl<'a> ParentExcludeTracker<'a> {
+    const fn new() -> Self {
+        Self { last_cleared_parent: None }
     }
-    let Some((parent, _)) = portable.rsplit_once('/') else {
-        return false;
-    };
-    if let Some((cached_parent, pruned)) = cache.as_ref()
-        && cached_parent == parent
-    {
-        return *pruned;
-    }
-    let mut pruned = false;
-    let mut end = 0;
-    for segment in parent.split('/') {
-        if end > 0 {
-            end += 1;
+
+    /// Return the shallowest strict ancestor directory of `portable` pruned by an `exclude`
+    /// glob in `compiled`, or `None` when every ancestor is clear.
+    fn excluded_ancestor(
+        &mut self,
+        compiled: &crate::query::CompiledFilter,
+        portable: &'a str,
+    ) -> Option<&'a str> {
+        if !compiled.has_exclude_patterns() {
+            return None;
         }
-        end += segment.len();
-        let ancestor = &parent[..end];
-        if compiled.prunes_ancestor_by_exclude(Path::new(ancestor), segment) {
-            pruned = true;
-            break;
+        let (parent, _) = portable.rsplit_once('/')?;
+        if let Some(cleared) = self.last_cleared_parent {
+            if parent == cleared {
+                return None;
+            }
+            if let Some(suffix) =
+                parent.strip_prefix(cleared).and_then(|rest| rest.strip_prefix('/'))
+            {
+                let mut end = cleared.len();
+                for segment in suffix.split('/') {
+                    end += 1 + segment.len();
+                    let ancestor = &parent[..end];
+                    if compiled.prunes_ancestor_by_exclude(Path::new(ancestor), segment) {
+                        return Some(ancestor);
+                    }
+                }
+                self.last_cleared_parent = Some(parent);
+                return None;
+            }
+            if cleared.strip_prefix(parent).is_some_and(|rest| rest.starts_with('/')) {
+                self.last_cleared_parent = Some(parent);
+                return None;
+            }
         }
+        let mut end = 0;
+        for segment in parent.split('/') {
+            if end > 0 {
+                end += 1;
+            }
+            end += segment.len();
+            let ancestor = &parent[..end];
+            if compiled.prunes_ancestor_by_exclude(Path::new(ancestor), segment) {
+                return Some(ancestor);
+            }
+        }
+        self.last_cleared_parent = Some(parent);
+        None
     }
-    *cache = Some((parent.to_owned(), pruned));
-    pruned
+}
+
+/// Whether `key` still falls inside the upper bound `upper`.
+fn within_upper(key: &str, upper: &Bound<String>) -> bool {
+    match upper {
+        Bound::Unbounded => true,
+        Bound::Excluded(bound) => key < bound.as_str(),
+        Bound::Included(bound) => key <= bound.as_str(),
+    }
 }
 
 /// Tight key bounds over `index.portable_entries()` derived from `compiled`'s `subtree`
-/// and `path_prefix` (plus optional resumed `start`), returning `None` when the intersected
-/// range is provably empty.
+/// (plus optional resumed `start`), returning `None` when the intersected range is provably
+/// empty.
 fn portable_entry_range(
     compiled: &crate::query::CompiledFilter,
     start: Option<&str>,
@@ -655,12 +708,6 @@ fn portable_entry_range(
         // set so sibling prefixes like `sub-old` (`'-' == 0x2D`) are never scanned.
         intersect_lower(&mut lower, Bound::Included(format!("{}/", sub.as_str())));
         intersect_upper(&mut upper, Bound::Excluded(format!("{}0", sub.as_str())));
-    }
-    if let Some(prefix) = compiled.path_prefix()
-        && !prefix.as_str().is_empty()
-    {
-        intersect_lower(&mut lower, Bound::Included(prefix.as_str().to_owned()));
-        intersect_upper(&mut upper, prefix.range_upper_bound());
     }
     if let Some(start) = start {
         intersect_lower(&mut lower, Bound::Included(start.to_owned()));
@@ -959,7 +1006,7 @@ fn flat_projection(
     let mut rows = Vec::with_capacity(page.limit);
     let mut spent = 0_u64;
     let mut next = None;
-    let mut excluded_cache: Option<(String, bool)> = None;
+    let mut tracker = ParentExcludeTracker::new();
     let registry = index.types();
     if compiled.subtree_include_self()
         && let Some(sub) = compiled.subtree_portable()
@@ -977,7 +1024,7 @@ fn flat_projection(
                 rows_visited: page.max_work,
             }));
         }
-        if !ancestor_excluded(&compiled, portable.as_str(), &mut excluded_cache)
+        if tracker.excluded_ancestor(&compiled, portable.as_str()).is_none()
             && compiled.admits_with_native_name(
                 &portable_candidate(index, portable, *id),
                 index.name_of(*id),
@@ -998,56 +1045,68 @@ fn flat_projection(
             rows.push(row);
         }
     }
-    if let Some((lower, upper)) = portable_entry_range(&compiled, start) {
-        let range_lower = match &lower {
-            Bound::Included(s) => Bound::Included(s.as_str()),
-            Bound::Excluded(s) => Bound::Excluded(s.as_str()),
-            Bound::Unbounded => Bound::Unbounded,
-        };
-        let range_upper = match &upper {
-            Bound::Included(s) => Bound::Included(s.as_str()),
-            Bound::Excluded(s) => Bound::Excluded(s.as_str()),
-            Bound::Unbounded => Bound::Unbounded,
-        };
-        for (portable, id) in entries.range::<str, _>((range_lower, range_upper)) {
-            if rows.len() == page.limit {
-                next = Some(portable.clone());
-                break;
+    if let Some((mut lower, upper)) = portable_entry_range(&compiled, start) {
+        let mut skip_to: Option<String> = None;
+        'scan: loop {
+            if let Some(seek) = skip_to.take() {
+                if !within_upper(&seek, &upper) {
+                    break;
+                }
+                lower = Bound::Included(seek);
             }
-            spent = spent.saturating_add(1);
-            if spent > page.max_work {
-                work.rows_visited = work.rows_visited.saturating_add(page.max_work);
-                work.maintained_index_work =
-                    work.maintained_index_work.saturating_add(page.max_work);
-                return Ok(ProjectionResult::Limit(QueryLimit {
-                    projection: LimitedProjection::Flat,
-                    max_work: page.max_work,
-                    rows_visited: page.max_work,
-                }));
+            let range_lower = match &lower {
+                Bound::Included(s) => Bound::Included(s.as_str()),
+                Bound::Excluded(s) => Bound::Excluded(s.as_str()),
+                Bound::Unbounded => Bound::Unbounded,
+            };
+            let range_upper = match &upper {
+                Bound::Included(s) => Bound::Included(s.as_str()),
+                Bound::Excluded(s) => Bound::Excluded(s.as_str()),
+                Bound::Unbounded => Bound::Unbounded,
+            };
+            for (portable, id) in entries.range::<str, _>((range_lower, range_upper)) {
+                if rows.len() == page.limit {
+                    next = Some(portable.clone());
+                    break 'scan;
+                }
+                spent = spent.saturating_add(1);
+                if spent > page.max_work {
+                    work.rows_visited = work.rows_visited.saturating_add(page.max_work);
+                    work.maintained_index_work =
+                        work.maintained_index_work.saturating_add(page.max_work);
+                    return Ok(ProjectionResult::Limit(QueryLimit {
+                        projection: LimitedProjection::Flat,
+                        max_work: page.max_work,
+                        rows_visited: page.max_work,
+                    }));
+                }
+                if let Some(excluded_dir) = tracker.excluded_ancestor(&compiled, portable.as_str())
+                {
+                    skip_to = Some(format!("{excluded_dir}0"));
+                    continue 'scan;
+                }
+                let native_name = index.name_of(*id);
+                if !compiled.admits_with_native_name(
+                    &portable_candidate(index, portable, *id),
+                    native_name,
+                    registry,
+                ) {
+                    continue;
+                }
+                let native = index.path_of(*id).unwrap_or_default();
+                let mut row = index.entry_value_at_with_ignored_from(
+                    *id,
+                    native,
+                    portable.clone(),
+                    shape.includes_ignored_from(),
+                );
+                if !shape.is_full() {
+                    row.rollup = None;
+                    row.children_complete = None;
+                }
+                rows.push(row);
             }
-            if ancestor_excluded(&compiled, portable.as_str(), &mut excluded_cache) {
-                continue;
-            }
-            let native_name = index.name_of(*id);
-            if !compiled.admits_with_native_name(
-                &portable_candidate(index, portable, *id),
-                native_name,
-                registry,
-            ) {
-                continue;
-            }
-            let native = index.path_of(*id).unwrap_or_default();
-            let mut row = index.entry_value_at_with_ignored_from(
-                *id,
-                native,
-                portable.clone(),
-                shape.includes_ignored_from(),
-            );
-            if !shape.is_full() {
-                row.rollup = None;
-                row.children_complete = None;
-            }
-            rows.push(row);
+            break;
         }
     }
 
@@ -1102,7 +1161,7 @@ fn aggregate_projection(
     }
     let mut spent = 0_u64;
     let mut matches = 0_u64;
-    let mut excluded_cache: Option<(String, bool)> = None;
+    let mut tracker = ParentExcludeTracker::new();
     let registry = index.types();
     let entries = index.portable_entries();
     if compiled.subtree_include_self()
@@ -1120,7 +1179,7 @@ fn aggregate_projection(
                 rows_visited: max_work,
             }));
         }
-        if !ancestor_excluded(&compiled, portable.as_str(), &mut excluded_cache)
+        if tracker.excluded_ancestor(&compiled, portable.as_str()).is_none()
             && compiled.admits_with_native_name(
                 &portable_candidate(index, portable, *id),
                 index.name_of(*id),
@@ -1136,46 +1195,59 @@ fn aggregate_projection(
             matches = matches.saturating_add(1);
         }
     }
-    if let Some((lower, upper)) = portable_entry_range(&compiled, None) {
-        let range_lower = match &lower {
-            Bound::Included(s) => Bound::Included(s.as_str()),
-            Bound::Excluded(s) => Bound::Excluded(s.as_str()),
-            Bound::Unbounded => Bound::Unbounded,
-        };
-        let range_upper = match &upper {
-            Bound::Included(s) => Bound::Included(s.as_str()),
-            Bound::Excluded(s) => Bound::Excluded(s.as_str()),
-            Bound::Unbounded => Bound::Unbounded,
-        };
-        for (portable, id) in entries.range::<str, _>((range_lower, range_upper)) {
-            spent = spent.saturating_add(1);
-            if spent > max_work {
-                work.rows_visited = work.rows_visited.saturating_add(max_work);
-                work.maintained_index_work = work.maintained_index_work.saturating_add(max_work);
-                return Ok(ProjectionResult::Limit(QueryLimit {
-                    projection: LimitedProjection::Aggregate,
-                    max_work,
-                    rows_visited: max_work,
-                }));
+    if let Some((mut lower, upper)) = portable_entry_range(&compiled, None) {
+        let mut skip_to: Option<String> = None;
+        'scan: loop {
+            if let Some(seek) = skip_to.take() {
+                if !within_upper(&seek, &upper) {
+                    break;
+                }
+                lower = Bound::Included(seek);
             }
-            if ancestor_excluded(&compiled, portable.as_str(), &mut excluded_cache) {
-                continue;
+            let range_lower = match &lower {
+                Bound::Included(s) => Bound::Included(s.as_str()),
+                Bound::Excluded(s) => Bound::Excluded(s.as_str()),
+                Bound::Unbounded => Bound::Unbounded,
+            };
+            let range_upper = match &upper {
+                Bound::Included(s) => Bound::Included(s.as_str()),
+                Bound::Excluded(s) => Bound::Excluded(s.as_str()),
+                Bound::Unbounded => Bound::Unbounded,
+            };
+            for (portable, id) in entries.range::<str, _>((range_lower, range_upper)) {
+                spent = spent.saturating_add(1);
+                if spent > max_work {
+                    work.rows_visited = work.rows_visited.saturating_add(max_work);
+                    work.maintained_index_work =
+                        work.maintained_index_work.saturating_add(max_work);
+                    return Ok(ProjectionResult::Limit(QueryLimit {
+                        projection: LimitedProjection::Aggregate,
+                        max_work,
+                        rows_visited: max_work,
+                    }));
+                }
+                if let Some(excluded_dir) = tracker.excluded_ancestor(&compiled, portable.as_str())
+                {
+                    skip_to = Some(format!("{excluded_dir}0"));
+                    continue 'scan;
+                }
+                let native_name = index.name_of(*id);
+                if !compiled.admits_with_native_name(
+                    &portable_candidate(index, portable, *id),
+                    native_name,
+                    registry,
+                ) {
+                    continue;
+                }
+                if matches == count_cap {
+                    work.rows_visited = work.rows_visited.saturating_add(spent);
+                    work.maintained_index_work = work.maintained_index_work.saturating_add(spent);
+                    work.rows_returned = work.rows_returned.saturating_add(1);
+                    return Ok(ProjectionResult::Aggregate(crate::CountResult::AtLeast(count_cap)));
+                }
+                matches = matches.saturating_add(1);
             }
-            let native_name = index.name_of(*id);
-            if !compiled.admits_with_native_name(
-                &portable_candidate(index, portable, *id),
-                native_name,
-                registry,
-            ) {
-                continue;
-            }
-            if matches == count_cap {
-                work.rows_visited = work.rows_visited.saturating_add(spent);
-                work.maintained_index_work = work.maintained_index_work.saturating_add(spent);
-                work.rows_returned = work.rows_returned.saturating_add(1);
-                return Ok(ProjectionResult::Aggregate(crate::CountResult::AtLeast(count_cap)));
-            }
-            matches = matches.saturating_add(1);
+            break;
         }
     }
     work.rows_visited = work.rows_visited.saturating_add(spent);
@@ -1401,7 +1473,7 @@ mod tests {
             selection: crate::query::Selection {
                 filter: crate::query::Filter {
                     kinds: vec![crate::EntryKind::Dir],
-                    ..crate::query::Filter::default()
+                    ..crate::query::Selection::default().filter
                 },
                 ..crate::query::Selection::default()
             },
@@ -1490,7 +1562,7 @@ mod tests {
                         filter: crate::query::Filter {
                             kinds: vec![crate::EntryKind::File],
                             include: vec![crate::query::Pattern::parse("*.rs").expect("glob")],
-                            ..crate::query::Filter::default()
+                            ..crate::query::Selection::default().filter
                         },
                         ..crate::query::Selection::default()
                     },
@@ -1570,7 +1642,7 @@ mod tests {
                         .map(|glob| crate::query::Pattern::parse(glob).expect("glob"))
                         .into_iter()
                         .collect(),
-                    ..crate::query::Filter::default()
+                    ..crate::query::Selection::default().filter
                 },
                 ..crate::query::Selection::default()
             },

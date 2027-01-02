@@ -23,7 +23,6 @@ from ._api import (
     FilesystemError,
     InvalidArgumentError,
     PortablePath,
-    PortablePathPrefix,
     _bound,
     _epoch_nanos,
     _filter_wire_fields,
@@ -134,7 +133,6 @@ __all__ = [
     "Page",
     "PartitionRollUpSummary",
     "PortablePath",
-    "PortablePathPrefix",
     "Projection",
     "ProjectionResult",
     "Query",
@@ -672,9 +670,7 @@ class Lookup:
         )
 
     @classmethod
-    def native(
-        cls, path: os.PathLike[str] | str, *, include_ignored_from: bool = False
-    ) -> Lookup:
+    def native(cls, path: os.PathLike[str] | str, *, include_ignored_from: bool = False) -> Lookup:
         """Look up by literal native path without percent-unescaping."""
 
         return cls(_native_path_arg(path), include_ignored_from=include_ignored_from)
@@ -1192,7 +1188,7 @@ def _partition_rollup(value: object) -> PartitionRollUpSummary:
 
 _ENTRY_KINDS: dict[str, EntryKind] = {kind.value: kind for kind in EntryKind}
 
-type _RollUpWire = tuple[int, int, int, int, int, int, int, int | None, int | None]
+type _RollUpWire = tuple[int, int, int, int, int | None, int | None, int, int, int]
 type _ClassificationWire = tuple[str | None, str | None, str | None, str | None, str | None, str]
 type _EntryWire = tuple[
     str,
@@ -1205,31 +1201,6 @@ type _EntryWire = tuple[
     bool | None,
     str | int | None,
 ]
-
-
-def _rollup_from_tuple(wire: _RollUpWire) -> RollUpSummary:
-    (
-        files,
-        dirs,
-        symlinks,
-        others,
-        incomplete_dirs,
-        bytes_,
-        allocated,
-        newest_mtime_ns,
-        newest_changed_ns,
-    ) = wire
-    return RollUpSummary(
-        files=files,
-        dirs=dirs,
-        bytes=bytes_,
-        allocated=allocated,
-        newest_mtime_ns=newest_mtime_ns,
-        newest_changed_ns=newest_changed_ns,
-        symlinks=symlinks,
-        others=others,
-        incomplete_dirs=incomplete_dirs,
-    )
 
 
 def _entry(value: object) -> Entry:
@@ -1254,12 +1225,12 @@ def _entry(value: object) -> Entry:
         ignored,
         NameClassification(*classification) if classification is not None else None,
         (
-            PartitionRollUpSummary(_rollup_from_tuple(rollup[0]), _rollup_from_tuple(rollup[1]))
+            PartitionRollUpSummary(RollUpSummary(*rollup[0]), RollUpSummary(*rollup[1]))
             if rollup is not None
             else None
         ),
         complete,
-        IgnoredFrom.from_wire(ignored_from),
+        IgnoredFrom.from_wire(ignored_from) if ignored_from is not None else None,
     )
 
 
@@ -1621,16 +1592,13 @@ def _projection_wire(projection: object) -> dict[str, object]:
         }
     if isinstance(projection, ReportProjection):
         query = _query_kwargs(projection.query)
-        views = query.pop("views")
-        words_per_page = query.pop("words_per_page")
-        format = query.pop("format")
         return {
             "kind": "report",
             "request": {
-                "selection": query,
-                "views": views,
-                "words_per_page": words_per_page,
-                "format": format,
+                "selection": query["selection"],
+                "views": query["views"],
+                "words_per_page": query["words_per_page"],
+                "format": query["format"],
                 "generated_at_ns": _epoch_nanos(projection.generated_at),
                 "max_work": projection.max_work,
             },

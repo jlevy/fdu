@@ -13,8 +13,8 @@ use fdu_core::content::AnalysisSet;
 use fdu_core::control::ControlLimits;
 use fdu_core::query::{
     Basis, Candidate, Delivery, DirectoryMetricBasis, ExtensionLevel, Filter, FilterEvaluationMode,
-    IgnoredEntries, NameIdentity, NamePredicate, Pattern, PortablePathPrefix, Query, Request,
-    Scope, Section, ShareThreshold, SizeMetric, SubtreeScope, TimeWindow, Times, ViewSpec,
+    IgnoredEntries, NameIdentity, NamePredicate, Pattern, Query, Request, Scope, Section,
+    ShareThreshold, SizeMetric, SubtreeScope, TimeWindow, Times, ViewSpec,
 };
 use fdu_core::report_format::{
     Format, REPORT_ENVELOPE_VERSION, REPORT_SCHEMA, RenderOptions, render_with_options,
@@ -121,7 +121,7 @@ fn a5_filter_agreement_across_flat_aggregate_and_report() {
     own_dir_filter.kinds = vec![EntryKind::Dir];
     own_dir_filter.min_size = Some(10_000);
     own_dir_filter.size = SizeMetric::Apparent;
-    own_dir_filter.directory_metrics = Some(DirectoryMetricBasis::Own);
+    own_dir_filter.directory_metrics = DirectoryMetricBasis::Own;
 
     let mut report_query =
         Query { views: vec![ViewSpec::List], format: Format::Json, ..Query::default() };
@@ -165,7 +165,7 @@ fn a5_filter_agreement_across_flat_aggregate_and_report() {
     // DirectoryMetricBasis::Subtree is rejected on entry-own Flat/Aggregate, and admits `big`
     // on Report(List).
     let mut subtree_dir_filter = own_dir_filter.clone();
-    subtree_dir_filter.directory_metrics = Some(DirectoryMetricBasis::Subtree);
+    subtree_dir_filter.directory_metrics = DirectoryMetricBasis::Subtree;
     assert!(
         opened
             .read(ReadRequest {
@@ -503,26 +503,6 @@ fn a7_subtree_scope_bounds_work_before_walk_and_distinguishes_prefix() {
         self_flat.rows.iter().map(|r| r.portable_path.as_str()).collect::<Vec<_>>(),
         vec!["src"]
     );
-
-    // Lexical PortablePathPrefix("src") matches both `src` and `src-old`.
-    let mut prefix_filter = Filter::default();
-    prefix_filter.path_prefix = Some(PortablePathPrefix::parse("src").expect("prefix"));
-    let prefix_resp = opened
-        .read(ReadRequest {
-            projections: vec![ReadProjection::Flat {
-                filter: prefix_filter,
-                shape: RowShape::Compact,
-                page: PageRequest { limit: 64, max_work: 100 },
-            }],
-            expected: None,
-        })
-        .expect("prefix read");
-    let ProjectionResult::Flat(prefix_flat) = &prefix_resp.results[0] else {
-        panic!("expected flat");
-    };
-    let paths: Vec<&str> = prefix_flat.rows.iter().map(|r| r.portable_path.as_str()).collect();
-    assert!(paths.contains(&"src/a.rs"));
-    assert!(paths.contains(&"src-old/legacy.rs"));
 
     opened.close().expect("close");
 }
@@ -912,5 +892,436 @@ fn fdu_9pxh_report_v15_section_versions_and_machine_output_doc_table() {
     assert_eq!(
         table_versions, expected_table,
         "docs/machine-output.md section-delta table drifted from report_section_version()"
+    );
+}
+
+#[test]
+fn review_a1_scan_depth_summary_and_tree_tiers_agree() {
+    use fdu_core::prepare_report;
+
+    let root = tempfile::tempdir().expect("tempdir");
+    for name in ["a", "b", "c"] {
+        fs::create_dir_all(root.path().join(format!("{name}/deep"))).expect("dir");
+        fs::write(root.path().join(format!("{name}/deep/f.txt")), b"1234").expect("file");
+    }
+
+    let now = SystemTime::now();
+    let cache_dir = tempfile::tempdir().expect("cache");
+    let cache_path = cache_dir.path().join("snap.fdu");
+
+    // --scan-depth 0: SummaryFold (--cache off) and indexed Summary (--cache on) agree.
+    let scope0 = Scope { max_depth: Some(0), ..Scope::default() };
+    let basis0 = Basis::new(root.path().into(), scope0, AnalysisSet::NONE);
+    let sum_query =
+        Query { views: vec![ViewSpec::Summary], format: Format::Json, ..Query::default() };
+    let req0 = Request::new(basis0.clone(), sum_query.clone(), now);
+    let (off0, off0_save, _) =
+        prepare_report(&req0, &Delivery::new(CachePolicy::Off, None)).expect("off0");
+    off0_save.join().expect("join");
+    let (on0, on0_save, _) =
+        prepare_report(&req0, &Delivery::new(CachePolicy::On, Some(cache_path.clone())))
+            .expect("on0");
+    on0_save.join().expect("join");
+    let Section::Summary(s_off0) = &off0.sections[0] else { panic!("summary") };
+    let Section::Summary(s_on0) = &on0.sections[0] else { panic!("summary") };
+    assert_eq!(s_off0.children_complete, Some(false));
+    assert_eq!(s_on0.children_complete, Some(false));
+    assert_eq!(s_off0.incomplete_dirs, 0);
+    assert_eq!(s_on0.incomplete_dirs, 0);
+
+    // --scan-depth 1: SummaryFold, indexed Summary, walked Summary (--min-size 0), and Tree agree.
+    let scope1 = Scope { max_depth: Some(1), ..Scope::default() };
+    let basis1 = Basis::new(root.path().into(), scope1, AnalysisSet::NONE);
+    let req1_sum = Request::new(basis1.clone(), sum_query, now);
+    let (off1, off1_save, _) =
+        prepare_report(&req1_sum, &Delivery::new(CachePolicy::Off, None)).expect("off1");
+    off1_save.join().expect("join");
+    let (on1, on1_save, _) =
+        prepare_report(&req1_sum, &Delivery::new(CachePolicy::On, Some(cache_path))).expect("on1");
+    on1_save.join().expect("join");
+
+    let mut walked_query =
+        Query { views: vec![ViewSpec::Summary], format: Format::Json, ..Query::default() };
+    walked_query.selection.filter.min_size = Some(0);
+    let (walked1, walked1_save, _) = prepare_report(
+        &Request::new(basis1.clone(), walked_query, now),
+        &Delivery::new(CachePolicy::Off, None),
+    )
+    .expect("walked1");
+    walked1_save.join().expect("join");
+    let (tree1, tree1_save, _) = prepare_report(
+        &Request::new(
+            basis1,
+            Query { views: vec![ViewSpec::Tree], format: Format::Json, ..Query::default() },
+            now,
+        ),
+        &Delivery::new(CachePolicy::Off, None),
+    )
+    .expect("tree1");
+    tree1_save.join().expect("join");
+
+    let Section::Summary(s_off1) = &off1.sections[0] else { panic!("summary") };
+    let Section::Summary(s_on1) = &on1.sections[0] else { panic!("summary") };
+    let Section::Summary(s_walk1) = &walked1.sections[0] else { panic!("summary") };
+    let Section::Tree { root: Some(t_root1), .. } = &tree1.sections[0] else { panic!("tree") };
+    for (label, dirs, inc, cc) in [
+        ("off", s_off1.dirs, s_off1.incomplete_dirs, s_off1.children_complete),
+        ("on", s_on1.dirs, s_on1.incomplete_dirs, s_on1.children_complete),
+        ("walked", s_walk1.dirs, s_walk1.incomplete_dirs, s_walk1.children_complete),
+        ("tree", t_root1.dirs, t_root1.incomplete_dirs, t_root1.children_complete),
+    ] {
+        assert_eq!((dirs, inc, cc), (3, 3, Some(true)), "tier={label}");
+    }
+}
+
+#[test]
+fn review_a2_b1_b3_b5_report_filter_parity_custom_registry_and_missing_anchor() {
+    let root = tempfile::tempdir().expect("tempdir");
+    fs::create_dir_all(root.path().join("excluded/sub")).expect("excluded");
+    fs::write(root.path().join("excluded/sub/file.rs"), b"fn e() {}").expect("e");
+    fs::create_dir_all(root.path().join("src")).expect("src");
+    fs::write(root.path().join("src/lib.rs"), b"fn lib() {}").expect("lib");
+    fs::write(root.path().join("src/pkg.zip"), b"zip!").expect("zip");
+    fs::write(root.path().join("src/huge.bin"), vec![b'z'; 20_000]).expect("huge");
+
+    let registry = Arc::new(TypeRegistry::from_manifest(CUSTOM_REGISTRY).expect("custom registry"));
+    let opened = open_settled(
+        root.path(),
+        OpenOptions { types: Some(registry.clone()), ..OpenOptions::default() },
+        true,
+    );
+    let now = SystemTime::now();
+
+    // A2.1: excluded ancestor above `subtree` prunes Report just like Flat/Aggregate.
+    for excl in ["excluded", "sub"] {
+        let mut f = Filter::default();
+        f.subtree = Some(SubtreeScope::new(PortablePath::parse("excluded/sub").expect("p")));
+        f.exclude = vec![Pattern::parse(excl).expect("pat")];
+        let mut q = Query {
+            views: vec![ViewSpec::Summary, ViewSpec::Files],
+            format: Format::Json,
+            ..Query::default()
+        };
+        q.selection.filter = f.clone();
+        let resp = opened
+            .read(ReadRequest {
+                projections: vec![
+                    ReadProjection::Flat {
+                        filter: f.clone(),
+                        shape: RowShape::Compact,
+                        page: PageRequest { limit: 64, max_work: 10_000 },
+                    },
+                    ReadProjection::Aggregate { filter: f, count_cap: 64, max_work: 10_000 },
+                    ReadProjection::Report(ReportRequest::new(q, now, 10_000)),
+                ],
+                expected: None,
+            })
+            .expect("excl subtree read");
+        let ProjectionResult::Flat(flat) = &resp.results[0] else { panic!("flat") };
+        let ProjectionResult::Aggregate(agg) = &resp.results[1] else { panic!("agg") };
+        let ProjectionResult::Report(report_out) = &resp.results[2] else { panic!("rep") };
+        let Section::Summary(sum) = &report_out.sections[0] else { panic!("sum") };
+        let Section::Files { rows, .. } = &report_out.sections[1] else { panic!("files") };
+        assert!(flat.rows.is_empty(), "excl={excl}");
+        assert_eq!(count_value(agg), 0, "excl={excl}");
+        assert_eq!(sum.files, 0, "excl={excl}");
+        assert!(rows.is_empty(), "excl={excl}");
+    }
+
+    // A2.2: subtree_include_self=true counts `src` in SummaryRow.dirs.
+    let mut self_q = Query {
+        views: vec![ViewSpec::Summary, ViewSpec::Files],
+        format: Format::Json,
+        ..Query::default()
+    };
+    self_q.selection.filter.subtree =
+        Some(SubtreeScope::including_self(PortablePath::parse("src").expect("src")));
+    let self_response = opened
+        .read(ReadRequest {
+            projections: vec![ReadProjection::Report(ReportRequest::new(self_q, now, 10_000))],
+            expected: None,
+        })
+        .expect("self read");
+    let ProjectionResult::Report(self_report) = &self_response.results[0] else { panic!("rep") };
+    let Section::Summary(self_sum) = &self_report.sections[0] else { panic!("sum") };
+    let Section::Files { rows: self_rows, .. } = &self_report.sections[1] else { panic!("files") };
+    assert_eq!(self_sum.dirs, 1, "subtree_include_self must tally src in SummaryRow.dirs");
+    assert_eq!(self_sum.files, 3);
+    assert!(self_rows.iter().any(|r| r.portable_path().as_str() == "src"));
+
+    // B1: Custom TypeRegistry works across Flat, Aggregate, and Report (OpenedIndex & retained Index).
+    let mut custom_f = Filter::default();
+    custom_f.kind_ids = vec!["rust-src".to_owned()];
+    custom_f.family_ids = vec!["compressed".to_owned()];
+    let mut custom_q =
+        Query { views: vec![ViewSpec::Files], format: Format::Json, ..Query::default() };
+    custom_q.selection.filter = custom_f.clone();
+    let custom_resp = opened
+        .read(ReadRequest {
+            projections: vec![
+                ReadProjection::Flat {
+                    filter: custom_f.clone(),
+                    shape: RowShape::Compact,
+                    page: PageRequest { limit: 64, max_work: 10_000 },
+                },
+                ReadProjection::Aggregate {
+                    filter: custom_f.clone(),
+                    count_cap: 64,
+                    max_work: 10_000,
+                },
+                ReadProjection::Report(ReportRequest::new(custom_q.clone(), now, 10_000)),
+            ],
+            expected: None,
+        })
+        .expect("custom registry read");
+    let ProjectionResult::Flat(c_flat) = &custom_resp.results[0] else { panic!("flat") };
+    let ProjectionResult::Aggregate(c_agg) = &custom_resp.results[1] else { panic!("agg") };
+    let ProjectionResult::Report(c_rep) = &custom_resp.results[2] else { panic!("rep") };
+    let Section::Files { rows: c_rows, .. } = &c_rep.sections[0] else { panic!("files") };
+    assert_eq!(c_flat.rows.len(), 3);
+    assert_eq!(count_value(c_agg), 3);
+    assert_eq!(c_rows.len(), 3);
+
+    // Default-only ID ("rust") is refused cleanly as InvalidRequest on custom registry.
+    let mut bad_q =
+        Query { views: vec![ViewSpec::Files], format: Format::Json, ..Query::default() };
+    bad_q.selection.filter.kind_ids = vec!["rust".to_owned()];
+    let bad_err = opened
+        .read(ReadRequest {
+            projections: vec![ReadProjection::Report(ReportRequest::new(bad_q, now, 10_000))],
+            expected: None,
+        })
+        .expect_err("default-only kind_id must fail on custom registry");
+    assert!(matches!(bad_err, fdu_core::Error::InvalidRequest(_)), "got {bad_err:?}");
+
+    // Direct retained Index query::report also respects custom TypeRegistry (Basis::held_by).
+    let custom_scope = Scope { types: Some(registry), ..Scope::default() };
+    let custom_basis = Basis::new(root.path().into(), custom_scope, AnalysisSet::NONE);
+    let (retained_idx, _) =
+        fdu_core::open(&custom_basis, &Delivery::new(CachePolicy::Off, None)).expect("open");
+    let retained_request = Request::new(custom_basis, custom_q, now);
+    let retained_report = fdu_core::query::report(&retained_idx, &retained_request, now, None)
+        .expect("retained custom registry report");
+    let Section::Files { rows: r_rows, .. } = &retained_report.sections[0] else { panic!("files") };
+    assert_eq!(r_rows.len(), 3);
+
+    // B3: DirectoryMetricBasis::Own with max_size=500 must NOT pull huge.bin into Summary/Tree/Ext.
+    let mut own_f = Filter::default();
+    own_f.size = SizeMetric::Apparent;
+    own_f.max_size = Some(500);
+    own_f.directory_metrics = DirectoryMetricBasis::Own;
+    let mut own_q = Query {
+        views: vec![ViewSpec::Summary, ViewSpec::Files, ViewSpec::Extensions],
+        format: Format::Json,
+        ..Query::default()
+    };
+    own_q.selection.filter = own_f.clone();
+    let own_resp = opened
+        .read(ReadRequest {
+            projections: vec![
+                ReadProjection::Flat {
+                    filter: own_f.clone(),
+                    shape: RowShape::Compact,
+                    page: PageRequest { limit: 64, max_work: 10_000 },
+                },
+                ReadProjection::Aggregate { filter: own_f, count_cap: 64, max_work: 10_000 },
+                ReadProjection::Report(ReportRequest::new(own_q, now, 10_000)),
+            ],
+            expected: None,
+        })
+        .expect("own max_size read");
+    let ProjectionResult::Flat(o_flat) = &own_resp.results[0] else { panic!("flat") };
+    let ProjectionResult::Aggregate(o_agg) = &own_resp.results[1] else { panic!("agg") };
+    let ProjectionResult::Report(o_rep) = &own_resp.results[2] else { panic!("rep") };
+    let Section::Summary(o_sum) = &o_rep.sections[0] else { panic!("sum") };
+    let Section::Files { rows: o_rows, .. } = &o_rep.sections[1] else { panic!("files") };
+    let Section::Extensions { rows: o_exts, .. } = &o_rep.sections[2] else { panic!("exts") };
+    assert_eq!(o_flat.rows.len(), o_rows.len());
+    assert_eq!(count_value(o_agg), o_rows.len() as u64);
+    assert_eq!(o_sum.files, 3, "huge.bin (20_000 B) must not be counted under Own max_size=500");
+    assert!(o_sum.bytes < 500, "bytes={}", o_sum.bytes);
+    assert!(o_exts.iter().all(|e| e.extension != ".bin"), "exts={o_exts:?}");
+
+    opened.close().expect("close");
+
+    // B5: Missing subtree anchor in multi-root report preserves verified ignored share.
+    let r1 = tempfile::tempdir().expect("r1");
+    let r2 = tempfile::tempdir().expect("r2");
+    fs::write(r1.path().join(".gitignore"), b"*.log\n").expect("gi1");
+    fs::create_dir(r1.path().join("only_here")).expect("only_here");
+    fs::write(r1.path().join("only_here/a.log"), b"12345678").expect("log");
+    fs::write(r1.path().join("only_here/b.txt"), b"ok").expect("txt");
+    fs::write(r2.path().join(".gitignore"), b"*.log\n").expect("gi2");
+    fs::write(r2.path().join("other.txt"), b"other").expect("other");
+
+    let roots = fdu_core::query::Roots::resolve(&[r1.path(), r2.path()]).expect("roots");
+    let mut multi_q = Query {
+        views: vec![ViewSpec::Summary, ViewSpec::Tree],
+        format: Format::Json,
+        ..Query::default()
+    };
+    multi_q.selection.filter.subtree =
+        Some(SubtreeScope::new(PortablePath::parse("only_here").expect("only_here")));
+    let b1 = Basis::new(r1.path().into(), Scope::default(), AnalysisSet::NONE);
+    let b2 = Basis::new(r2.path().into(), Scope::default(), AnalysisSet::NONE);
+    let (i1, _) = fdu_core::open(&b1, &Delivery::new(CachePolicy::Off, None)).expect("i1");
+    let (i2, _) = fdu_core::open(&b2, &Delivery::new(CachePolicy::Off, None)).expect("i2");
+    let multi_request = Request::new(b1, multi_q, now);
+    let multi_report =
+        fdu_core::query::report_roots(&[&i1, &i2], &roots, &multi_request, now, None)
+            .expect("multi");
+    let Section::Summary(m_sum) = &multi_report.sections[0] else { panic!("sum") };
+    let Section::Tree { roots: Some(m_roots), .. } = &multi_report.sections[1] else {
+        panic!("tree roots")
+    };
+    assert_eq!(m_sum.ignored.expect("verified multi-root summary ignored").files, 1);
+    assert_eq!(m_sum.children_complete, Some(true));
+    assert_eq!(
+        m_roots
+            .total
+            .expect("total")
+            .ignored
+            .expect("verified multi-root tree total ignored")
+            .files,
+        1
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn review_a3_a4_b2_b4_unreadable_gitignore_partial_max_size_and_symlink_tree_accounting() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    // A4 + B4: Explicit symlink leaves in Tree never corrupt omission bytes, never print
+    // "0 files" or clamped "100%", are not hidden by regular-file share threshold, and
+    // emit measures=None under --analyze lines.
+    let sym_root = tempfile::tempdir().expect("sym_root");
+    fs::write(sym_root.path().join("tiny.txt"), b"0123456789").expect("tiny");
+    fs::create_dir(sym_root.path().join("only_links")).expect("only_links");
+    let long_target = "a".repeat(80);
+    symlink(&long_target, sym_root.path().join("long-link")).expect("long-link");
+    symlink(&long_target, sym_root.path().join("only_links/sub-link")).expect("sub-link");
+
+    let now = SystemTime::now();
+    let basis_no_ctrl = Basis::new(
+        sym_root.path().into(),
+        Scope { read_controls: false, ..Scope::default() },
+        AnalysisSet::parse("lines").expect("lines"),
+    );
+    let (idx_no_ctrl, _) =
+        fdu_core::open(&basis_no_ctrl, &Delivery::new(CachePolicy::Off, None)).expect("open");
+
+    // depth=0 omission of symlink leaves has 0 bytes and ignored=None under read_controls=false.
+    let mut depth0_q =
+        Query { views: vec![ViewSpec::Tree], format: Format::Json, ..Query::default() };
+    depth0_q.selection.filter.kinds = vec![EntryKind::Symlink];
+    depth0_q.selection.depth = Some(fdu_core::query::Bound::Limit(0));
+    let depth0_rep = fdu_core::query::report(
+        &idx_no_ctrl,
+        &Request::new(basis_no_ctrl.clone(), depth0_q, now),
+        now,
+        None,
+    )
+    .expect("depth0");
+    let Section::Tree { root: Some(d0_root), .. } = &depth0_rep.sections[0] else { panic!("tree") };
+    assert_eq!(d0_root.bytes, 0);
+    assert_eq!(d0_root.omissions.len(), 1);
+    assert_eq!(d0_root.omissions[0].bytes, Some(0));
+    assert_eq!(d0_root.omissions[0].ignored, None);
+
+    // kinds=[File, Symlink] with --analyze lines: keeps both long-link and only_links/sub-link,
+    // sets measures=None on symlink leaves, and renders "—" without "0 files" in text tree.
+    let mut mixed_q =
+        Query { views: vec![ViewSpec::Tree], format: Format::Text, ..Query::default() };
+    mixed_q.selection.filter.kinds = vec![EntryKind::File, EntryKind::Symlink];
+    mixed_q.selection.filter.size = SizeMetric::Apparent;
+    let mixed_rep = fdu_core::query::report(
+        &idx_no_ctrl,
+        &Request::new(basis_no_ctrl, mixed_q, now),
+        now,
+        None,
+    )
+    .expect("mixed");
+    let Section::Tree { root: Some(m_root), .. } = &mixed_rep.sections[0] else { panic!("tree") };
+    let link_node = m_root.children.iter().find(|n| n.name == "long-link").expect("long-link");
+    assert!(link_node.measures.is_none(), "symlink leaf must not emit content measures");
+    let only_links_node =
+        m_root.children.iter().find(|n| n.name == "only_links").expect("only_links not omitted");
+    assert!(only_links_node.children.iter().any(|n| n.name == "sub-link"));
+    let text =
+        render_with_options(&mixed_rep, Format::Text, RenderOptions::default()).expect("txt");
+    let link_line = text.lines().find(|line| line.contains("long-link")).expect("long-link line");
+    assert!(!link_line.contains("0 files"), "symlink leaf printed 0 files: {link_line}");
+    assert!(link_line.contains('—'), "symlink leaf must render dash share: {link_line}");
+
+    // Permission-dependent checks for A3 (chmod 000 .gitignore) and B2 (partial dir max_size).
+    let perm_root = tempfile::tempdir().expect("perm_root");
+    fs::create_dir_all(perm_root.path().join("bad")).expect("bad");
+    let bad_gi = perm_root.path().join("bad/.gitignore");
+    fs::write(&bad_gi, b"*.log\n").expect("bad gi");
+    fs::write(perm_root.path().join("bad/x.txt"), b"x").expect("x");
+    fs::create_dir_all(perm_root.path().join("parent/locked")).expect("locked");
+    fs::write(perm_root.path().join("parent/locked/huge.bin"), vec![b'h'; 50_000]).expect("huge");
+    fs::write(perm_root.path().join("parent/tiny.txt"), b"0123456789").expect("tiny");
+
+    fs::set_permissions(&bad_gi, fs::Permissions::from_mode(0o000)).expect("chmod 000 gi");
+    fs::set_permissions(perm_root.path().join("parent/locked"), fs::Permissions::from_mode(0o000))
+        .expect("chmod 000 locked");
+    let can_read_000 =
+        fs::read(&bad_gi).is_ok() || fs::read_dir(perm_root.path().join("parent/locked")).is_ok();
+    if can_read_000 {
+        let _ = fs::set_permissions(&bad_gi, fs::Permissions::from_mode(0o644));
+        let _ = fs::set_permissions(
+            perm_root.path().join("parent/locked"),
+            fs::Permissions::from_mode(0o755),
+        );
+        if std::env::var_os("FDU_TEST_ALLOW_NO_PERMISSION_BITS").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+        {
+            return;
+        }
+        panic!("permission fixture precondition failed: host ignores mode-000 permissions");
+    }
+
+    let perm_basis = Basis::new(perm_root.path().into(), Scope::default(), AnalysisSet::NONE);
+    let (perm_idx, _) =
+        fdu_core::open(&perm_basis, &Delivery::new(CachePolicy::Off, None)).expect("open perm");
+
+    // A3: unreadable .gitignore yields ignored=None AND ignored_from=Unknown.
+    let mut if_q = Query { views: vec![ViewSpec::Files], format: Format::Json, ..Query::default() };
+    if_q.selection.include_ignored_from = true;
+    let if_rep =
+        fdu_core::query::report(&perm_idx, &Request::new(perm_basis.clone(), if_q, now), now, None)
+            .expect("if_rep");
+    let Section::Files { rows: if_rows, .. } = &if_rep.sections[0] else { panic!("files") };
+    let bad_x = if_rows.iter().find(|r| r.portable_path().as_str() == "bad/x.txt").expect("bad/x");
+    assert_eq!(bad_x.ignored, None);
+    assert_eq!(bad_x.ignored_from(), Some(IgnoredFrom::Unknown));
+
+    // B2: max_size on Subtree basis must NOT admit incomplete `parent` or `parent/locked`.
+    let mut b2_q = Query { views: vec![ViewSpec::Files], format: Format::Json, ..Query::default() };
+    b2_q.selection.filter.kinds = vec![EntryKind::Dir];
+    b2_q.selection.filter.size = SizeMetric::Apparent;
+    b2_q.selection.filter.max_size = Some(100);
+    b2_q.selection.filter.directory_metrics = DirectoryMetricBasis::Subtree;
+    let b2_rep =
+        fdu_core::query::report(&perm_idx, &Request::new(perm_basis, b2_q, now), now, None)
+            .expect("b2_rep");
+    let Section::Files { rows: b2_rows, .. } = &b2_rep.sections[0] else { panic!("files") };
+    let admitted: Vec<String> = b2_rows.iter().map(|r| r.portable_path().into_string()).collect();
+    assert!(
+        !admitted.iter().any(|p| p == "parent"),
+        "incomplete parent admitted under max_size: {admitted:?}"
+    );
+    assert!(
+        !admitted.iter().any(|p| p == "parent/locked"),
+        "incomplete parent/locked admitted under max_size: {admitted:?}"
+    );
+
+    // Restore permissions so tempdir cleanup succeeds.
+    let _ = fs::set_permissions(&bad_gi, fs::Permissions::from_mode(0o644));
+    let _ = fs::set_permissions(
+        perm_root.path().join("parent/locked"),
+        fs::Permissions::from_mode(0o755),
     );
 }

@@ -22,7 +22,6 @@ from fdu import (
     InvalidArgumentError,
     NamePredicate,
     PortablePath,
-    PortablePathPrefix,
     Query,
     ScanOptions,
     Selection,
@@ -194,7 +193,7 @@ def test_python_subtree_prefix_custom_registry_and_extension_levels(tmp_path: Pa
         _settle(idx)
         page = opened.Page(limit=64, max_work=10_000)
 
-        # SubtreeScope("src") excludes src-old; PortablePathPrefix("src") includes both.
+        # SubtreeScope("src") excludes src-old.
         sub_filt = Filter(subtree=SubtreeScope.portable("src"), kinds=(EntryKind.FILE,))
         sub_res = idx.read(opened.Flat(filter=sub_filt, page=page)).results[0]
         assert isinstance(sub_res, opened.FlatResult)
@@ -206,29 +205,46 @@ def test_python_subtree_prefix_custom_registry_and_extension_levels(tmp_path: Pa
             "src/other.unknownext",
         }
 
-        pref_filt = Filter(path_prefix=PortablePathPrefix.parse("src"), kinds=(EntryKind.FILE,))
-        pref_res = idx.read(opened.Flat(filter=pref_filt, page=page)).results[0]
-        assert isinstance(pref_res, opened.FlatResult)
-        pref_paths = {row.portable_path for row in pref_res.value.rows}
-        assert "src-old/old.rs" in pref_paths and "src/lib.rs" in pref_paths
-
-        # Custom File Rollup classification OR across kind_ids + fallback "other" group.
+        # Custom File Rollup classification OR across kind_ids + fallback "other" group
+        # works identically across Flat, Aggregate, and ReportProjection (B1 regression).
         cls_filt = Filter(
             subtree=SubtreeScope.portable("src"),
             kind_ids=("rust-src",),
             group_ids=("other",),
         )
-        cls_res = idx.read(opened.Flat(filter=cls_filt, page=page)).results[0]
-        assert isinstance(cls_res, opened.FlatResult)
-        assert {row.portable_path for row in cls_res.value.rows} == {
+        cls_flat, cls_agg, cls_rep = idx.read(
+            opened.Flat(filter=cls_filt, page=page),
+            opened.Aggregate(filter=cls_filt),
+            opened.ReportProjection(
+                query=Query(views=(View.FILES,), selection=Selection(filter=cls_filt))
+            ),
+        ).results
+        assert isinstance(cls_flat, opened.FlatResult)
+        assert isinstance(cls_agg, opened.AggregateResult)
+        assert isinstance(cls_rep, opened.ReportResult)
+        cls_sec = cls_rep.value.sections[0]
+        assert isinstance(cls_sec, FilesSection)
+        expected_cls = {
             "src/lib.rs",
             "src/debug.log",
             "src/other.unknownext",
         }
+        assert {row.portable_path for row in cls_flat.value.rows} == expected_cls
+        assert cls_agg.value.value == len(expected_cls)
+        assert {str(row.portable_path) for row in cls_sec.files} == expected_cls
 
-        # Unknown registry ID rejected on opened root.
+        # Unknown / default-only registry ID rejected consistently on Flat and ReportProjection.
         with pytest.raises(InvalidArgumentError, match="kind_id"):
             idx.read(opened.Flat(filter=Filter(kind_ids=("does-not-exist",)), page=page))
+        with pytest.raises(InvalidArgumentError, match="kind_id"):
+            idx.read(
+                opened.ReportProjection(
+                    query=Query(
+                        views=(View.FILES,),
+                        selection=Selection(filter=Filter(kind_ids=("rust",))),
+                    )
+                )
+            )
 
         # ExtensionLevel logical vs canonical on opened ReportProjection.
         logical_rep = idx.read(
@@ -294,11 +310,13 @@ def test_python_one_shot_int_ns_controls_off_ignored_from_and_jsonl_v15(tmp_path
         Query(
             views=(View.FILES,),
             selection=Selection(
-                kinds=(EntryKind.FILE,),
-                since=pre_epoch,
-                before=pre_epoch + 1,
-                time=fdu.TimeBasis.MODIFIED,
-                names=(NamePredicate.exact_name("ANCIENT.TXT"),),
+                filter=Filter(
+                    kinds=(EntryKind.FILE,),
+                    since=pre_epoch,
+                    before=pre_epoch + 1,
+                    time=fdu.TimeBasis.MODIFIED,
+                    names=(NamePredicate.exact_name("ANCIENT.TXT"),),
+                ),
                 include_ignored_from=True,
             ),
         ),

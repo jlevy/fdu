@@ -265,9 +265,20 @@ impl OpenedIndex {
     /// Stated rather than read back from the retained index, so a read is refused before
     /// any stored state is touched, which is where every other surface refuses one.
     pub fn basis() -> crate::query::Basis {
+        Self::basis_with_types(None)
+    }
+
+    /// The basis of an opened root carrying `types` as its active type registry.
+    pub(crate) fn basis_with_types(
+        types: Option<Arc<crate::classify::TypeRegistry>>,
+    ) -> crate::query::Basis {
         crate::query::Basis {
             root: PathBuf::new(),
-            scope: crate::query::Scope { read_controls: true, ..crate::query::Scope::default() },
+            scope: crate::query::Scope {
+                read_controls: true,
+                types,
+                ..crate::query::Scope::default()
+            },
             content: crate::content::AnalysisSet::NONE,
         }
     }

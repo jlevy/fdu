@@ -24,8 +24,8 @@ use crate::engine_contract::{EntryKind, TimeBasis};
 use crate::query::query_glob::Pattern;
 use crate::query::query_report::{AxisNames, Query, ViewList, ViewSpec};
 use crate::query::query_selection::{
-    Bound, DirectoryMetricBasis, ExtensionLevel, FilterEvaluationMode, IgnoredEntries,
-    NameIdentity, PortablePathPrefix, Selection, ShareThreshold, SizeMetric, SortKey, SubtreeScope,
+    Bound, DirectoryMetricBasis, ExtensionLevel, FilterEvaluationMode, IgnoredEntries, Selection,
+    ShareThreshold, SizeMetric, SortKey, SubtreeScope,
 };
 use crate::query::query_values::{
     parse_control_budget, parse_control_line_limit, parse_size, parse_when, system_time_to_nanos,
@@ -181,6 +181,7 @@ impl Basis {
                     crate::ControlTierIdentity::Observed { limits } => limits,
                     crate::ControlTierIdentity::NotObserved => Self::UNOBSERVED_LIMITS,
                 },
+                types: Some(index.types_shared()),
                 ..Scope::default()
             },
             content: index.content_set(),
@@ -1011,8 +1012,6 @@ pub struct ReadSpec<'a> {
     pub subtree: Option<&'a str>,
     /// Whether a non-root `subtree` directory itself is selectable when `kinds` admits dirs.
     pub subtree_include_self: bool,
-    /// Optional lexical portable-path prefix.
-    pub path_prefix: Option<&'a str>,
     /// Optional directory metric basis: `own` or `subtree`.
     pub directory_metrics: Option<&'a str>,
     /// Exact ancestor component names to admit.
@@ -1059,7 +1058,6 @@ impl ReadSpec<'_> {
             include_ignored_from: false,
             subtree: None,
             subtree_include_self: false,
-            path_prefix: None,
             directory_metrics: None,
             ancestor_names: &[],
             logical_extensions: &[],
@@ -1583,12 +1581,7 @@ impl Request {
         self.query
             .selection
             .filter
-            .compile(
-                FilterEvaluationMode::Report,
-                basis.scope.read_controls,
-                registry,
-                NameIdentity::Native,
-            )
+            .validate_for(FilterEvaluationMode::Report, basis.scope.read_controls, registry)
             .map_err(|error| match error {
                 crate::Error::InvalidValue { kind, value, hint } => {
                     let axis = match kind {
@@ -1600,12 +1593,19 @@ impl Request {
                         "terminal extension" => self.query.axes.terminal_ext,
                         "logical extension" => self.query.axes.logical_ext,
                         "exact name" => self.query.axes.exact_name,
-                        "portable path prefix" => self.query.axes.path_prefix,
                         "size range" => self.query.axes.max_size,
                         "time window" => self.query.axes.since,
                         _ => kind,
                     };
                     invalid(axis, value, hint)
+                }
+                crate::Error::PathEscapesRoot(path) => invalid(
+                    self.query.axes.subtree,
+                    path.display().to_string(),
+                    "path must stay within the root directory",
+                ),
+                crate::Error::InvalidPortablePath { input, reason } => {
+                    invalid(self.query.axes.subtree, input, reason)
                 }
                 crate::Error::ControlStateNotObserved => {
                     RequestError::IgnoredWithoutObservation(self.query.selection.filter.ignored)
@@ -1767,17 +1767,9 @@ fn build_query(
                 .with_include_self(spec.subtree_include_self),
         );
     }
-    if let Some(value) = spec.path_prefix {
-        selection.filter.path_prefix = Some(
-            PortablePathPrefix::parse(value)
-                .map_err(|error| invalid(axes.path_prefix, value, error.to_string()))?,
-        );
-    }
     if let Some(value) = spec.directory_metrics {
-        selection.filter.directory_metrics = Some(
-            DirectoryMetricBasis::parse(value)
-                .map_err(|expected| invalid(axes.directory_metrics, value, expected))?,
-        );
+        selection.filter.directory_metrics = DirectoryMetricBasis::parse(value)
+            .map_err(|expected| invalid(axes.directory_metrics, value, expected))?;
     }
     for value in spec.ancestor_names {
         selection

@@ -5053,17 +5053,38 @@ impl Index {
 
     /// Compute opt-in 0-based `ignored_from` provenance for retained entry `id`.
     ///
-    /// Walks root-to-entry along retained parent pointers so the fast path (no refused
-    /// control files) allocates nothing and returns the 0-based index of the first
-    /// effectively ignored component (including the entry itself). When governing rules
-    /// were not observed or an earlier directory had a refused `.gitignore` before any
-    /// ignored component was reached, returns [`crate::IgnoredFrom::Unknown`].
+    /// On the fast path (all governing `.gitignore` files read and admitted), walks upward
+    /// along retained parent pointers with zero heap allocations and returns the 0-based
+    /// index of the first effectively ignored component (including the entry itself). When
+    /// governing rules were not observed or an earlier directory had a refused or
+    /// unreadable `.gitignore` before any ignored component was reached, returns
+    /// [`crate::IgnoredFrom::Unknown`].
     pub(crate) fn ignored_from_of(&self, id: EntryId) -> crate::IgnoredFrom {
         if !self.observes_controls() {
             return crate::IgnoredFrom::Unknown;
         }
         if id == EntryId::ROOT {
             return crate::IgnoredFrom::NotIgnored;
+        }
+        if self.all_controls_known() {
+            let mut depth = 0_u32;
+            let mut shallowest_from_leaf: Option<u32> = None;
+            let mut current = Some(id);
+            while let Some(node) = current {
+                if node == EntryId::ROOT {
+                    break;
+                }
+                let entry = self.entry(node);
+                if entry.ignored {
+                    shallowest_from_leaf = Some(depth);
+                }
+                depth = depth.saturating_add(1);
+                current = entry.parent;
+            }
+            return match shallowest_from_leaf {
+                Some(from_leaf) => crate::IgnoredFrom::Depth(depth - 1 - from_leaf),
+                None => crate::IgnoredFrom::NotIgnored,
+            };
         }
         let mut chain = Vec::new();
         let mut current = Some(id);
@@ -5075,17 +5096,9 @@ impl Index {
             current = self.entry(node).parent;
         }
         chain.reverse();
-        if self.controls.refused_len() == 0 {
-            for (depth, &node) in chain.iter().enumerate() {
-                if self.entry(node).ignored {
-                    return crate::IgnoredFrom::Depth(u32::try_from(depth).unwrap_or(u32::MAX));
-                }
-            }
-            return crate::IgnoredFrom::NotIgnored;
-        }
         let mut parent_path = PathBuf::new();
         for (depth, &node) in chain.iter().enumerate() {
-            if self.controls.has_refusal_at(&parent_path) {
+            if !self.controls_known_in(&parent_path) {
                 return crate::IgnoredFrom::Unknown;
             }
             let entry = self.entry(node);
@@ -7252,7 +7265,6 @@ impl Index {
         for id in order.into_iter().rev() {
             let mut all_inc = 0_u64;
             let mut unignored_inc = 0_u64;
-            let mut ignored_inc = false;
             for child in self.child_ids(id) {
                 let child_entry = self.entry(child);
                 if !child_entry.kind.is_dir() {
@@ -7260,11 +7272,7 @@ impl Index {
                 }
                 let child_own_inc = u64::from(!child_entry.directory().children_complete);
                 all_inc += child_entry.rollup().all.incomplete_dirs + child_own_inc;
-                if child_entry.ignored {
-                    if child_own_inc > 0 || child_entry.rollup().all.incomplete_dirs > 0 {
-                        ignored_inc = true;
-                    }
-                } else {
+                if !child_entry.ignored {
                     unignored_inc +=
                         child_entry.rollup().unignored_ref().incomplete_dirs + child_own_inc;
                 }
@@ -7273,7 +7281,7 @@ impl Index {
             rollup.all.incomplete_dirs = all_inc;
             if let Some(unignored) = rollup.unignored.as_deref_mut() {
                 unignored.incomplete_dirs = unignored_inc;
-            } else if ignored_inc {
+            } else if all_inc != unignored_inc {
                 let mut unignored = Box::new(rollup.all.clone());
                 unignored.incomplete_dirs = unignored_inc;
                 rollup.unignored = Some(unignored);
