@@ -9,21 +9,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::SystemTime;
 
-use super::graph_export::{EntryKeyCache, emit_entry, write_header};
-use super::graph_writer::{GraphWriter, Record};
+use super::graph_export::{
+    EntryKeyCache, MetricsCoverageAccumulator, V2FileFields, V2HeaderProjection,
+    admit_root_content, emit_entry, write_header, write_v1_metadata_capture,
+};
+use super::graph_writer::{GraphSchemaVersion, GraphWriter, Record};
 use super::{GraphEncoding, GraphWriteStatus, InventoryEntry};
 use crate::Attrs;
+use crate::classify::TypeRegistry;
 use crate::content::{
-    AnalysisCandidate, CoverageReason, VerifiedSourceRefusal, read_verified_source_into,
+    AnalysisCandidate, AnalysisSet, CoverageReason, FileAnalysis, VerifiedSourceRefusal,
+    read_verified_source_into,
 };
 use crate::emit::{Event, Scalar, Shape, Sink};
 use crate::index::EntryId;
+use crate::query::{CompiledFilter, Filter, FilterEvaluationMode, IgnoredEntries, NameIdentity};
 use crate::report_format::{emit_bool_field, emit_str_field, emit_u64_field};
+use crate::stored_state::ContentProjection;
 #[cfg(feature = "structure")]
 use crate::structure::{BuiltinExtractor, JsTsWorker, RustParserWorker};
 use crate::structure::{
-    ByteSpan, ExtractionLimits, FileOutcome, RelationKind, StructureEntity, StructureExtractor,
-    StructureLanguage, StructureRegistry, enforce_per_file_limits,
+    ByteSpan, ExtractionLimits, FileOutcome, FileStructure, RelationKind, StructureEntity,
+    StructureExtractor, StructureLanguage, StructureRegistry, enforce_per_file_limits,
 };
 use crate::{EntryKind, PreparedCapture};
 
@@ -83,11 +90,20 @@ pub struct GraphExportOptions {
     /// When true, extract declarations and source-declared relationships for supported
     /// languages; when false, emit metadata (directories and files) only.
     pub include_structure: bool,
+    /// When true, emit per-file content metrics, classification, detected dialect, and
+    /// extraction disposition on `fdu.graph/2` file nodes from the capture's content tier.
+    pub include_metrics: bool,
     /// Optional explicit language/dialect filter. `None` enables every language in the
     /// active [`StructureRegistry`].
     pub languages: Option<Vec<StructureLanguage>>,
     /// Protective per-file and cumulative limits.
     pub limits: ExtractionLimits,
+    /// Optional narrow-only export filter evaluated alongside the capture's bound filter.
+    pub filter: Option<Filter>,
+    /// Optional explicit wire schema revision; `None` auto-negotiates `fdu.graph/1` for
+    /// unfiltered metadata/structure exports and `fdu.graph/2` for filtered or
+    /// metric-enriched exports.
+    pub schema_version: Option<GraphSchemaVersion>,
 }
 
 impl Default for GraphExportOptions {
@@ -99,12 +115,26 @@ impl Default for GraphExportOptions {
 impl GraphExportOptions {
     /// Export directory/file metadata plus code structure for all registered languages.
     pub fn structure() -> Self {
-        Self { include_structure: true, languages: None, limits: ExtractionLimits::default() }
+        Self {
+            include_structure: true,
+            include_metrics: false,
+            languages: None,
+            limits: ExtractionLimits::default(),
+            filter: None,
+            schema_version: None,
+        }
     }
 
     /// Export retained directory and file metadata only, reading no file contents.
     pub fn metadata() -> Self {
-        Self { include_structure: false, languages: None, limits: ExtractionLimits::default() }
+        Self {
+            include_structure: false,
+            include_metrics: false,
+            languages: None,
+            limits: ExtractionLimits::default(),
+            filter: None,
+            schema_version: None,
+        }
     }
 
     /// Restrict structure extraction to the specified languages/dialects.
@@ -121,15 +151,47 @@ impl GraphExportOptions {
         self
     }
 
+    /// Enable or disable single-pass per-file content metrics on `fdu.graph/2` file nodes.
+    #[must_use]
+    pub const fn with_metrics(mut self, include_metrics: bool) -> Self {
+        self.include_metrics = include_metrics;
+        self
+    }
+
+    /// Attach a narrow-only export [`Filter`] (automatically negotiates `fdu.graph/2`).
+    #[must_use]
+    pub fn with_filter(mut self, filter: Filter) -> Self {
+        self.filter = Some(filter);
+        self
+    }
+
+    /// Explicitly require a wire schema revision (`fdu.graph/1` or `fdu.graph/2`).
+    #[must_use]
+    pub const fn with_schema_version(mut self, version: GraphSchemaVersion) -> Self {
+        self.schema_version = Some(version);
+        self
+    }
+
     /// Validate options against an active [`StructureRegistry`] before streaming.
     ///
     /// Rejects structure options attached to metadata-only exports, empty language
-    /// filters, and requests for languages without a registered extractor so Rust,
+    /// filters, requests for languages without a registered extractor, invalid filter
+    /// predicates, and explicit `fdu.graph/1` combined with filters or metrics so Rust,
     /// CLI, and Python callers enforce one contract.
     ///
     /// # Errors
     /// Returns a human-readable message describing the option refusal.
     pub fn validate(&self, registry: &StructureRegistry) -> Result<(), String> {
+        if let Some(filter) = &self.filter {
+            filter.validate().map_err(|e| e.to_string())?;
+        }
+        if self.schema_version == Some(GraphSchemaVersion::V1)
+            && (self.filter.as_ref().is_some_and(|f| !f.is_unfiltered()) || self.include_metrics)
+        {
+            return Err("fdu.graph/1 does not support filtered or metric-enriched exports; \
+                 omit schema_version or select fdu.graph/2"
+                .to_owned());
+        }
         if !self.include_structure {
             if self.languages.is_some() || self.limits != ExtractionLimits::default() {
                 return Err(
@@ -162,12 +224,32 @@ impl GraphExportOptions {
         }
         Ok(())
     }
+
+    /// Validate options against both `registry` and a specific [`PreparedCapture`],
+    /// enforcing narrow-only export filter rules and content analysis availability for
+    /// `include_metrics`.
+    ///
+    /// # Errors
+    /// Returns a human-readable message describing the refusal.
+    pub fn validate_for_capture(
+        &self,
+        capture: &PreparedCapture,
+        registry: &StructureRegistry,
+    ) -> Result<(), String> {
+        resolve_capture_export(capture, self, registry).map(|_| ())
+    }
 }
 
 /// Summary of structure extraction outcomes across one graph export.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct StructureCoverage {
+    /// Selected directories directly admitted by the active filter.
+    pub selected_dirs: u64,
+    /// Structural-context ancestor directories emitted solely for parent-chain integrity.
+    pub structural_context_dirs: u64,
+    /// Selected regular files admitted by the active filter.
+    pub selected_files: u64,
     /// Files parsed and admitted within limits.
     pub admitted_files: u64,
     /// Files outside the requested/supported language set.
@@ -200,6 +282,8 @@ impl StructureCoverage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GraphExportReport {
+    /// Wire schema revision emitted (`fdu.graph/1` or `fdu.graph/2`).
+    pub schema: GraphSchemaVersion,
     /// Wire completeness status matching the terminal summary.
     pub status: GraphWriteStatus,
     /// Detailed per-file structure extraction counts.
@@ -257,12 +341,218 @@ struct PendingEdge {
     byte_span: ByteSpan,
 }
 
+struct ResolvedExport {
+    schema: GraphSchemaVersion,
+    filtered: bool,
+    capture_filter: Filter,
+    compiled_filters: Vec<CompiledFilter>,
+    content_analysis: AnalysisSet,
+}
+
+fn validate_narrow_export_filter(
+    capture_population: IgnoredEntries,
+    capture_filter: &Filter,
+    export_filter: &Filter,
+    read_controls: bool,
+) -> Result<(), String> {
+    if export_filter.ignored != IgnoredEntries::Include && !read_controls {
+        return Err(
+            "export filter ignored mode requires .gitignore control observation (read_controls=true)"
+                .to_owned(),
+        );
+    }
+    if capture_population != IgnoredEntries::Include
+        && export_filter.ignored != IgnoredEntries::Include
+        && export_filter.ignored != capture_population
+    {
+        return Err(format!(
+            "export filter ignored={} contradicts capture population={}",
+            export_filter.ignored.label(),
+            capture_population.label(),
+        ));
+    }
+    if capture_filter.ignored != IgnoredEntries::Include
+        && export_filter.ignored != IgnoredEntries::Include
+        && export_filter.ignored != capture_filter.ignored
+    {
+        return Err(format!(
+            "export filter ignored={} contradicts capture filter ignored={}",
+            export_filter.ignored.label(),
+            capture_filter.ignored.label(),
+        ));
+    }
+    if let (Some(cap_sub), Some(exp_sub)) = (&capture_filter.subtree, &export_filter.subtree) {
+        let cap_native = cap_sub.path.to_native_normalized().map_err(|e| e.to_string())?;
+        let exp_native = exp_sub.path.to_native_normalized().map_err(|e| e.to_string())?;
+        if !exp_native.starts_with(&cap_native) {
+            return Err(format!(
+                "export filter subtree '{}' cannot widen outside capture subtree '{}'",
+                exp_native.display(),
+                cap_native.display(),
+            ));
+        }
+        if exp_native == cap_native && exp_sub.include_self && !cap_sub.include_self {
+            return Err(
+                "export filter subtree cannot widen include_self beyond capture subtree".to_owned()
+            );
+        }
+    }
+    let cap_has_size = capture_filter.min_size.is_some() || capture_filter.max_size.is_some();
+    let exp_has_size = export_filter.min_size.is_some() || export_filter.max_size.is_some();
+    if cap_has_size && exp_has_size {
+        if export_filter.size != capture_filter.size {
+            return Err(format!(
+                "export filter size metric '{}' contradicts capture filter size metric '{}'",
+                export_filter.size.label(),
+                capture_filter.size.label(),
+            ));
+        }
+        if let (Some(cap_min), Some(exp_min)) = (capture_filter.min_size, export_filter.min_size)
+            && exp_min < cap_min
+        {
+            return Err(format!(
+                "export filter min_size ({exp_min}) cannot widen below capture min_size ({cap_min})"
+            ));
+        }
+        if let (Some(cap_max), Some(exp_max)) = (capture_filter.max_size, export_filter.max_size)
+            && exp_max > cap_max
+        {
+            return Err(format!(
+                "export filter max_size ({exp_max}) cannot widen above capture max_size ({cap_max})"
+            ));
+        }
+    }
+    let cap_has_time = !capture_filter.window.is_unbounded();
+    let exp_has_time = !export_filter.window.is_unbounded();
+    if cap_has_time && exp_has_time {
+        if export_filter.time != capture_filter.time {
+            return Err(format!(
+                "export filter time basis '{}' contradicts capture filter time basis '{}'",
+                export_filter.time.label(),
+                capture_filter.time.label(),
+            ));
+        }
+        if let (Some(cap_since), Some(exp_since)) =
+            (capture_filter.window.since, export_filter.window.since)
+            && exp_since < cap_since
+        {
+            return Err(
+                "export filter since cannot widen earlier than capture filter since".to_owned()
+            );
+        }
+        if let (Some(cap_before), Some(exp_before)) =
+            (capture_filter.window.before, export_filter.window.before)
+            && exp_before > cap_before
+        {
+            return Err(
+                "export filter before cannot widen later than capture filter before".to_owned()
+            );
+        }
+    }
+    // Check directory_metrics basis contradictions when both filters constrain size or time
+    // and can admit directories (`B3`).
+    let can_admit_dirs = |f: &Filter| {
+        let admits_dirs = f.kinds.is_empty() || f.kinds.contains(&EntryKind::Dir);
+        let file_only = !f.names.is_empty()
+            || !f.kind_ids.is_empty()
+            || !f.family_ids.is_empty()
+            || !f.group_ids.is_empty();
+        admits_dirs && !file_only
+    };
+    if (cap_has_size || cap_has_time)
+        && (exp_has_size || exp_has_time)
+        && can_admit_dirs(capture_filter)
+        && can_admit_dirs(export_filter)
+        && export_filter.directory_metrics != capture_filter.directory_metrics
+    {
+        return Err(format!(
+            "export filter directory_metrics '{}' contradicts capture filter directory_metrics '{}'",
+            export_filter.directory_metrics.label(),
+            capture_filter.directory_metrics.label(),
+        ));
+    }
+    if !capture_filter.kinds.is_empty()
+        && !export_filter.kinds.is_empty()
+        && export_filter.kinds.iter().any(|k| !capture_filter.kinds.contains(k))
+    {
+        return Err("export filter kinds cannot widen beyond capture filter kinds".to_owned());
+    }
+    Ok(())
+}
+
+fn resolve_capture_export(
+    capture: &PreparedCapture,
+    options: &GraphExportOptions,
+    registry: &StructureRegistry,
+) -> Result<ResolvedExport, String> {
+    options.validate(registry)?;
+    let req = capture.request().request();
+    let content_analysis = req.basis.content;
+    if options.include_metrics && !content_analysis.is_enabled() {
+        return Err("include_metrics requires content analysis enabled on the prepared capture \
+             (for example, analyze='code' or 'metrics')"
+            .to_owned());
+    }
+    let read_controls = req.basis.scope.read_controls;
+    let capture_population = req.basis.scope.population;
+    let types = req.basis.scope.types.as_deref().unwrap_or_else(|| TypeRegistry::compiled());
+
+    let mut capture_filter = req.query.selection.filter.clone();
+    if capture_filter.ignored == IgnoredEntries::Include
+        && capture_population != IgnoredEntries::Include
+    {
+        capture_filter.ignored = capture_population;
+    }
+
+    let capture_compiled = capture_filter
+        .compile(FilterEvaluationMode::Report, read_controls, types, NameIdentity::Native)
+        .map_err(|e| e.to_string())?;
+
+    let mut compiled_filters = vec![capture_compiled];
+    if let Some(export_filter) = &options.filter {
+        validate_narrow_export_filter(
+            capture_population,
+            &capture_filter,
+            export_filter,
+            read_controls,
+        )?;
+        let export_compiled = export_filter
+            .compile(FilterEvaluationMode::Report, read_controls, types, NameIdentity::Native)
+            .map_err(|e| e.to_string())?;
+        compiled_filters.push(export_compiled);
+    }
+
+    let filtered = !capture_filter.is_unfiltered()
+        || capture_population != IgnoredEntries::Include
+        || options.filter.as_ref().is_some_and(|f| !f.is_unfiltered());
+    let requires_v2 = filtered || options.include_metrics;
+
+    let schema = match options.schema_version {
+        Some(GraphSchemaVersion::V1) if requires_v2 => {
+            return Err("fdu.graph/1 cannot represent filtered or metric-enriched exports; \
+                 omit schema_version or select fdu.graph/2"
+                .to_owned());
+        }
+        Some(version) => version,
+        None => {
+            if requires_v2 {
+                GraphSchemaVersion::V2
+            } else {
+                GraphSchemaVersion::V1
+            }
+        }
+    };
+
+    Ok(ResolvedExport { schema, filtered, capture_filter, compiled_filters, content_analysis })
+}
+
 impl PreparedCapture {
-    /// Stream a graph export (`fdu.graph/1`) using the compiled-in [`StructureRegistry`].
+    /// Stream a graph export (`fdu.graph/1` when unfiltered without metrics, or negotiated
+    /// `fdu.graph/2` when filtered or metric-enriched) using the compiled-in [`StructureRegistry`].
     ///
     /// When `options.include_structure` is true, extracts declarations and written
     /// relationships for every supported language (filtered by `options.languages` if set).
-    /// When false, writes directory and file metadata only.
+    /// When false, writes directory and file metadata (plus optional metrics on `fdu.graph/2`).
     pub fn write_graph(
         &self,
         options: &GraphExportOptions,
@@ -273,11 +563,12 @@ impl PreparedCapture {
         self.write_graph_with_registry(options, &registry, encoding, output)
     }
 
-    /// Stream a graph export (`fdu.graph/1`) using a caller-supplied [`StructureRegistry`].
+    /// Stream a graph export using a caller-supplied [`StructureRegistry`].
     ///
     /// # Errors
-    /// Returns [`io::ErrorKind::InvalidInput`] if `options` fails [`GraphExportOptions::validate`]
-    /// against `registry`, or any I/O error from `output`.
+    /// Returns [`io::ErrorKind::InvalidInput`] if `options` fails
+    /// [`GraphExportOptions::validate_for_capture`] against `self` and `registry`, or any
+    /// I/O error from `output`.
     pub fn write_graph_with_registry(
         &self,
         options: &GraphExportOptions,
@@ -285,14 +576,30 @@ impl PreparedCapture {
         encoding: GraphEncoding,
         output: &mut dyn Write,
     ) -> io::Result<GraphExportReport> {
-        options
-            .validate(registry)
+        let resolved = resolve_capture_export(self, options, registry)
             .map_err(|msg| io::Error::new(io::ErrorKind::InvalidInput, msg))?;
-        if !options.include_structure {
-            let status = self.write_metadata_graph_with_status(encoding, output)?;
-            return Ok(GraphExportReport { status, coverage: StructureCoverage::default() });
+        if resolved.schema == GraphSchemaVersion::V1 && !options.include_structure {
+            let (status, selected_dirs, selected_files) =
+                write_v1_metadata_capture(self, encoding, output, SystemTime::now())?;
+            return Ok(GraphExportReport {
+                schema: GraphSchemaVersion::V1,
+                status,
+                coverage: StructureCoverage {
+                    selected_dirs,
+                    selected_files,
+                    ..StructureCoverage::default()
+                },
+            });
         }
-        write_structure_capture(self, options, registry, encoding, output, SystemTime::now())
+        write_structure_capture_resolved(
+            self,
+            options,
+            &resolved,
+            registry,
+            encoding,
+            output,
+            SystemTime::now(),
+        )
     }
 
     /// Atomically create a new graph file using the compiled-in [`StructureRegistry`].
@@ -537,7 +844,15 @@ struct WindowItem {
     kind: EntryKind,
     path: PathBuf,
     attrs: Attrs,
+    selected: bool,
+    structural_context: bool,
+    detected_language: Option<StructureLanguage>,
     action: WindowAction,
+}
+
+enum PreparedFileOutcome {
+    Admitted(FileStructure),
+    Disposition { disposition: &'static str, reason: Option<String> },
 }
 
 struct ExportEmitState {
@@ -563,20 +878,24 @@ impl ExportEmitState {
         }
     }
 
-    fn apply_outcome(
+    /// Evaluate per-file and cumulative limits on `outcome` and update coverage counters
+    /// before emitting the file node (required for `fdu.graph/2` so the file node's
+    /// `extraction.disposition` reconciles 100% with `summary.coverage`).
+    fn evaluate_outcome(
         &mut self,
-        writer: &mut GraphWriter<'_>,
-        language: StructureLanguage,
         outcome: FileOutcome,
         limits: &ExtractionLimits,
-    ) -> io::Result<()> {
+    ) -> PreparedFileOutcome {
         match outcome {
             FileOutcome::Admitted(structure) => {
-                if enforce_per_file_limits(&structure.entities, &structure.relations, limits)
-                    .is_err()
+                if let Err(FileOutcome::Capped(msg)) =
+                    enforce_per_file_limits(&structure.entities, &structure.relations, limits)
                 {
                     self.coverage.capped_files += 1;
-                    return Ok(());
+                    return PreparedFileOutcome::Disposition {
+                        disposition: "capped",
+                        reason: Some(msg),
+                    };
                 }
                 if structure
                     .entities
@@ -589,7 +908,12 @@ impl ExportEmitState {
                         .any(|rel| rel.source.is_some_and(|idx| idx >= structure.entities.len()))
                 {
                     self.coverage.unsupported_files += 1;
-                    return Ok(());
+                    return PreparedFileOutcome::Disposition {
+                        disposition: "unsupported",
+                        reason: Some(
+                            "extractor emitted invalid entity or relation reference".to_owned(),
+                        ),
+                    };
                 }
                 let entity_count = structure.entities.len() as u64;
                 let rel_count = structure.relations.len() as u64;
@@ -605,49 +929,87 @@ impl ExportEmitState {
                         > MAX_TOTAL_EDGE_BYTES
                 {
                     self.coverage.capped_files += 1;
-                    return Ok(());
-                }
-
-                let file_key = self.keys.current_key();
-                for (idx, entity) in structure.entities.iter().enumerate() {
-                    writer.record(Record::Node, |sink| {
-                        emit_entity(
-                            sink,
-                            file_key,
-                            idx,
-                            language,
-                            entity,
-                            &mut self.key_buf,
-                            &mut self.parent_buf,
-                        );
-                    })?;
-                    self.nodes += 1;
-                }
-                if !structure.relations.is_empty() {
-                    let shared_key: Arc<str> = Arc::from(file_key);
-                    for rel in structure.relations {
-                        let source_entity =
-                            rel.source.filter(|&idx| idx < structure.entities.len());
-                        self.pending_edges.push(PendingEdge {
-                            kind: rel.kind,
-                            file_key: Arc::clone(&shared_key),
-                            source_entity,
-                            target: rel.target,
-                            language,
-                            byte_span: rel.byte_span,
-                        });
-                    }
+                    return PreparedFileOutcome::Disposition {
+                        disposition: "capped",
+                        reason: Some("cumulative entity/relation limit exceeded".to_owned()),
+                    };
                 }
                 self.pending_edge_bytes = self.pending_edge_bytes.saturating_add(file_edge_bytes);
                 self.coverage.admitted_files += 1;
                 self.coverage.entities += entity_count;
                 self.coverage.relations += rel_count;
+                PreparedFileOutcome::Admitted(structure)
             }
-            FileOutcome::Inapplicable => self.coverage.inapplicable_files += 1,
-            FileOutcome::Unsupported(_) => self.coverage.unsupported_files += 1,
-            FileOutcome::Capped(_) => self.coverage.capped_files += 1,
-            FileOutcome::ParseError(_) => self.coverage.parse_error_files += 1,
-            FileOutcome::IoError(_) => self.coverage.io_error_files += 1,
+            FileOutcome::Inapplicable => {
+                self.coverage.inapplicable_files += 1;
+                PreparedFileOutcome::Disposition { disposition: "inapplicable", reason: None }
+            }
+            FileOutcome::Unsupported(msg) => {
+                self.coverage.unsupported_files += 1;
+                PreparedFileOutcome::Disposition { disposition: "unsupported", reason: Some(msg) }
+            }
+            FileOutcome::Capped(msg) => {
+                self.coverage.capped_files += 1;
+                PreparedFileOutcome::Disposition { disposition: "capped", reason: Some(msg) }
+            }
+            FileOutcome::ParseError(msg) => {
+                self.coverage.parse_error_files += 1;
+                PreparedFileOutcome::Disposition { disposition: "parse_error", reason: Some(msg) }
+            }
+            FileOutcome::IoError(msg) => {
+                self.coverage.io_error_files += 1;
+                PreparedFileOutcome::Disposition { disposition: "unread", reason: Some(msg) }
+            }
+        }
+    }
+
+    fn emit_admitted_structure(
+        &mut self,
+        writer: &mut GraphWriter<'_>,
+        language: StructureLanguage,
+        structure: FileStructure,
+    ) -> io::Result<()> {
+        let file_key = self.keys.current_key();
+        for (idx, entity) in structure.entities.iter().enumerate() {
+            writer.record(Record::Node, |sink| {
+                emit_entity(
+                    sink,
+                    file_key,
+                    idx,
+                    language,
+                    entity,
+                    &mut self.key_buf,
+                    &mut self.parent_buf,
+                );
+            })?;
+            self.nodes += 1;
+        }
+        if !structure.relations.is_empty() {
+            let shared_key: Arc<str> = Arc::from(file_key);
+            for rel in structure.relations {
+                let source_entity = rel.source.filter(|&idx| idx < structure.entities.len());
+                self.pending_edges.push(PendingEdge {
+                    kind: rel.kind,
+                    file_key: Arc::clone(&shared_key),
+                    source_entity,
+                    target: rel.target,
+                    language,
+                    byte_span: rel.byte_span,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_outcome(
+        &mut self,
+        writer: &mut GraphWriter<'_>,
+        language: StructureLanguage,
+        outcome: FileOutcome,
+        limits: &ExtractionLimits,
+    ) -> io::Result<()> {
+        if let PreparedFileOutcome::Admitted(structure) = self.evaluate_outcome(outcome, limits) {
+            self.emit_admitted_structure(writer, language, structure)?;
         }
         Ok(())
     }
@@ -706,6 +1068,14 @@ fn run_extraction_task(
     outcome
 }
 
+fn detect_file_language(index: &crate::Index, path: &Path) -> Option<StructureLanguage> {
+    StructureLanguage::from_path_extension(path).or_else(|| {
+        let classification = index.classify(path);
+        StructureLanguage::from_path_and_type(path, classification.file_type.as_str())
+    })
+}
+
+#[cfg(test)]
 fn write_structure_capture(
     capture: &PreparedCapture,
     options: &GraphExportOptions,
@@ -714,21 +1084,198 @@ fn write_structure_capture(
     output: &mut dyn Write,
     generated_at: SystemTime,
 ) -> io::Result<GraphExportReport> {
-    let inventory = capture.graph_inventory();
-    let languages = active_languages(options, registry);
-    let producers = active_producers(&languages, registry);
-    let projection =
-        StructureProjection { languages: languages.clone(), producers, limits: options.limits };
+    let resolved = resolve_capture_export(capture, options, registry)
+        .map_err(|msg| io::Error::new(io::ErrorKind::InvalidInput, msg))?;
+    write_structure_capture_resolved(
+        capture,
+        options,
+        &resolved,
+        registry,
+        encoding,
+        output,
+        generated_at,
+    )
+}
 
-    let mut writer = GraphWriter::new(output, encoding);
-    let (inventory_complete, controls_complete) =
-        write_header(capture, &inventory, &mut writer, generated_at, Some(&projection))?;
+struct EmitNodeContext<'a> {
+    is_v2: bool,
+    include_structure: bool,
+    include_metrics: bool,
+    content_analysis: AnalysisSet,
+    limits: &'a ExtractionLimits,
+}
+
+fn emit_dir_node(
+    writer: &mut GraphWriter<'_>,
+    state: &mut ExportEmitState,
+    entry: &InventoryEntry<'_>,
+    selected: bool,
+    structural_context: bool,
+    ctx: &EmitNodeContext<'_>,
+) -> io::Result<()> {
+    if selected {
+        state.coverage.selected_dirs += 1;
+    } else if structural_context {
+        state.coverage.structural_context_dirs += 1;
+    }
+    writer.record(Record::Node, |sink| {
+        let fields = ctx.is_v2.then_some(V2FileFields {
+            selected,
+            structural_context,
+            language: None,
+            extraction: None,
+            include_metrics: false,
+            content_analysis: ctx.content_analysis,
+            file_analysis: None,
+        });
+        emit_entry(sink, entry, &mut state.keys, fields.as_ref());
+    })?;
+    state.nodes += 1;
+    Ok(())
+}
+
+/// Emit one regular-file node (V1 or V2) and any admitted structure entities, sharing
+/// identical framing, metrics accounting, and coverage reconciliation across serial and
+/// parallel execution paths (`Audit #6`, `A7`, `A12`).
+#[allow(clippy::too_many_arguments)]
+fn emit_file_with_outcome(
+    writer: &mut GraphWriter<'_>,
+    state: &mut ExportEmitState,
+    metrics_acc: &mut MetricsCoverageAccumulator,
+    entry: &InventoryEntry<'_>,
+    selected: bool,
+    structural_context: bool,
+    detected_language: Option<StructureLanguage>,
+    outcome_lang: Option<StructureLanguage>,
+    outcome: Option<FileOutcome>,
+    file_analysis: Option<&FileAnalysis>,
+    ctx: &EmitNodeContext<'_>,
+) -> io::Result<()> {
+    state.coverage.selected_files += 1;
+    if ctx.include_metrics {
+        metrics_acc.record_analysis(file_analysis);
+    }
+
+    if !ctx.is_v2 {
+        writer.record(Record::Node, |sink| {
+            emit_entry(sink, entry, &mut state.keys, None);
+        })?;
+        state.nodes += 1;
+        if let Some(outcome) = outcome {
+            match (outcome_lang, outcome) {
+                (Some(lang), outcome) => {
+                    state.apply_outcome(writer, lang, outcome, ctx.limits)?;
+                }
+                (None, FileOutcome::Inapplicable) => state.coverage.inapplicable_files += 1,
+                (None, FileOutcome::Capped(_)) => state.coverage.capped_files += 1,
+                (None, FileOutcome::IoError(_)) => state.coverage.io_error_files += 1,
+                (None, FileOutcome::Unsupported(_)) => state.coverage.unsupported_files += 1,
+                (None, FileOutcome::ParseError(_)) => state.coverage.parse_error_files += 1,
+                (None, FileOutcome::Admitted(_)) => {
+                    unreachable!("admitted structure requires an outcome language")
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    // `fdu.graph/2`: evaluate structure outcome BEFORE emitting the file node so
+    // `extraction.disposition` reconciles 100% with `summary.coverage`.
+    let (extraction, admitted) = match outcome {
+        Some(outcome) if ctx.include_structure => match state.evaluate_outcome(outcome, ctx.limits)
+        {
+            PreparedFileOutcome::Admitted(structure) => (Some(("admitted", None)), Some(structure)),
+            PreparedFileOutcome::Disposition { disposition, reason } => {
+                (Some((disposition, reason)), None)
+            }
+        },
+        _ => (None, None),
+    };
+    let extraction_ref = extraction.as_ref().map(|(d, r)| (*d, r.as_deref()));
+    writer.record(Record::Node, |sink| {
+        let fields = V2FileFields {
+            selected,
+            structural_context,
+            language: detected_language,
+            extraction: extraction_ref,
+            include_metrics: ctx.include_metrics,
+            content_analysis: ctx.content_analysis,
+            file_analysis,
+        };
+        emit_entry(sink, entry, &mut state.keys, Some(&fields));
+    })?;
+    state.nodes += 1;
+    if let (Some(lang), Some(structure)) = (outcome_lang, admitted) {
+        state.emit_admitted_structure(writer, lang, structure)?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn write_structure_capture_resolved(
+    capture: &PreparedCapture,
+    options: &GraphExportOptions,
+    resolved: &ResolvedExport,
+    registry: &StructureRegistry,
+    encoding: GraphEncoding,
+    output: &mut dyn Write,
+    generated_at: SystemTime,
+) -> io::Result<GraphExportReport> {
+    let inventory = capture.graph_inventory();
+    let is_v2 = resolved.schema == GraphSchemaVersion::V2;
+    let languages =
+        if options.include_structure { active_languages(options, registry) } else { Vec::new() };
+    let producers =
+        if options.include_structure { active_producers(&languages, registry) } else { Vec::new() };
+    let projection = options.include_structure.then(|| StructureProjection {
+        languages: languages.clone(),
+        producers,
+        limits: options.limits,
+    });
+    let v2_header = is_v2.then_some(V2HeaderProjection {
+        include_structure: options.include_structure,
+        include_metrics: options.include_metrics,
+        filtered: resolved.filtered,
+        capture_filter: &resolved.capture_filter,
+        export_filter: options.filter.as_ref(),
+        content: resolved.content_analysis,
+    });
+
+    let mut writer = GraphWriter::new_with_schema(output, encoding, resolved.schema);
+    let (inventory_complete, controls_complete, content_tier_complete) = write_header(
+        capture,
+        &inventory,
+        &mut writer,
+        generated_at,
+        projection.as_ref(),
+        v2_header.as_ref(),
+    )?;
 
     writer.begin_nodes()?;
     let mut state = ExportEmitState::new();
+    let content_analysis = resolved.content_analysis;
+    let mut metrics_acc = MetricsCoverageAccumulator::new(if options.include_metrics {
+        content_analysis
+    } else {
+        AnalysisSet::NONE
+    });
     let mut attempted_files = 0_u64;
 
-    let workers = if languages.is_empty() || options.limits.max_total_files == 0 {
+    // Admit each root's `ContentIndex` once against `content_analysis` (`A7`, `A12`).
+    let roots = inventory.roots();
+    let admitted_contents: Vec<Option<ContentProjection<'_>>> = if options.include_metrics {
+        roots.iter().map(|root| admit_root_content(root.index(), content_analysis)).collect()
+    } else {
+        vec![None; roots.len()]
+    };
+    let lookup_analysis = |root_idx: usize, path: &Path| -> Option<&FileAnalysis> {
+        admitted_contents[root_idx].and_then(|content| content.file(path))
+    };
+
+    let workers = if !options.include_structure
+        || languages.is_empty()
+        || options.limits.max_total_files == 0
+    {
         0
     } else {
         // Cap concurrent AST parsers at 8 (and never more than `max_total_files`) to bound
@@ -739,6 +1286,14 @@ fn write_structure_capture(
             .min(options.limits.max_total_files)
     };
 
+    let ctx = EmitNodeContext {
+        is_v2,
+        include_structure: options.include_structure,
+        include_metrics: options.include_metrics,
+        content_analysis,
+        limits: &options.limits,
+    };
+
     if workers <= 1 {
         let mut source_buf = Vec::new();
         #[cfg(feature = "structure")]
@@ -746,55 +1301,84 @@ fn write_structure_capture(
         #[cfg(feature = "structure")]
         let mut js_ts_worker = JsTsWorker::default();
 
-        inventory.visit(|entry| {
-            writer.record(Record::Node, |sink| {
-                emit_entry(sink, &entry, &mut state.keys);
-            })?;
-            state.nodes += 1;
-
+        inventory.visit_with_filters(&resolved.compiled_filters, |filtered_entry| {
+            let entry = filtered_entry.entry;
             if entry.kind != EntryKind::File {
-                return Ok::<_, io::Error>(());
+                return emit_dir_node(
+                    &mut writer,
+                    &mut state,
+                    &entry,
+                    filtered_entry.selected,
+                    filtered_entry.structural_context,
+                    &ctx,
+                );
             }
+
+            let root_idx = roots
+                .iter()
+                .position(|r| std::ptr::eq(r, entry.root))
+                .expect("inventory root present");
             let index = entry.root.index();
-            let language = StructureLanguage::from_path_extension(entry.path).or_else(|| {
-                let classification = index.classify(entry.path);
-                StructureLanguage::from_path_and_type(entry.path, classification.file_type.as_str())
-            });
-            let Some(language) = language else {
-                state.coverage.inapplicable_files += 1;
-                return Ok(());
+            let language = detect_file_language(index, entry.path);
+            let file_analysis = lookup_analysis(root_idx, entry.path);
+
+            let (outcome_lang, outcome) = if ctx.include_structure {
+                match language {
+                    Some(lang)
+                        if languages.contains(&lang) && registry.extractor_for(lang).is_some() =>
+                    {
+                        if attempted_files >= options.limits.max_total_files as u64 {
+                            (None, Some(FileOutcome::Capped("max_total_files exceeded".to_owned())))
+                        } else if let Some(candidate) =
+                            index.graph_source_candidate(entry.id, entry.path)
+                        {
+                            attempted_files += 1;
+                            let task = ExtractionTask {
+                                slot: 0,
+                                source_bytes: 0,
+                                types: index.types(),
+                                candidate,
+                                language: lang,
+                            };
+                            let extracted = run_extraction_task(
+                                &task,
+                                registry,
+                                &options.limits,
+                                &mut source_buf,
+                                #[cfg(feature = "structure")]
+                                &mut rust_worker,
+                                #[cfg(feature = "structure")]
+                                &mut js_ts_worker,
+                            );
+                            (Some(lang), Some(extracted))
+                        } else {
+                            (
+                                None,
+                                Some(FileOutcome::IoError(
+                                    "file unavailable in retained index".to_owned(),
+                                )),
+                            )
+                        }
+                    }
+                    _ => (None, Some(FileOutcome::Inapplicable)),
+                }
+            } else {
+                (None, None)
             };
-            if !languages.contains(&language) || registry.extractor_for(language).is_none() {
-                state.coverage.inapplicable_files += 1;
-                return Ok(());
-            }
-            if attempted_files >= options.limits.max_total_files as u64 {
-                state.coverage.capped_files += 1;
-                return Ok(());
-            }
-            let Some(candidate) = index.graph_source_candidate(entry.id, entry.path) else {
-                state.coverage.io_error_files += 1;
-                return Ok(());
-            };
-            attempted_files += 1;
-            let task = ExtractionTask {
-                slot: 0,
-                source_bytes: 0,
-                types: index.types(),
-                candidate,
+
+            emit_file_with_outcome(
+                &mut writer,
+                &mut state,
+                &mut metrics_acc,
+                &entry,
+                filtered_entry.selected,
+                filtered_entry.structural_context,
                 language,
-            };
-            let outcome = run_extraction_task(
-                &task,
-                registry,
-                &options.limits,
-                &mut source_buf,
-                #[cfg(feature = "structure")]
-                &mut rust_worker,
-                #[cfg(feature = "structure")]
-                &mut js_ts_worker,
-            );
-            state.apply_outcome(&mut writer, language, outcome, &options.limits)
+                outcome_lang,
+                outcome,
+                file_analysis,
+                &ctx,
+            )
         })?;
     } else {
         let queue = ExtractionQueue::new(workers);
@@ -847,7 +1431,6 @@ fn write_structure_capture(
             }
             drop(result_tx);
 
-            let roots = inventory.roots();
             // Continuous bounded sliding window: `outcomes` is a ring of length
             // `MAX_WINDOW_FILES` with wrap-free slot stepping (`next_slot` advances modulo
             // `MAX_WINDOW_FILES`) and `window.files <= MAX_WINDOW_FILES` un-emitted
@@ -860,6 +1443,7 @@ fn write_structure_capture(
 
             let drain_ready = |writer: &mut GraphWriter<'_>,
                                state: &mut ExportEmitState,
+                               metrics_acc: &mut MetricsCoverageAccumulator,
                                pending: &mut VecDeque<WindowItem>,
                                outcomes: &mut [Option<FileOutcome>],
                                window: &mut ExtractionWindow|
@@ -887,22 +1471,50 @@ fn write_structure_capture(
                         path: &item.path,
                         attrs: &item.attrs,
                     };
-                    writer.record(Record::Node, |sink| {
-                        emit_entry(sink, &inv, &mut state.keys);
-                    })?;
-                    state.nodes += 1;
-                    match item.action {
-                        WindowAction::MetadataOnly => {}
-                        WindowAction::Inapplicable => state.coverage.inapplicable_files += 1,
-                        WindowAction::Capped => state.coverage.capped_files += 1,
-                        WindowAction::IoError => state.coverage.io_error_files += 1,
+                    if item.kind != EntryKind::File {
+                        emit_dir_node(
+                            writer,
+                            state,
+                            &inv,
+                            item.selected,
+                            item.structural_context,
+                            &ctx,
+                        )?;
+                        continue;
+                    }
+                    let (outcome_lang, outcome) = match item.action {
+                        WindowAction::MetadataOnly => (None, None),
+                        WindowAction::Inapplicable => (None, Some(FileOutcome::Inapplicable)),
+                        WindowAction::Capped => {
+                            (None, Some(FileOutcome::Capped("max_total_files exceeded".to_owned())))
+                        }
+                        WindowAction::IoError => (
+                            None,
+                            Some(FileOutcome::IoError(
+                                "file unavailable in retained index".to_owned(),
+                            )),
+                        ),
                         WindowAction::Extracted { slot, language, source_bytes } => {
                             let outcome = outcomes[slot].take().expect("checked present");
                             window.files -= 1;
                             window.source_bytes -= source_bytes;
-                            state.apply_outcome(writer, language, outcome, limits)?;
+                            (Some(language), Some(outcome))
                         }
-                    }
+                    };
+                    let file_analysis = lookup_analysis(item.root_idx, &item.path);
+                    emit_file_with_outcome(
+                        writer,
+                        state,
+                        metrics_acc,
+                        &inv,
+                        item.selected,
+                        item.structural_context,
+                        item.detected_language,
+                        outcome_lang,
+                        outcome,
+                        file_analysis,
+                        &ctx,
+                    )?;
                 }
                 Ok(())
             };
@@ -912,12 +1524,13 @@ fn write_structure_capture(
             // `MAX_WINDOW_METADATA_ITEMS` entries.
             let make_room = |writer: &mut GraphWriter<'_>,
                              state: &mut ExportEmitState,
+                             metrics_acc: &mut MetricsCoverageAccumulator,
                              pending: &mut VecDeque<WindowItem>,
                              outcomes: &mut [Option<FileOutcome>],
                              window: &mut ExtractionWindow,
                              source_bytes: usize|
              -> io::Result<()> {
-                drain_ready(writer, state, pending, outcomes, window)?;
+                drain_ready(writer, state, metrics_acc, pending, outcomes, window)?;
                 while !window.admits(source_bytes) || pending.len() >= MAX_WINDOW_METADATA_ITEMS {
                     match result_rx.recv() {
                         Ok(WorkerResult::Done(slot, outcome)) => outcomes[slot] = Some(outcome),
@@ -930,140 +1543,172 @@ fn write_structure_capture(
                             ));
                         }
                     }
-                    drain_ready(writer, state, pending, outcomes, window)?;
+                    drain_ready(writer, state, metrics_acc, pending, outcomes, window)?;
                 }
                 Ok(())
             };
 
-            let status = inventory.visit(|entry| {
-                if !pending.is_empty() {
-                    drain_ready(&mut writer, &mut state, &mut pending, &mut outcomes, &mut window)?;
-                }
-                if entry.kind != EntryKind::File {
-                    if pending.is_empty() {
-                        writer.record(Record::Node, |sink| {
-                            emit_entry(sink, &entry, &mut state.keys);
-                        })?;
-                        state.nodes += 1;
-                    } else {
-                        let root_idx = roots
-                            .iter()
-                            .position(|r| std::ptr::eq(r, entry.root))
-                            .expect("inventory root present");
-                        pending.push_back(WindowItem {
-                            root_idx,
-                            id: entry.id,
-                            kind: entry.kind,
-                            path: entry.path.to_path_buf(),
-                            attrs: *entry.attrs,
-                            action: WindowAction::MetadataOnly,
-                        });
-                        if pending.len() >= MAX_WINDOW_METADATA_ITEMS {
-                            make_room(
+            let status =
+                inventory.visit_with_filters(&resolved.compiled_filters, |filtered_entry| {
+                    let entry = filtered_entry.entry;
+                    if !pending.is_empty() {
+                        drain_ready(
+                            &mut writer,
+                            &mut state,
+                            &mut metrics_acc,
+                            &mut pending,
+                            &mut outcomes,
+                            &mut window,
+                        )?;
+                    }
+                    if entry.kind != EntryKind::File {
+                        if pending.is_empty() {
+                            emit_dir_node(
                                 &mut writer,
                                 &mut state,
-                                &mut pending,
-                                &mut outcomes,
-                                &mut window,
-                                0,
+                                &entry,
+                                filtered_entry.selected,
+                                filtered_entry.structural_context,
+                                &ctx,
                             )?;
-                        }
-                    }
-                    return Ok::<_, io::Error>(());
-                }
-
-                let root_idx = roots
-                    .iter()
-                    .position(|r| std::ptr::eq(r, entry.root))
-                    .expect("inventory root present");
-                let index = roots[root_idx].index();
-                let language = StructureLanguage::from_path_extension(entry.path).or_else(|| {
-                    let classification = index.classify(entry.path);
-                    StructureLanguage::from_path_and_type(
-                        entry.path,
-                        classification.file_type.as_str(),
-                    )
-                });
-                let action = match language {
-                    Some(language)
-                        if languages.contains(&language)
-                            && registry.extractor_for(language).is_some() =>
-                    {
-                        if attempted_files >= limits.max_total_files as u64 {
-                            WindowAction::Capped
-                        } else if let Some(candidate) =
-                            index.graph_source_candidate(entry.id, entry.path)
-                        {
-                            let source_bytes = usize::try_from(candidate.attrs.size)
-                                .ok()
-                                .filter(|&size| size <= limits.max_file_bytes)
-                                .unwrap_or(0);
-                            if !window.admits(source_bytes) {
+                        } else {
+                            let root_idx = roots
+                                .iter()
+                                .position(|r| std::ptr::eq(r, entry.root))
+                                .expect("inventory root present");
+                            pending.push_back(WindowItem {
+                                root_idx,
+                                id: entry.id,
+                                kind: entry.kind,
+                                path: entry.path.to_path_buf(),
+                                attrs: *entry.attrs,
+                                selected: filtered_entry.selected,
+                                structural_context: filtered_entry.structural_context,
+                                detected_language: None,
+                                action: WindowAction::MetadataOnly,
+                            });
+                            if pending.len() >= MAX_WINDOW_METADATA_ITEMS {
                                 make_room(
                                     &mut writer,
                                     &mut state,
+                                    &mut metrics_acc,
                                     &mut pending,
                                     &mut outcomes,
                                     &mut window,
-                                    source_bytes,
+                                    0,
                                 )?;
                             }
-                            attempted_files += 1;
-                            let slot = next_slot;
-                            next_slot =
-                                if next_slot + 1 == MAX_WINDOW_FILES { 0 } else { next_slot + 1 };
-                            window.files += 1;
-                            window.source_bytes += source_bytes;
-                            queue.push(ExtractionTask {
-                                slot,
-                                source_bytes,
-                                types: index.types(),
-                                candidate,
-                                language,
-                            });
-                            WindowAction::Extracted { slot, language, source_bytes }
-                        } else {
-                            WindowAction::IoError
                         }
+                        return Ok::<_, io::Error>(());
                     }
-                    _ => WindowAction::Inapplicable,
-                };
 
-                if pending.is_empty() && !matches!(action, WindowAction::Extracted { .. }) {
-                    writer.record(Record::Node, |sink| {
-                        emit_entry(sink, &entry, &mut state.keys);
-                    })?;
-                    state.nodes += 1;
-                    match action {
-                        WindowAction::MetadataOnly => {}
-                        WindowAction::Inapplicable => state.coverage.inapplicable_files += 1,
-                        WindowAction::Capped => state.coverage.capped_files += 1,
-                        WindowAction::IoError => state.coverage.io_error_files += 1,
-                        WindowAction::Extracted { .. } => unreachable!(),
+                    let root_idx = roots
+                        .iter()
+                        .position(|r| std::ptr::eq(r, entry.root))
+                        .expect("inventory root present");
+                    let index = roots[root_idx].index();
+                    let language = detect_file_language(index, entry.path);
+                    let action = match language {
+                        Some(language)
+                            if languages.contains(&language)
+                                && registry.extractor_for(language).is_some() =>
+                        {
+                            if attempted_files >= limits.max_total_files as u64 {
+                                WindowAction::Capped
+                            } else if let Some(candidate) =
+                                index.graph_source_candidate(entry.id, entry.path)
+                            {
+                                let source_bytes = usize::try_from(candidate.attrs.size)
+                                    .ok()
+                                    .filter(|&size| size <= limits.max_file_bytes)
+                                    .unwrap_or(0);
+                                if !window.admits(source_bytes) {
+                                    make_room(
+                                        &mut writer,
+                                        &mut state,
+                                        &mut metrics_acc,
+                                        &mut pending,
+                                        &mut outcomes,
+                                        &mut window,
+                                        source_bytes,
+                                    )?;
+                                }
+                                attempted_files += 1;
+                                let slot = next_slot;
+                                next_slot = if next_slot + 1 == MAX_WINDOW_FILES {
+                                    0
+                                } else {
+                                    next_slot + 1
+                                };
+                                window.files += 1;
+                                window.source_bytes += source_bytes;
+                                queue.push(ExtractionTask {
+                                    slot,
+                                    source_bytes,
+                                    types: index.types(),
+                                    candidate,
+                                    language,
+                                });
+                                WindowAction::Extracted { slot, language, source_bytes }
+                            } else {
+                                WindowAction::IoError
+                            }
+                        }
+                        _ => WindowAction::Inapplicable,
+                    };
+
+                    if pending.is_empty() && !matches!(action, WindowAction::Extracted { .. }) {
+                        let outcome = match action {
+                            WindowAction::MetadataOnly => None,
+                            WindowAction::Inapplicable => Some(FileOutcome::Inapplicable),
+                            WindowAction::Capped => {
+                                Some(FileOutcome::Capped("max_total_files exceeded".to_owned()))
+                            }
+                            WindowAction::IoError => Some(FileOutcome::IoError(
+                                "file unavailable in retained index".to_owned(),
+                            )),
+                            WindowAction::Extracted { .. } => unreachable!(),
+                        };
+                        let file_analysis = lookup_analysis(root_idx, entry.path);
+                        return emit_file_with_outcome(
+                            &mut writer,
+                            &mut state,
+                            &mut metrics_acc,
+                            &entry,
+                            filtered_entry.selected,
+                            filtered_entry.structural_context,
+                            language,
+                            None,
+                            outcome,
+                            file_analysis,
+                            &ctx,
+                        );
                     }
-                    return Ok(());
-                }
 
-                pending.push_back(WindowItem {
-                    root_idx,
-                    id: entry.id,
-                    kind: entry.kind,
-                    path: entry.path.to_path_buf(),
-                    attrs: *entry.attrs,
-                    action,
+                    pending.push_back(WindowItem {
+                        root_idx,
+                        id: entry.id,
+                        kind: entry.kind,
+                        path: entry.path.to_path_buf(),
+                        attrs: *entry.attrs,
+                        selected: filtered_entry.selected,
+                        structural_context: filtered_entry.structural_context,
+                        detected_language: language,
+                        action,
+                    });
+                    if pending.len() >= MAX_WINDOW_METADATA_ITEMS {
+                        make_room(
+                            &mut writer,
+                            &mut state,
+                            &mut metrics_acc,
+                            &mut pending,
+                            &mut outcomes,
+                            &mut window,
+                            0,
+                        )?;
+                    }
+                    Ok(())
                 });
-                if pending.len() >= MAX_WINDOW_METADATA_ITEMS {
-                    make_room(
-                        &mut writer,
-                        &mut state,
-                        &mut pending,
-                        &mut outcomes,
-                        &mut window,
-                        0,
-                    )?;
-                }
-                Ok(())
-            });
 
             // Close the work queue once every file has been dispatched so idle workers exit
             // rather than wait while the final window drains.
@@ -1075,6 +1720,7 @@ fn write_structure_capture(
                     if let Err(err) = drain_ready(
                         &mut writer,
                         &mut state,
+                        &mut metrics_acc,
                         &mut pending,
                         &mut outcomes,
                         &mut window,
@@ -1126,11 +1772,9 @@ fn write_structure_capture(
         })?;
     }
 
-    let status = GraphWriteStatus {
-        inventory_complete,
-        controls_complete,
-        units_complete: coverage.is_complete(),
-    };
+    let units_complete = (!ctx.include_structure || coverage.is_complete())
+        && (!ctx.include_metrics || (metrics_acc.is_complete() && content_tier_complete));
+    let status = GraphWriteStatus { inventory_complete, controls_complete, units_complete };
 
     writer.record(Record::Summary, |sink| {
         emit_bool_field(sink, "complete", status.is_complete());
@@ -1138,6 +1782,11 @@ fn write_structure_capture(
         emit_u64_field(sink, "edges", edges);
         sink.event(Event::Key("coverage"));
         sink.event(Event::BeginMap(Shape::Inline));
+        if is_v2 {
+            emit_u64_field(sink, "selected_dirs", coverage.selected_dirs);
+            emit_u64_field(sink, "structural_context_dirs", coverage.structural_context_dirs);
+            emit_u64_field(sink, "selected_files", coverage.selected_files);
+        }
         emit_u64_field(sink, "admitted_files", coverage.admitted_files);
         emit_u64_field(sink, "inapplicable_files", coverage.inapplicable_files);
         emit_u64_field(sink, "unread_files", coverage.io_error_files);
@@ -1151,13 +1800,18 @@ fn write_structure_capture(
         sink.event(Event::Scalar(if inventory_complete { Scalar::U64(0) } else { Scalar::Null }));
         sink.event(Event::Key("units"));
         sink.event(Event::BeginSeq(Shape::Inline));
-        sink.event(Event::BeginMap(Shape::Inline));
-        emit_str_field(sink, "unit", "code-structure");
-        emit_bool_field(sink, "complete", coverage.is_complete());
-        emit_u64_field(sink, "admitted_files", coverage.admitted_files);
-        emit_u64_field(sink, "entities", coverage.entities);
-        emit_u64_field(sink, "relations", coverage.relations);
-        sink.event(Event::EndMap);
+        if ctx.include_structure {
+            sink.event(Event::BeginMap(Shape::Inline));
+            emit_str_field(sink, "unit", "code-structure");
+            emit_bool_field(sink, "complete", coverage.is_complete());
+            emit_u64_field(sink, "admitted_files", coverage.admitted_files);
+            emit_u64_field(sink, "entities", coverage.entities);
+            emit_u64_field(sink, "relations", coverage.relations);
+            sink.event(Event::EndMap);
+        }
+        if ctx.include_metrics {
+            metrics_acc.emit_units(sink);
+        }
         sink.event(Event::EndSeq);
         sink.event(Event::Key("links"));
         sink.event(Event::BeginSeq(Shape::Inline));
@@ -1166,7 +1820,7 @@ fn write_structure_capture(
     })?;
     writer.finish()?;
 
-    Ok(GraphExportReport { status, coverage })
+    Ok(GraphExportReport { schema: resolved.schema, status, coverage })
 }
 
 fn write_entity_key(buf: &mut String, file_key: &str, index: usize) {
@@ -1237,6 +1891,7 @@ fn emit_span(sink: &mut impl Sink, key: &'static str, start: u64, end: u64) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::fs;
     use std::path::PathBuf;
 
@@ -2115,5 +2770,978 @@ mod tests {
             .expect("zero limit export");
         assert_eq!(zero_rep.coverage.admitted_files, 0);
         assert_eq!(zero_rep.coverage.capped_files, 40);
+    }
+
+    struct CountingExtractor {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl StructureExtractor for CountingExtractor {
+        fn id(&self) -> &'static str {
+            "counting-extractor"
+        }
+        fn version(&self) -> u16 {
+            1
+        }
+        fn languages(&self) -> &'static [StructureLanguage] {
+            &[StructureLanguage::Python, StructureLanguage::Rust, StructureLanguage::Lean]
+        }
+        fn extract(
+            &self,
+            language: StructureLanguage,
+            source: &[u8],
+            _limits: &ExtractionLimits,
+        ) -> FileOutcome {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            if source.starts_with(b"SYNTAX_ERR") {
+                return FileOutcome::ParseError("synthetic parse error".to_owned());
+            }
+            let entity = StructureEntity::new(
+                EntityKind::Function,
+                format!("fn_{}", language.as_str()),
+                None,
+                ByteSpan::new(0, source.len()),
+                ByteSpan::new(0, source.len().min(4)),
+                LineSpan::new(1, 1),
+                Vec::new(),
+            );
+            FileOutcome::Admitted(FileStructure::new(language, vec![entity], Vec::new()))
+        }
+    }
+
+    fn verify_complete_envelope(bytes: &[u8], encoding: GraphEncoding) -> Result<Value, String> {
+        if bytes.is_empty() {
+            return Err("empty stream".to_owned());
+        }
+        let doc: Value = match encoding {
+            GraphEncoding::Document => {
+                serde_json::from_slice(bytes).map_err(|e| format!("invalid JSON document: {e}"))?
+            }
+            GraphEncoding::JsonLines => {
+                let text = std::str::from_utf8(bytes).map_err(|e| format!("invalid UTF-8: {e}"))?;
+                let mut header: Option<Value> = None;
+                let mut summary: Option<Value> = None;
+                let mut nodes = Vec::new();
+                let mut edges = Vec::new();
+                for (lineno, line) in text.lines().enumerate() {
+                    let row: Value = serde_json::from_str(line)
+                        .map_err(|e| format!("malformed JSONL line {}: {e}", lineno + 1))?;
+                    match row.get("record").and_then(Value::as_str) {
+                        Some("header") => {
+                            if header.is_some() {
+                                return Err("duplicate header record".to_owned());
+                            }
+                            header = Some(row);
+                        }
+                        Some("node") => {
+                            if header.is_none() || summary.is_some() {
+                                return Err("node out of order".to_owned());
+                            }
+                            nodes.push(row["node"].clone());
+                        }
+                        Some("edge") => {
+                            if header.is_none() || summary.is_some() {
+                                return Err("edge out of order".to_owned());
+                            }
+                            edges.push(row["edge"].clone());
+                        }
+                        Some("summary") => {
+                            if summary.is_some() {
+                                return Err("duplicate summary record".to_owned());
+                            }
+                            summary = Some(row["summary"].clone());
+                        }
+                        other => return Err(format!("unexpected record kind: {other:?}")),
+                    }
+                }
+                let header = header.ok_or_else(|| "missing header record".to_owned())?;
+                let summary =
+                    summary.ok_or_else(|| "missing terminal summary record".to_owned())?;
+                serde_json::json!({
+                    "schema": header["schema"],
+                    "inventory": header["inventory"],
+                    "nodes": nodes,
+                    "edges": edges,
+                    "summary": summary,
+                })
+            }
+        };
+        let schema = doc["schema"].as_str().ok_or_else(|| "missing schema".to_owned())?;
+        if schema != crate::graph::GRAPH_SCHEMA && schema != crate::graph::GRAPH_SCHEMA_V2 {
+            return Err(format!("unsupported schema: {schema}"));
+        }
+        let nodes = doc["nodes"].as_array().ok_or_else(|| "missing nodes array".to_owned())?;
+        let edges = doc["edges"].as_array().ok_or_else(|| "missing edges array".to_owned())?;
+        let summary = doc.get("summary").ok_or_else(|| "missing summary".to_owned())?;
+        if summary["nodes"].as_u64() != Some(nodes.len() as u64) {
+            return Err(format!(
+                "node count mismatch: summary={}, actual={}",
+                summary["nodes"],
+                nodes.len()
+            ));
+        }
+        if summary["edges"].as_u64() != Some(edges.len() as u64) {
+            return Err(format!(
+                "edge count mismatch: summary={}, actual={}",
+                summary["edges"],
+                edges.len()
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        for node in nodes {
+            let key = node["key"].as_str().ok_or_else(|| "node missing key".to_owned())?;
+            if let Some(parent) = node.get("parent").and_then(Value::as_str)
+                && !seen.contains(parent)
+            {
+                return Err(format!("node '{key}' references unseen parent '{parent}'"));
+            }
+            if !seen.insert(key.to_owned()) {
+                return Err(format!("duplicate node key '{key}'"));
+            }
+        }
+        for edge in edges {
+            let source = edge["source"].as_str().ok_or_else(|| "edge missing source".to_owned())?;
+            if !seen.contains(source) {
+                return Err(format!("edge references unseen source '{source}'"));
+            }
+        }
+        Ok(doc)
+    }
+
+    #[test]
+    fn filtered_graph_v2_all_ignore_modes_prune_and_count_actual_parses() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join(".gitignore"), "ignored_dir/\n*.tmp.py\n").expect("gitignore");
+        fs::create_dir_all(dir.path().join("src/sub")).expect("src/sub");
+        fs::create_dir_all(dir.path().join("ignored_dir")).expect("ignored_dir");
+        fs::write(dir.path().join("src/app.py"), "def app(): pass\n").expect("app");
+        fs::write(dir.path().join("src/sub/util.py"), "def util(): pass\n").expect("util");
+        fs::write(dir.path().join("ignored_dir/gen.py"), "def gen(): pass\n").expect("gen");
+        fs::write(dir.path().join("notes.tmp.py"), "def tmp(): pass\n").expect("tmp");
+
+        let delivery = crate::query::Delivery::new(CachePolicy::Off, None);
+        let run = |ignored: Option<&str>| {
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let mut reg = StructureRegistry::new();
+            reg.register(Box::new(CountingExtractor { calls: Arc::clone(&calls) }));
+            let mut spec = crate::query::RequestSpec::new(dir.path());
+            spec.read.ignored = ignored;
+            let request = crate::query::Request::build(
+                &spec,
+                SystemTime::UNIX_EPOCH,
+                &crate::query::AxisNames::FLAGS,
+            )
+            .expect("build");
+            let roots = crate::query::RootsRequest::resolve(
+                &[dir.path().to_path_buf()],
+                request,
+                &delivery,
+            )
+            .expect("roots");
+            let capture = prepare_capture(&roots, &delivery).expect("capture");
+            let mut doc_bytes = Vec::new();
+            let rep = capture
+                .write_graph_with_registry(
+                    &GraphExportOptions::structure(),
+                    &reg,
+                    GraphEncoding::Document,
+                    &mut doc_bytes,
+                )
+                .expect("write json");
+            let json_calls = calls.load(Ordering::Relaxed);
+            let mut stream_bytes = Vec::new();
+            let _ = capture
+                .write_graph_with_registry(
+                    &GraphExportOptions::structure(),
+                    &reg,
+                    GraphEncoding::JsonLines,
+                    &mut stream_bytes,
+                )
+                .expect("write jsonl");
+            assert_eq!(calls.load(Ordering::Relaxed), json_calls * 2);
+            let doc =
+                verify_complete_envelope(&doc_bytes, GraphEncoding::Document).expect("valid json");
+            let doc_l = verify_complete_envelope(&stream_bytes, GraphEncoding::JsonLines)
+                .expect("valid jsonl");
+            assert_eq!(doc["nodes"], doc_l["nodes"]);
+            assert_eq!(doc["edges"], doc_l["edges"]);
+            assert_eq!(doc["summary"], doc_l["summary"]);
+            (rep, doc, json_calls)
+        };
+
+        // 1. Default include -> fdu.graph/1 byte-compatible, parses all 4 .py files.
+        let (rep_inc, doc_inc, calls_inc) = run(None);
+        assert_eq!(rep_inc.schema, GraphSchemaVersion::V1);
+        assert_eq!(doc_inc["schema"], "fdu.graph/1");
+        assert_eq!(calls_inc, 4);
+        assert_eq!(rep_inc.coverage.admitted_files, 4);
+
+        // 2. --ignored=exclude -> fdu.graph/2, prunes ignored_dir/ & notes.tmp.py, parses ONLY 2 files!
+        let (rep_exc, doc_exc, calls_exc) = run(Some("exclude"));
+        assert_eq!(rep_exc.schema, GraphSchemaVersion::V2);
+        assert_eq!(doc_exc["schema"], "fdu.graph/2");
+        assert_eq!(calls_exc, 2, "must never open or parse ignored files");
+        assert_eq!(rep_exc.coverage.admitted_files, 2);
+        assert_eq!(doc_exc["inventory"]["scope"]["population"], "exclude");
+        assert_eq!(doc_exc["inventory"]["scope"]["selection"], "filtered");
+        let file_paths: Vec<&str> = doc_exc["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .filter(|n| n["kind"] == "file")
+            .map(|n| n["portable_path"].as_str().expect("portable_path"))
+            .collect();
+        assert_eq!(file_paths, vec![".gitignore", "src/app.py", "src/sub/util.py"]);
+
+        // 3. --ignored=only -> fdu.graph/2, parses ONLY the 2 ignored .py files; root is structural_context!
+        let (rep_only, doc_only, calls_only) = run(Some("only"));
+        assert_eq!(rep_only.schema, GraphSchemaVersion::V2);
+        assert_eq!(doc_only["schema"], "fdu.graph/2");
+        assert_eq!(calls_only, 2, "must parse only ignored files");
+        assert_eq!(rep_only.coverage.admitted_files, 2);
+        let root_node = doc_only["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|n| n["key"] == "d:r0:u:")
+            .expect("root ancestor emitted");
+        assert_eq!(root_node["selected"], false);
+        assert_eq!(root_node["structural_context"], true);
+        let only_files: Vec<&str> = doc_only["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .filter(|n| n["kind"] == "file")
+            .map(|n| n["portable_path"].as_str().expect("portable_path"))
+            .collect();
+        assert_eq!(only_files, vec!["ignored_dir/gen.py", "notes.tmp.py"]);
+    }
+
+    #[test]
+    fn filtered_graph_v2_refused_controls_include_globs_stale_capture_and_metadata_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join(".gitignore"), "skip/\n").expect("gitignore");
+        fs::create_dir_all(dir.path().join("pkg/sub")).expect("pkg/sub");
+        fs::create_dir_all(dir.path().join("docs")).expect("docs");
+        fs::write(dir.path().join("pkg/sub/mod.py"), "def m(): pass\n").expect("mod");
+        fs::write(dir.path().join("pkg/sub/Spec.hlean"), "def h := 1\n").expect("hlean");
+        fs::write(dir.path().join("docs/readme.md"), "# docs\n").expect("md");
+
+        let delivery = crate::query::Delivery::new(CachePolicy::Off, None);
+
+        // 1. Include glob under non-matching ancestor directories -> lazy structural_context dirs,
+        //    zero docs/ nodes emitted, metadata-only filtered export detects `.hlean` -> `lean`.
+        let spec = crate::query::RequestSpec::new(dir.path());
+        let request = crate::query::Request::build(
+            &spec,
+            SystemTime::UNIX_EPOCH,
+            &crate::query::AxisNames::FLAGS,
+        )
+        .expect("build");
+        let roots =
+            crate::query::RootsRequest::resolve(&[dir.path().to_path_buf()], request, &delivery)
+                .expect("roots");
+        let capture = prepare_capture(&roots, &delivery).expect("capture");
+
+        let mut include_filter = Filter::default();
+        include_filter.include.push(crate::query::Pattern::parse("*.py").expect("py glob"));
+        include_filter.include.push(crate::query::Pattern::parse("*.hlean").expect("hlean glob"));
+
+        let mut meta_bytes = Vec::new();
+        let meta_rep = capture
+            .write_graph(
+                &GraphExportOptions::metadata().with_filter(include_filter.clone()),
+                GraphEncoding::Document,
+                &mut meta_bytes,
+            )
+            .expect("filtered metadata graph");
+        assert_eq!(meta_rep.schema, GraphSchemaVersion::V2);
+        let meta_doc =
+            verify_complete_envelope(&meta_bytes, GraphEncoding::Document).expect("valid v2");
+        let nodes = meta_doc["nodes"].as_array().expect("nodes");
+        assert!(!nodes.iter().any(|n| n["portable_path"] == "docs"), "unmatched dir omitted");
+        let pkg_node =
+            nodes.iter().find(|n| n["portable_path"] == "pkg").expect("structural ancestor");
+        assert_eq!(pkg_node["selected"], false);
+        assert_eq!(pkg_node["structural_context"], true);
+        let hlean_node =
+            nodes.iter().find(|n| n["portable_path"] == "pkg/sub/Spec.hlean").expect("hlean");
+        assert_eq!(hlean_node["selected"], true);
+        assert_eq!(hlean_node["language"], "lean");
+        assert_eq!(hlean_node["extraction"], Value::Null);
+        assert_eq!(meta_doc["summary"]["coverage"]["structural_context_dirs"], 3); // "", "pkg", "pkg/sub"
+        assert_eq!(meta_doc["summary"]["coverage"]["selected_files"], 2);
+
+        // 2. Refused controls (`budget = 0`) under `--ignored=exclude`: controls_complete is false
+        //    and files whose ignore status is unknown are never falsely admitted.
+        let mut refused_spec = crate::query::RequestSpec::new(dir.path());
+        refused_spec.control_budget = Some("0");
+        refused_spec.read.ignored = Some("exclude");
+        let refused_req = crate::query::Request::build(
+            &refused_spec,
+            SystemTime::UNIX_EPOCH,
+            &crate::query::AxisNames::FLAGS,
+        )
+        .expect("build refused");
+        let refused_roots = crate::query::RootsRequest::resolve(
+            &[dir.path().to_path_buf()],
+            refused_req,
+            &delivery,
+        )
+        .expect("roots");
+        let refused_cap = prepare_capture(&refused_roots, &delivery).expect("capture");
+        let mut refused_bytes = Vec::new();
+        let refused_export = refused_cap
+            .write_graph(
+                &GraphExportOptions::metadata(),
+                GraphEncoding::Document,
+                &mut refused_bytes,
+            )
+            .expect("write refused");
+        assert!(!refused_export.status.controls_complete);
+        assert!(!refused_export.status.inventory_complete);
+        assert!(!refused_export.status.is_complete());
+        let refused_doc =
+            verify_complete_envelope(&refused_bytes, GraphEncoding::Document).expect("valid");
+        assert_eq!(refused_doc["inventory"]["roots"][0]["status"]["complete"], false);
+        assert_eq!(refused_doc["summary"]["coverage"]["inventory_complete"], false);
+        assert_eq!(refused_doc["summary"]["coverage"]["unseen_files"], Value::Null);
+        assert_eq!(refused_doc["summary"]["complete"], false);
+        assert_eq!(refused_doc["summary"]["coverage"]["selected_files"], 0);
+
+        // Regression for A3: `write_metadata_graph` on a filtered capture honors the capture
+        // filter and negotiates `fdu.graph/2` instead of emitting all-retained `fdu.graph/1`.
+        let mut routed_meta = Vec::new();
+        refused_cap
+            .write_metadata_graph(GraphEncoding::Document, &mut routed_meta)
+            .expect("write_metadata_graph honors capture filter");
+        let routed_doc =
+            verify_complete_envelope(&routed_meta, GraphEncoding::Document).expect("valid v2");
+        assert_eq!(routed_doc["schema"], "fdu.graph/2");
+        assert_eq!(routed_doc["summary"]["coverage"]["selected_files"], 0);
+
+        // Regression for A5 & A6: unfiltered metadata-only `write_graph` reports true
+        // `(selected_dirs, selected_files)` and `Some(Filter::default())` with explicit V1
+        // is accepted consistently by both `validate` and `resolve_capture_export`.
+        let mut v1_bytes = Vec::new();
+        let v1_opts = GraphExportOptions::metadata()
+            .with_filter(Filter::default())
+            .with_schema_version(GraphSchemaVersion::V1);
+        let v1_rep = capture
+            .write_graph(&v1_opts, GraphEncoding::Document, &mut v1_bytes)
+            .expect("Filter::default() + V1 allowed");
+        assert_eq!(v1_rep.schema, GraphSchemaVersion::V1);
+        assert_eq!(v1_rep.coverage.selected_dirs, 4); // "", "docs", "pkg", "pkg/sub"
+        assert_eq!(v1_rep.coverage.selected_files, 4); // .gitignore, mod.py, Spec.hlean, readme.md
+
+        // 3. Stale cached capture with filtered export preserves cache_only/stale provenance.
+        let cache_dir = tempfile::tempdir().expect("cache dir");
+        let mut warm_delivery = crate::query::Delivery::new(CachePolicy::On, None);
+        warm_delivery.cache_dir = Some(cache_dir.path().to_path_buf());
+        let warm_req = crate::query::Request::build(
+            &crate::query::RequestSpec::new(dir.path()),
+            SystemTime::UNIX_EPOCH,
+            &crate::query::AxisNames::FLAGS,
+        )
+        .expect("warm req");
+        let warm_roots = crate::query::RootsRequest::resolve(
+            &[dir.path().to_path_buf()],
+            warm_req.clone(),
+            &warm_delivery,
+        )
+        .expect("warm roots");
+        let mut warm_cap = prepare_capture(&warm_roots, &warm_delivery).expect("warm cap");
+        warm_cap.take_pending_save().join().expect("save cache");
+
+        let mut stale_delivery = crate::query::Delivery::new(CachePolicy::Auto, None);
+        stale_delivery.cache_dir = Some(cache_dir.path().to_path_buf());
+        stale_delivery.stale_ok = true;
+        let stale_roots = crate::query::RootsRequest::resolve(
+            &[dir.path().to_path_buf()],
+            warm_req,
+            &stale_delivery,
+        )
+        .expect("stale roots");
+        let stale_cap = prepare_capture(&stale_roots, &stale_delivery).expect("stale cap");
+        let mut stale_bytes = Vec::new();
+        stale_cap
+            .write_graph(
+                &GraphExportOptions::metadata().with_filter(include_filter),
+                GraphEncoding::Document,
+                &mut stale_bytes,
+            )
+            .expect("stale filtered graph");
+        let stale_doc =
+            verify_complete_envelope(&stale_bytes, GraphEncoding::Document).expect("valid stale");
+        assert_eq!(stale_doc["inventory"]["roots"][0]["provenance"]["source"], "cache_only");
+        assert_eq!(stale_doc["inventory"]["roots"][0]["provenance"]["freshness"], "stale");
+    }
+
+    #[test]
+    fn narrow_only_export_filter_rejects_widening_and_contradictory_options() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("src/nested")).expect("src/nested");
+        fs::create_dir_all(dir.path().join("docs")).expect("docs");
+        fs::write(dir.path().join("src/nested/a.py"), "x = 1\n").expect("a.py");
+
+        let delivery = crate::query::Delivery::new(CachePolicy::Off, None);
+        let reg = StructureRegistry::new();
+
+        // Capture with `ignored=exclude`, `subtree=src`, `min_size=10`, `kinds=file`.
+        let mut spec = crate::query::RequestSpec::new(dir.path());
+        spec.read.ignored = Some("exclude");
+        spec.read.subtree = Some("src");
+        spec.read.min_size = Some("10");
+        spec.read.kinds = Some("file");
+        let req = crate::query::Request::build(
+            &spec,
+            SystemTime::UNIX_EPOCH,
+            &crate::query::AxisNames::FLAGS,
+        )
+        .expect("req");
+        let roots =
+            crate::query::RootsRequest::resolve(&[dir.path().to_path_buf()], req, &delivery)
+                .expect("roots");
+        let cap = prepare_capture(&roots, &delivery).expect("cap");
+
+        // Contradictory ignored mode.
+        let bad_ign = Filter { ignored: IgnoredEntries::Only, ..Filter::default() };
+        assert!(
+            GraphExportOptions::metadata()
+                .with_filter(bad_ign)
+                .validate_for_capture(&cap, &reg)
+                .is_err()
+        );
+
+        // Widening subtree outside capture subtree.
+        let bad_sub = Filter {
+            subtree: Some(crate::query::SubtreeScope::new(crate::EntryPath::native("docs"))),
+            ..Filter::default()
+        };
+        assert!(
+            GraphExportOptions::metadata()
+                .with_filter(bad_sub)
+                .validate_for_capture(&cap, &reg)
+                .is_err()
+        );
+
+        // Widening min_size below capture min_size.
+        let bad_size = Filter { min_size: Some(5), ..Filter::default() };
+        assert!(
+            GraphExportOptions::metadata()
+                .with_filter(bad_size)
+                .validate_for_capture(&cap, &reg)
+                .is_err()
+        );
+
+        // Widening kinds beyond capture kinds.
+        let bad_kind = Filter { kinds: vec![EntryKind::Dir], ..Filter::default() };
+        assert!(
+            GraphExportOptions::metadata()
+                .with_filter(bad_kind)
+                .validate_for_capture(&cap, &reg)
+                .is_err()
+        );
+
+        // Explicit V1 on filtered capture is refused.
+        assert!(
+            GraphExportOptions::metadata()
+                .with_schema_version(GraphSchemaVersion::V1)
+                .validate_for_capture(&cap, &reg)
+                .is_err()
+        );
+
+        // include_metrics without content analysis enabled is refused.
+        assert!(
+            GraphExportOptions::metadata()
+                .with_metrics(true)
+                .validate_for_capture(&cap, &reg)
+                .is_err()
+        );
+
+        // Valid narrowing inside capture subtree & min_size succeeds!
+        let narrow = Filter {
+            subtree: Some(crate::query::SubtreeScope::new(crate::EntryPath::native("src/nested"))),
+            min_size: Some(20),
+            kinds: vec![EntryKind::File],
+            ..Filter::default()
+        };
+        assert!(
+            GraphExportOptions::metadata()
+                .with_filter(narrow)
+                .validate_for_capture(&cap, &reg)
+                .is_ok()
+        );
+
+        // Capture with `read_controls = false` refuses export `ignored = Exclude`.
+        let mut nocontrols = crate::query::RequestSpec::new(dir.path());
+        nocontrols.read_controls = Some(false);
+        let nc_req = crate::query::Request::build(
+            &nocontrols,
+            SystemTime::UNIX_EPOCH,
+            &crate::query::AxisNames::FLAGS,
+        )
+        .expect("nc req");
+        let nc_roots =
+            crate::query::RootsRequest::resolve(&[dir.path().to_path_buf()], nc_req, &delivery)
+                .expect("nc roots");
+        let nc_cap = prepare_capture(&nc_roots, &delivery).expect("nc cap");
+        let want_exclude = Filter { ignored: IgnoredEntries::Exclude, ..Filter::default() };
+        assert!(
+            GraphExportOptions::metadata()
+                .with_filter(want_exclude)
+                .validate_for_capture(&nc_cap, &reg)
+                .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn graph_v2_portable_path_collisions_and_reversed_multi_root_join() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root_src = dir.path().join("src");
+        let root_aaa = dir.path().join("aaa");
+        fs::create_dir_all(root_src.join("a")).expect("src/a");
+        fs::create_dir_all(&root_aaa).expect("aaa");
+
+        // Distinct colliding POSIX filenames under `src`: `a/b.py`, `a\b.py`, `a%5Cb.py`, `a%25b.py`.
+        fs::write(root_src.join("a/b.py"), "def one(): pass\n").expect("a/b.py");
+        fs::write(root_src.join("a\\b.py"), "def two(): pass\n").expect("a\\b.py");
+        fs::write(root_src.join("a%5Cb.py"), "def three(): pass\n").expect("a%5Cb.py");
+        fs::write(root_src.join("a%25b.py"), "def four(): pass\n").expect("a%25b.py");
+        fs::write(root_aaa.join("first.py"), "def first(): pass\n").expect("first.py");
+
+        let delivery = crate::query::Delivery::new(CachePolicy::Off, None);
+        let mut spec = crate::query::RequestSpec::new(&root_src);
+        spec.read.views = Some("files");
+        spec.read.limit = Some("all");
+        spec.read.kinds = Some("file");
+        let req = crate::query::Request::build(
+            &spec,
+            SystemTime::UNIX_EPOCH,
+            &crate::query::AxisNames::FLAGS,
+        )
+        .expect("req");
+        // Reversed argument order: `src` at report_position 0, `aaa` at report_position 1!
+        let roots = crate::query::RootsRequest::resolve(
+            &[root_src.clone(), root_aaa.clone()],
+            req,
+            &delivery,
+        )
+        .expect("roots");
+        let capture = prepare_capture(&roots, &delivery).expect("capture");
+        let report = capture.report().expect("report");
+
+        let mut bytes = Vec::new();
+        let exp_rep = capture
+            .write_graph(
+                &GraphExportOptions::metadata().with_schema_version(GraphSchemaVersion::V2),
+                GraphEncoding::Document,
+                &mut bytes,
+            )
+            .expect("write v2");
+        assert_eq!(exp_rep.schema, GraphSchemaVersion::V2);
+        let doc = verify_complete_envelope(&bytes, GraphEncoding::Document).expect("valid");
+        assert_eq!(doc["inventory"]["snapshot"], capture.snapshot().to_string());
+
+        // Manifest is sorted canonically: r0 = aaa (report_position 1), r1 = src (report_position 0).
+        let inv_roots = doc["inventory"]["roots"].as_array().expect("roots");
+        assert_eq!(inv_roots[0]["key"], "r0");
+        assert_eq!(inv_roots[0]["report_position"], 1);
+        assert_eq!(inv_roots[1]["key"], "r1");
+        assert_eq!(inv_roots[1]["report_position"], 0);
+
+        let key_to_pos: BTreeMap<&str, usize> = inv_roots
+            .iter()
+            .map(|r| {
+                (
+                    r["key"].as_str().expect("key"),
+                    usize::try_from(r["report_position"].as_u64().expect("pos")).expect("usize"),
+                )
+            })
+            .collect();
+
+        let graph_pairs: BTreeSet<(usize, String)> = doc["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .filter(|n| n["kind"] == "file")
+            .map(|n| {
+                let rk = n["root"].as_str().expect("root");
+                let pp = n["portable_path"].as_str().expect("portable_path").to_owned();
+                assert!(!pp.starts_with('/'), "must remain root-relative, never absolute: {pp}");
+                (key_to_pos[rk], pp)
+            })
+            .collect();
+
+        let crate::query::Section::Files { rows, .. } = &report.sections[0] else {
+            panic!("files section");
+        };
+        let report_pairs: BTreeSet<(usize, String)> =
+            rows.iter().map(|r| (r.root, r.portable_path().into_string())).collect();
+
+        assert_eq!(graph_pairs.len(), 5, "all colliding names must remain distinct");
+        assert_eq!(
+            graph_pairs, report_pairs,
+            "graph portable_path must match report FileRow 1-to-1"
+        );
+    }
+
+    #[test]
+    fn single_pass_graph_v2_with_metrics_dialects_dispositions_and_reconciliation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("a_good.py"), "def ok():\n    return 1\n").expect("good py");
+        fs::write(dir.path().join("b_lean.hlean"), "-- comment\ndef h := 1\n").expect("hlean");
+        fs::write(dir.path().join("c_bad.py"), "SYNTAX_ERR\n").expect("bad py");
+        fs::write(dir.path().join("d_mutated.py"), "def orig(): pass\n").expect("mutated py");
+        fs::write(dir.path().join("e_notes.txt"), "plain text line\n").expect("txt");
+        fs::write(dir.path().join("z_capped.rs"), "pub fn capped() {}\n").expect("capped rs");
+
+        let delivery = crate::query::Delivery::new(CachePolicy::Off, None);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut reg = StructureRegistry::new();
+        reg.register(Box::new(CountingExtractor { calls }));
+
+        let mut spec = crate::query::RequestSpec::new(dir.path());
+        spec.analyze = Some("metrics");
+        let req = crate::query::Request::build(
+            &spec,
+            SystemTime::UNIX_EPOCH,
+            &crate::query::AxisNames::FLAGS,
+        )
+        .expect("req");
+        let roots =
+            crate::query::RootsRequest::resolve(&[dir.path().to_path_buf()], req, &delivery)
+                .expect("roots");
+        let capture = prepare_capture(&roots, &delivery).expect("capture");
+        fs::write(
+            dir.path().join("d_mutated.py"),
+            "def mutated_after_capture_with_longer_body(): return 99\n",
+        )
+        .expect("mutate");
+
+        // Cap `max_total_entities = 2`: `a_good.py` (1) + `b_lean.hlean` (2) admitted; `z_capped.rs` capped!
+        let opts = GraphExportOptions::structure()
+            .with_metrics(true)
+            .with_limits(ExtractionLimits::default().with_total_limits(100, 2, 100));
+
+        let mut doc_bytes = Vec::new();
+        let rep = capture
+            .write_graph_with_registry(&opts, &reg, GraphEncoding::Document, &mut doc_bytes)
+            .expect("json");
+        let mut stream_bytes = Vec::new();
+        let _ = capture
+            .write_graph_with_registry(&opts, &reg, GraphEncoding::JsonLines, &mut stream_bytes)
+            .expect("jsonl");
+
+        assert_eq!(rep.schema, GraphSchemaVersion::V2);
+        let doc =
+            verify_complete_envelope(&doc_bytes, GraphEncoding::Document).expect("valid json");
+        let doc_l =
+            verify_complete_envelope(&stream_bytes, GraphEncoding::JsonLines).expect("valid jsonl");
+        assert_eq!(doc["nodes"], doc_l["nodes"]);
+        assert_eq!(doc["edges"], doc_l["edges"]);
+        assert_eq!(doc["summary"], doc_l["summary"]);
+
+        let files: BTreeMap<&str, &Value> = doc["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .filter(|n| n["kind"] == "file")
+            .map(|n| (n["portable_path"].as_str().expect("pp"), n))
+            .collect();
+
+        assert_eq!(files["a_good.py"]["language"], "python");
+        assert_eq!(files["a_good.py"]["extraction"]["disposition"], "admitted");
+        assert_eq!(files["a_good.py"]["metrics"]["status"], "present");
+        assert_eq!(files["a_good.py"]["metrics"]["lines"]["physical_lines"], 2);
+        assert_eq!(files["a_good.py"]["metrics"]["code"]["code_lines"], 2);
+
+        assert_eq!(files["b_lean.hlean"]["language"], "lean");
+        assert_eq!(files["b_lean.hlean"]["extraction"]["disposition"], "admitted");
+        assert_eq!(files["b_lean.hlean"]["metrics"]["status"], "present");
+        assert_eq!(files["b_lean.hlean"]["metrics"]["lines"]["physical_lines"], 2);
+
+        assert_eq!(files["c_bad.py"]["extraction"]["disposition"], "parse_error");
+        assert_eq!(files["d_mutated.py"]["extraction"]["disposition"], "unread");
+        assert_eq!(files["e_notes.txt"]["language"], Value::Null);
+        assert_eq!(files["e_notes.txt"]["extraction"]["disposition"], "inapplicable");
+        assert_eq!(files["z_capped.rs"]["language"], "rust");
+        assert_eq!(files["z_capped.rs"]["extraction"]["disposition"], "capped");
+
+        // Exact reconciliation invariant across all 6 selected files!
+        let cov = &doc["summary"]["coverage"];
+        let selected = cov["selected_files"].as_u64().expect("selected_files");
+        let sum = cov["admitted_files"].as_u64().expect("admitted_files")
+            + cov["inapplicable_files"].as_u64().expect("inapplicable_files")
+            + cov["unread_files"].as_u64().expect("unread_files")
+            + cov["unsupported_files"].as_u64().expect("unsupported_files")
+            + cov["capped_files"].as_u64().expect("capped_files")
+            + cov["unreliable_files"].as_u64().expect("unreliable_files");
+        assert_eq!(selected, 6);
+        assert_eq!(sum, selected, "every selected file must reconcile to exactly one disposition");
+
+        let unit_names: Vec<&str> = cov["units"]
+            .as_array()
+            .expect("units")
+            .iter()
+            .map(|u| u["unit"].as_str().expect("unit"))
+            .collect();
+        assert_eq!(unit_names, vec!["code-structure", "lines", "code", "words"]);
+    }
+
+    #[test]
+    fn complete_envelope_stream_validation_catches_truncation_missing_summary_and_bad_counts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("a.py"), "def a(): pass\n").expect("a.py");
+        let delivery = crate::query::Delivery::new(CachePolicy::Off, None);
+        let req = crate::query::Request::build(
+            &crate::query::RequestSpec::new(dir.path()),
+            SystemTime::UNIX_EPOCH,
+            &crate::query::AxisNames::FLAGS,
+        )
+        .expect("req");
+        let roots =
+            crate::query::RootsRequest::resolve(&[dir.path().to_path_buf()], req, &delivery)
+                .expect("roots");
+        let capture = prepare_capture(&roots, &delivery).expect("capture");
+        let mut jsonl = Vec::new();
+        capture
+            .write_graph(
+                &GraphExportOptions::metadata().with_schema_version(GraphSchemaVersion::V2),
+                GraphEncoding::JsonLines,
+                &mut jsonl,
+            )
+            .expect("jsonl");
+
+        // Valid baseline passes.
+        assert!(verify_complete_envelope(&jsonl, GraphEncoding::JsonLines).is_ok());
+
+        // Empty stream (e.g. exit 2 before header) is rejected.
+        assert!(verify_complete_envelope(b"", GraphEncoding::JsonLines).is_err());
+        assert!(verify_complete_envelope(b"", GraphEncoding::Document).is_err());
+
+        // Missing terminal summary (truncated before last line) is rejected.
+        let text = std::str::from_utf8(&jsonl).expect("utf8");
+        let line_count = text.lines().count();
+        let mut without_summary = String::new();
+        for line in text.lines().take(line_count - 1) {
+            without_summary.push_str(line);
+            without_summary.push('\n');
+        }
+        assert!(
+            verify_complete_envelope(without_summary.as_bytes(), GraphEncoding::JsonLines).is_err()
+        );
+
+        // Malformed JSONL line is rejected.
+        let mut malformed = without_summary.clone();
+        malformed.push_str("{broken\n");
+        assert!(verify_complete_envelope(malformed.as_bytes(), GraphEncoding::JsonLines).is_err());
+
+        // Tampered node count in summary is rejected.
+        let tampered = text.replacen("\"nodes\": 2", "\"nodes\": 99", 1);
+        assert!(verify_complete_envelope(tampered.as_bytes(), GraphEncoding::JsonLines).is_err());
+    }
+
+    /// Regressions for `A2` (`Times::NONE` sentinel on empty/all-excluded root under `--before`),
+    /// `A4` (combined pruning filter in `measure_subtrees` in both capture->export and
+    /// export->capture directions), and `B3` (`directory_metrics` basis contradiction check).
+    #[test]
+    fn filtered_graph_v2_guards_root_times_none_combined_subtree_exclusions_and_dir_metrics_basis()
+    {
+        let delivery = crate::query::Delivery::new(CachePolicy::Off, None);
+
+        // 1. A2: empty directory under `--before=1970-01-01T00:00:01Z` must select 0 dirs.
+        let empty = tempfile::tempdir().expect("empty");
+        let mut empty_spec = crate::query::RequestSpec::new(empty.path());
+        empty_spec.read.before = Some("1970-01-01T00:00:01Z");
+        let empty_req = crate::query::Request::build(
+            &empty_spec,
+            SystemTime::UNIX_EPOCH,
+            &crate::query::AxisNames::FLAGS,
+        )
+        .expect("empty req");
+        let empty_roots = crate::query::RootsRequest::resolve(
+            &[empty.path().to_path_buf()],
+            empty_req,
+            &delivery,
+        )
+        .expect("empty roots");
+        let empty_cap = prepare_capture(&empty_roots, &delivery).expect("empty cap");
+        let mut empty_bytes = Vec::new();
+        let empty_report = empty_cap
+            .write_graph(&GraphExportOptions::metadata(), GraphEncoding::Document, &mut empty_bytes)
+            .expect("empty write");
+        assert_eq!(empty_report.coverage.selected_dirs, 0);
+        assert_eq!(empty_report.coverage.selected_files, 0);
+
+        // 2. A4: `pkg/vendor/huge.bin` (10,000 B) + `pkg/tiny.py` (10 B).
+        //    Both `capture(exclude=["vendor"]) + export(min_size=1000)` and the symmetric
+        //    `capture(min_size=1000) + export(exclude=["vendor"])` must measure `pkg/` as 10 B
+        //    (< 1000) and NOT emit `pkg/` as selected!
+        let dir = tempfile::tempdir().expect("dir");
+        fs::create_dir_all(dir.path().join("pkg/vendor")).expect("pkg/vendor");
+        fs::write(dir.path().join("pkg/vendor/huge.bin"), vec![b'x'; 10_000]).expect("huge");
+        fs::write(dir.path().join("pkg/tiny.py"), b"0123456789").expect("tiny");
+
+        // Direction 1: capture excludes vendor, export requires min_size=1000 (Subtree basis).
+        let mut cap_excl_spec = crate::query::RequestSpec::new(dir.path());
+        let excl = vec!["vendor".to_owned()];
+        cap_excl_spec.read.exclude = &excl;
+        let cap_excl_req = crate::query::Request::build(
+            &cap_excl_spec,
+            SystemTime::UNIX_EPOCH,
+            &crate::query::AxisNames::FLAGS,
+        )
+        .expect("req1");
+        let cap_excl_roots = crate::query::RootsRequest::resolve(
+            &[dir.path().to_path_buf()],
+            cap_excl_req,
+            &delivery,
+        )
+        .expect("roots1");
+        let cap_excl = prepare_capture(&cap_excl_roots, &delivery).expect("cap1");
+        let exp_min_size = Filter {
+            min_size: Some(1_000),
+            size: crate::query::SizeMetric::Apparent,
+            directory_metrics: crate::query::DirectoryMetricBasis::Subtree,
+            ..Filter::default()
+        };
+        let mut b1 = Vec::new();
+        let r1 = cap_excl
+            .write_graph(
+                &GraphExportOptions::metadata().with_filter(exp_min_size),
+                GraphEncoding::Document,
+                &mut b1,
+            )
+            .expect("write1");
+        assert_eq!(r1.coverage.selected_dirs, 0, "A4 forward: vendor bytes must not count");
+        assert_eq!(r1.coverage.selected_files, 0);
+
+        // Direction 2: capture requires min_size=1000, export excludes vendor.
+        let mut cap_size_spec = crate::query::RequestSpec::new(dir.path());
+        cap_size_spec.read.min_size = Some("1000");
+        cap_size_spec.read.size = Some("apparent");
+        let cap_size_req = crate::query::Request::build(
+            &cap_size_spec,
+            SystemTime::UNIX_EPOCH,
+            &crate::query::AxisNames::FLAGS,
+        )
+        .expect("req2");
+        let cap_size_roots = crate::query::RootsRequest::resolve(
+            &[dir.path().to_path_buf()],
+            cap_size_req,
+            &delivery,
+        )
+        .expect("roots2");
+        let cap_size = prepare_capture(&cap_size_roots, &delivery).expect("cap2");
+        let exp_excl = Filter {
+            exclude: vec![crate::query::Pattern::parse("vendor").expect("vendor")],
+            directory_metrics: crate::query::DirectoryMetricBasis::Subtree,
+            ..Filter::default()
+        };
+        let mut b2 = Vec::new();
+        let r2 = cap_size
+            .write_graph(
+                &GraphExportOptions::metadata().with_filter(exp_excl),
+                GraphEncoding::Document,
+                &mut b2,
+            )
+            .expect("write2");
+        assert_eq!(r2.coverage.selected_dirs, 0, "A4 reverse: vendor bytes must not count");
+        assert_eq!(r2.coverage.selected_files, 0);
+
+        // 3. B3: contradictory `directory_metrics` (`Own` vs `Subtree`) when both capture and
+        //    export constrain size/time and can admit directories is rejected cleanly!
+        let exp_own_size = Filter {
+            min_size: Some(2_000),
+            size: crate::query::SizeMetric::Apparent,
+            directory_metrics: crate::query::DirectoryMetricBasis::Own,
+            ..Filter::default()
+        };
+        let err = GraphExportOptions::metadata()
+            .with_filter(exp_own_size)
+            .validate_for_capture(&cap_size, &StructureRegistry::new())
+            .expect_err("Own vs Subtree directory_metrics contradiction must fail");
+        assert!(err.contains("directory_metrics"), "{err}");
+    }
+
+    /// Regression for `B1`: content-tier I/O failures (mode-000 regular file under
+    /// `include_metrics = true`, whether selected or filtered out) must keep
+    /// `inventory_complete == true` and `unseen_files == 0` while marking
+    /// `inventory.roots[0].status.complete == false` and `summary.complete == false`.
+    #[cfg(unix)]
+    #[test]
+    fn content_tier_read_failure_does_not_corrupt_inventory_complete_or_unseen_files() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        if !crate::test_support::permission_bits_are_enforced() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("dir");
+        let clean = dir.path().join("clean.rs");
+        let secret = dir.path().join("secret.py");
+        fs::write(&clean, "pub fn ok() {}\n").expect("clean");
+        fs::write(&secret, "def hidden(): pass\n").expect("secret");
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+
+        let mut spec = crate::query::RequestSpec::new(dir.path());
+        spec.analyze = Some("metrics");
+        let req = crate::query::Request::build(
+            &spec,
+            SystemTime::UNIX_EPOCH,
+            &crate::query::AxisNames::FLAGS,
+        )
+        .expect("req");
+        let mut delivery = crate::query::Delivery::new(CachePolicy::Off, None);
+        delivery.accept_partial = true;
+        let roots =
+            crate::query::RootsRequest::resolve(&[dir.path().to_path_buf()], req, &delivery)
+                .expect("roots");
+        let cap = prepare_capture(&roots, &delivery).expect("cap");
+
+        // Case 1: both files selected -> inventory_complete == true, unseen_files == 0,
+        //         roots[0].status.complete == false, summary.complete == false.
+        let mut bytes1 = Vec::new();
+        let rep1 = cap
+            .write_graph(
+                &GraphExportOptions::metadata().with_metrics(true),
+                GraphEncoding::Document,
+                &mut bytes1,
+            )
+            .expect("write all");
+        let doc1 = verify_complete_envelope(&bytes1, GraphEncoding::Document).expect("valid");
+        assert!(rep1.status.inventory_complete);
+        assert!(!rep1.status.units_complete);
+        assert!(!rep1.status.is_complete());
+        assert_eq!(doc1["inventory"]["roots"][0]["status"]["complete"], false);
+        assert_eq!(doc1["summary"]["coverage"]["inventory_complete"], true);
+        assert_eq!(doc1["summary"]["coverage"]["unseen_files"], 0);
+        assert_eq!(doc1["summary"]["complete"], false);
+
+        // Case 2: export filter excludes `secret.py` (`include=["*.rs"]`) ->
+        //         inventory_complete == true, unseen_files == 0, yet summary.complete == false
+        //         because roots[0].status.complete == false (`B1`).
+        let only_rs = Filter {
+            include: vec![crate::query::Pattern::parse("*.rs").expect("rs")],
+            ..Filter::default()
+        };
+        let mut bytes2 = Vec::new();
+        let rep2 = cap
+            .write_graph(
+                &GraphExportOptions::metadata().with_metrics(true).with_filter(only_rs),
+                GraphEncoding::Document,
+                &mut bytes2,
+            )
+            .expect("write filtered");
+        let doc2 = verify_complete_envelope(&bytes2, GraphEncoding::Document).expect("valid");
+        assert!(rep2.status.inventory_complete);
+        assert!(!rep2.status.units_complete);
+        assert_eq!(doc2["inventory"]["roots"][0]["status"]["complete"], false);
+        assert_eq!(doc2["summary"]["coverage"]["inventory_complete"], true);
+        assert_eq!(doc2["summary"]["coverage"]["unseen_files"], 0);
+        assert_eq!(doc2["summary"]["complete"], false);
+
+        let _ = fs::set_permissions(&secret, fs::Permissions::from_mode(0o644));
     }
 }

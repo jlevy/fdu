@@ -569,6 +569,10 @@ class GraphExportReport:
     io_error_files: int
     entities: int
     relations: int
+    schema: str = "fdu.graph/1"
+    selected_dirs: int = 0
+    structural_context_dirs: int = 0
+    selected_files: int = 0
 
 
 class TimeBasis(StrEnum):

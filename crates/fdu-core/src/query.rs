@@ -54,6 +54,7 @@ pub use query_selection::{
     SizeMetric, SortKey, SubtreeScope, TimeWindow,
 };
 pub use query_status::{ReportProvenance, StatusIssue, TierProvenance, TierState, TreeStatus};
+pub(crate) use query_subtrees::{SubtreeValues, measure as measure_subtrees};
 #[cfg(test)]
 pub(crate) use query_subtrees::{assert_maintained_activity, assert_same_as_cold_walk};
 pub(crate) use query_values::{

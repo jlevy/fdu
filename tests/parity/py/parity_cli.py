@@ -25,7 +25,7 @@ from __future__ import annotations
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import NoReturn
+from typing import Literal, NoReturn
 
 import fdu
 
@@ -178,6 +178,7 @@ class Args:
         self.gitignore_line_limit: str | None = None
         self.no_gitignore = False
         self.ignored = fdu.IgnoredEntries.INCLUDE
+        self.ignored_explicit = False
         self.include: list[str] = []
         self.exclude: list[str] = []
         self.min_size: str | None = None
@@ -200,8 +201,16 @@ class Args:
         self.views: tuple[fdu.View, ...] | str = ()
         self.words_per_page = 250
         self.analyze = "none"
+        self.analyze_explicit = False
         self.analysis_workers = 0
+        self.analysis_workers_explicit = False
         self.format = fdu.Format.TEXT
+        self.format_explicit = False
+        self.extract: str | None = None
+        self.graph_lang: str | None = None
+        self.graph_metrics = False
+        self.graph_max_file_bytes: int | None = None
+        self.graph_max_files: int | None = None
         self.color = "auto"
         # Accepted for grammar parity only: the shim never draws, and neither does the
         # binary anywhere the parity harness runs it.
@@ -262,6 +271,7 @@ def parse_args(argv: list[str]) -> Args:
             args.no_gitignore = True
         elif flag == "--ignored":
             args.ignored = fdu.IgnoredEntries(take())
+            args.ignored_explicit = True
         elif flag == "--include":
             args.include.append(take())
         elif flag == "--exclude":
@@ -298,14 +308,34 @@ def parse_args(argv: list[str]) -> Args:
             args.words_per_page = int(take())
         elif flag == "--analyze":
             args.analyze = parse_analysis(take())
+            args.analyze_explicit = True
         elif flag == "--workers":
             args.analysis_workers = int(take())
+            args.analysis_workers_explicit = True
         elif flag == "--format":
             args.format = parse_format(take())
+            args.format_explicit = True
         elif flag == "--tree":
             args.format = fdu.Format.TREE
+            args.format_explicit = True
         elif flag == "--long":
             args.format = fdu.Format.LONG
+            args.format_explicit = True
+        elif flag == "--extract":
+            value = take()
+            if value not in ("graph", "metadata-graph"):
+                raise UsageError(
+                    f"invalid value '{value}' for '--extract <KIND>': expected graph or metadata-graph"
+                )
+            args.extract = value
+        elif flag == "--graph-lang":
+            args.graph_lang = take()
+        elif flag == "--graph-metrics":
+            args.graph_metrics = True
+        elif flag == "--graph-max-file-bytes":
+            args.graph_max_file_bytes = int(take())
+        elif flag == "--graph-max-files":
+            args.graph_max_files = int(take())
         elif flag == "--color":
             args.color = take()
         elif flag == "--progress":
@@ -595,6 +625,96 @@ def exit_code(args: Args, status: fdu.Status) -> int:
     return 1
 
 
+def run_graph_extraction(args: Args) -> int:
+    include_structure = args.extract == "graph"
+    if args.format_explicit and args.format not in (fdu.Format.JSON, fdu.Format.JSONL):
+        raise UsageError(f"--extract={args.extract} requires --format=json or --format=jsonl")
+    if not args.graph_metrics:
+        if args.analyze_explicit:
+            raise UsageError(f"--analyze with --extract={args.extract} requires --graph-metrics")
+        if args.analysis_workers_explicit:
+            raise UsageError(f"--workers with --extract={args.extract} requires --graph-metrics")
+    elif args.analyze_explicit and args.analyze.strip().lower() == "none":
+        raise UsageError(
+            "--graph-metrics cannot be combined with --analyze=none; choose lines, code, words, all, or metrics"
+        )
+    if args.extract == "metadata-graph" and (
+        args.graph_lang is not None
+        or args.graph_max_file_bytes is not None
+        or args.graph_max_files is not None
+    ):
+        raise UsageError(
+            "--extract=metadata-graph does not accept --graph-lang or --graph-max-* limit flags"
+        )
+
+    fmt: Literal["json", "jsonl"] = "json" if args.format is fdu.Format.JSON else "jsonl"
+    languages: list[str] | None = None
+    if args.graph_lang is not None:
+        languages = [token.strip() for token in args.graph_lang.split(",") if token.strip()]
+        if not languages:
+            raise UsageError("--graph-lang requires at least one language name")
+    limits: fdu.ExtractionLimits | None = None
+    if include_structure and (
+        args.graph_max_file_bytes is not None or args.graph_max_files is not None
+    ):
+        defaults = fdu.ExtractionLimits()
+        limits = fdu.ExtractionLimits(
+            max_file_bytes=(
+                args.graph_max_file_bytes
+                if args.graph_max_file_bytes is not None
+                else defaults.max_file_bytes
+            ),
+            max_total_files=(
+                args.graph_max_files
+                if args.graph_max_files is not None
+                else defaults.max_total_files
+            ),
+        )
+    filt = fdu.Filter(
+        include=tuple(args.include),
+        exclude=tuple(args.exclude),
+        min_size=args.min_size,
+        max_size=args.max_size,
+        size=args.size,
+        since=args.since,
+        before=args.before,
+        time=args.time,
+        kinds=tuple(args.kinds),
+        ignored=(args.ignored if args.ignored_explicit else None),
+        subtree=(fdu.SubtreeScope.native(args.subtree) if args.subtree is not None else None),
+        directory_metrics=fdu.DirectoryMetricBasis.SUBTREE,
+    )
+    analyze = (
+        ("metrics" if args.analyze.strip().lower() == "none" else args.analyze)
+        if args.graph_metrics
+        else "none"
+    )
+    assert args.root is not None
+    target: str | list[str] = args.roots if len(args.roots) > 1 else args.root
+    prepared = fdu.prepare_graph(
+        target,
+        filter=filt,
+        cache=args.cache,
+        stale_ok=args.stale_ok,
+        cache_dir=args.cache_dir,
+        scan=scan_options(args),
+        analysis=fdu.AnalysisOptions(
+            analyze=analyze,
+            workers=args.analysis_workers if args.graph_metrics else 0,
+        ),
+    )
+    report = prepared.write_graph_to(
+        sys.stdout.buffer,
+        format=fmt,
+        include_structure=include_structure,
+        include_metrics=args.graph_metrics,
+        languages=languages,
+        limits=limits,
+    )
+    sys.stdout.buffer.flush()
+    return 0 if (report.complete or args.allow_partial) else 2
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     try:
@@ -621,6 +741,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.watch:
         one_path_for(args, "--watch")
         return run_watch(args)
+
+    if args.extract is not None:
+        return run_graph_extraction(args)
 
     # fdu.report, not fdu.open().report(): the command line runs one-shot, retaining the
     # least state the request needs, and a session would retain an index and write a

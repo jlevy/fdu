@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -767,20 +769,95 @@ def test_route_diagnostics_open_time_config_and_observation_state(tmp_path: Path
 
 
 def test_route_independent_code_tab_graph_extraction(tmp_path: Path) -> None:
-    """Route 11: Independent Code tab works via `prepare_graph` without requiring `OpenedIndex`."""
+    """Route 11: Independent Code tab via `fdu --capabilities` and single-pass `fdu.graph/2`."""
 
+    (tmp_path / ".gitignore").write_text("ignored/\n", encoding="utf-8")
+    (tmp_path / "ignored").mkdir()
+    (tmp_path / "ignored" / "skip.py").write_text("def skip(): pass\n", encoding="utf-8")
     (tmp_path / "pkg").mkdir()
     (tmp_path / "pkg" / "mod.py").write_text(
         "def greet(name: str) -> str:\n    return name\n", encoding="utf-8"
     )
+    (tmp_path / "pkg" / "Spec.hlean").write_text("def zero : Nat := 0\n", encoding="utf-8")
 
-    prepared = fdu.prepare_graph([tmp_path])
+    # 1. Scan-free CLI capabilities matches Python `fdu.capabilities()`.
+    caps_proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, fdu; sys.argv = sys.argv[1:]; sys.exit(fdu._main())",
+            "fdu",
+            "--capabilities",
+            "--format=json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert caps_proc.returncode == 0, caps_proc.stderr
+    cli_caps = json.loads(caps_proc.stdout)
+    py_caps = fdu.capabilities()
+    assert cli_caps["schema"] == "fdu.capabilities/1"
+    assert cli_caps["schemas"] == py_caps["schemas"]
+    assert cli_caps["structure_dialects"] == py_caps["structure_dialects"]
+    assert "fdu.graph/2" in cli_caps["schemas"]["graph"]
+    assert "lean" in cli_caps["structure_dialects"]
+
+    # 2. Single-pass filtered CLI fdu.graph/2 stream with per-file metrics and cumulative cap.
+    graph_proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, fdu; sys.argv = sys.argv[1:]; sys.exit(fdu._main())",
+            "fdu",
+            str(tmp_path),
+            "--extract=graph",
+            "--graph-metrics",
+            "--ignored=exclude",
+            "--include=*.py",
+            "--include=*.hlean",
+            "--graph-max-files=500",
+            "--format=jsonl",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert graph_proc.returncode == 0, graph_proc.stderr
+    records = [json.loads(line) for line in graph_proc.stdout.splitlines() if line.strip()]
+    assert records[0]["record"] == "header"
+    assert records[0]["schema"] == "fdu.graph/2"
+    assert records[-1]["record"] == "summary"
+    nodes = [r["node"] for r in records if r["record"] == "node"]
+    edges = [r["edge"] for r in records if r["record"] == "edge"]
+    summary = records[-1]["summary"]
+    assert summary["complete"] is True
+    assert summary["nodes"] == len(nodes)
+    assert summary["edges"] == len(edges)
+
+    seen: set[str] = set()
+    for node in nodes:
+        parent = node.get("parent")
+        if parent is not None:
+            assert parent in seen
+        seen.add(node["key"])
+    for edge in edges:
+        assert edge["source"] in seen
+
+    files = {n["portable_path"]: n for n in nodes if n["kind"] == "file"}
+    assert set(files) == {"pkg/mod.py", "pkg/Spec.hlean"}
+    assert files["pkg/mod.py"]["language"] == "python"
+    assert files["pkg/mod.py"]["extraction"]["disposition"] == "admitted"
+    assert files["pkg/mod.py"]["metrics"]["code"]["code_lines"] == 2
+    assert files["pkg/Spec.hlean"]["language"] == "lean"
+    assert files["pkg/Spec.hlean"]["extraction"]["disposition"] == "admitted"
+    assert summary["coverage"]["selected_files"] == 2
+    assert summary["coverage"]["admitted_files"] == 2
+
+    # 3. Python PreparedGraph also works standalone without OpenedIndex.
+    prepared = fdu.prepare_graph([tmp_path], ignored=fdu.IgnoredEntries.EXCLUDE)
     out = tmp_path / "graph.jsonl"
     report = prepared.write_graph(out, format=Format.JSONL, languages=("python",))
+    assert report.schema == "fdu.graph/2"
     assert report.complete is True
     assert report.entities >= 1
-    lines = [
-        json.loads(line) for line in out.read_text(encoding="utf-8").splitlines() if line.strip()
-    ]
-    assert lines[0]["record"] == "header"
-    assert lines[-1]["record"] == "summary"

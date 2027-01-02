@@ -417,24 +417,32 @@ Details and exact fields are in the
 
 `fdu.prepare_graph()` prepares one immutable retained inventory (`PreparedGraph`) over
 one or several disjoint roots, sharing a single `snapshot` identity across ordinary
-reports (`PreparedGraph.report()`) and streaming `fdu.graph/1` exports
-(`PreparedGraph.write_graph()` and `PreparedGraph.write_metadata()`, writing `json` or
-`jsonl`). `write_graph()` extracts declarations and written relationships in-process for
-Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4 with optional `languages`
-filtering and `ExtractionLimits` bounds, returning a `GraphExportReport`.
+reports (`PreparedGraph.report()`) and streaming `fdu.graph/1` or negotiated
+`fdu.graph/2` exports to files (`PreparedGraph.write_graph()`,
+`PreparedGraph.write_metadata()`) or borrowed `BinaryWritable` sinks
+(`PreparedGraph.write_graph_to()`, `PreparedGraph.write_metadata_to()`), writing `json`
+or `jsonl`. `write_graph()` / `write_graph_to()` extract declarations and written
+relationships in-process for Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4
+with optional `languages`, narrow-only `filter`, single-pass `include_metrics`, and
+`ExtractionLimits` bounds, returning a `GraphExportReport`. Call `fdu.capabilities()`
+for the scan-free `fdu.capabilities/1` descriptor matching
+`fdu --capabilities --format=json`.
 
 ```python
+import io
 from pathlib import Path
 
 import fdu
 
-graph = fdu.prepare_graph(Path("."))
+graph = fdu.prepare_graph(Path("."), ignored=fdu.IgnoredEntries.EXCLUDE)
 report = graph.write_graph(
     Path("graph.jsonl"),
     format=fdu.Format.JSONL,
     languages=("python", "rust"),
 )
-print(report.complete, report.admitted_files, report.entities)
+buf = io.BytesIO()
+streamed = graph.write_graph_to(buf, format=fdu.Format.JSONL, languages=("python",))
+print(report.complete, report.admitted_files, report.entities, streamed.schema)
 ```
 
 See the

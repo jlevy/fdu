@@ -16,6 +16,7 @@ TYPE_CHECKING = False
 
 if TYPE_CHECKING:
     from ._api import (
+        BinaryWritable,
         FduError,
         FilesystemError,
         Index,
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
         cache_directory,
         cache_path,
         cache_status,
+        capabilities,
         clear_all_caches,
         clear_cache,
         clear_snapshot,
@@ -158,6 +160,7 @@ else:
     # `_models` value type; tests/test_startup.py holds this set to the imports above.
     _API_NAMES = frozenset(
         {
+            "BinaryWritable",
             "FduError",
             "FilesystemError",
             "Index",
@@ -168,6 +171,7 @@ else:
             "cache_directory",
             "cache_path",
             "cache_status",
+            "capabilities",
             "clear_all_caches",
             "clear_cache",
             "clear_snapshot",
@@ -222,6 +226,7 @@ __all__ = [
     "AnalysisMetadata",
     "AnalysisOptions",
     "Analyzer",
+    "BinaryWritable",
     "Bound",
     "CachePolicy",
     "CacheScope",
@@ -336,6 +341,7 @@ __all__ = [
     "cache_directory",
     "cache_path",
     "cache_status",
+    "capabilities",
     "clear_all_caches",
     "clear_cache",
     "clear_snapshot",

@@ -7,10 +7,11 @@ Both views share one prepared capture and `snapshot` token, so a consumer can jo
 declarations and edges to report rows without reconstructing paths or reading different
 filesystem states.
 
-fdu 0.8.0 ships language-extensible, in-process batch graph extraction across all three
+fdu ships language-extensible, in-process batch graph extraction across all three
 surfaces (`fdu --extract=graph`, Python `fdu.prepare_graph()`, and Rust
-`prepare_capture` and `PreparedCapture::write_graph`) in the `fdu.graph/1` JSON and JSON
-Lines format.
+`prepare_capture` and `PreparedCapture::write_graph`) in `fdu.graph/1` (unfiltered
+all-retained) and negotiated `fdu.graph/2` (filtered or single-pass metric-enriched)
+JSON and JSON Lines formats.
 
 ## Supported Languages and Architecture
 
@@ -45,6 +46,12 @@ fdu --extract=graph ./src > graph.jsonl
 # Emit a standalone JSON document for specific dialects only (`jsx`/`tsx` are separate from `javascript`/`typescript`)
 fdu --extract=graph --graph-lang=python,typescript,tsx,rust --format=json ./src > graph.json
 
+# Single-pass filtered fdu.graph/2 with per-file metrics and cumulative file limit
+fdu --extract=graph --graph-metrics --ignored=exclude --subtree=src --graph-max-files=5000 ./repo > graph-v2.jsonl
+
+# Discover schemas, build features, dialects, and default extraction limits without scanning
+fdu --capabilities --format=json
+
 # Export directory and regular-file metadata only (reads no file contents)
 fdu --extract=metadata-graph ./src > inventory.jsonl
 ```
@@ -55,27 +62,39 @@ are distinct dialects, filtering to `--graph-lang=typescript` leaves `.tsx` file
 inapplicable unless `tsx` is also named.
 
 Optional protective bounds use engine-owned defaults (`--graph-max-file-bytes`, default
-4 MiB per file). Every stream ends with a terminal `summary` record reporting exact
-`nodes`, `edges`, and per-file `coverage` (`admitted_files`, `inapplicable_files`,
-`unsupported_files`, `capped_files`, `unreliable_files`, `unread_files`,
-`truncated_files`, `inventory_complete`, `controls_complete`, `unseen_files`, `units`,
-and `links`). Wire `unreliable_files` and `unread_files` correspond to
-`parse_error_files` and `io_error_files` on Rust `StructureCoverage` and Python
-`GraphExportReport`.
+4 MiB per file; `--graph-max-files`, default 100,000 files; full per-file and cumulative
+`ExtractionLimits` are also configurable from Rust and Python).
+Every stream ends with a terminal `summary` record reporting exact `nodes`, `edges`, and
+per-file `coverage` (`admitted_files`, `inapplicable_files`, `unsupported_files`,
+`capped_files`, `unreliable_files`, `unread_files`, `truncated_files`,
+`inventory_complete`, `controls_complete`, `unseen_files`, `units`, and `links`; plus
+`selected_dirs`, `structural_context_dirs`, and `selected_files` on `fdu.graph/2`). Wire
+`unreliable_files` and `unread_files` correspond to `parse_error_files` and
+`io_error_files` on Rust `StructureCoverage` and Python `GraphExportReport`.
 
 ### Python
 
 ```python
+import io
 import fdu
 
-prepared = fdu.prepare_graph("./src")
+prepared = fdu.prepare_graph(
+    "./repo",
+    ignored=fdu.IgnoredEntries.EXCLUDE,
+    analysis=fdu.AnalysisOptions(analyze="metrics"),
+)
 report = prepared.report()  # ordinary report sharing prepared.snapshot
-summary = prepared.write_graph("graph.jsonl")  # all supported languages
+summary = prepared.write_graph("graph.jsonl", include_metrics=True)  # negotiated fdu.graph/2
 filtered = prepared.write_graph(
     "rust-lean.json",
     format=fdu.Format.JSON,
     languages=("rust", "lean"),
+    filter=fdu.Filter(include=("*.rs", "*.lean")),
 )
+
+# Stream directly to any BinaryWritable sink (BytesIO, pipe, socket) without a staging file
+buf = io.BytesIO()
+stream_summary = prepared.write_graph_to(buf, format=fdu.Format.JSONL, include_metrics=True)
 ```
 
 ### Rust
@@ -85,14 +104,20 @@ use fdu_core::graph::{GraphEncoding, GraphExportOptions};
 
 // Enable `fdu-core`'s optional `structure` build feature for `StructureRegistry::builtin()`
 // (or pass a custom `StructureRegistry` with `write_graph_with_registry`).
-let report = capture.write_graph(&GraphExportOptions::structure(), GraphEncoding::JsonLines, &mut out)?;
+let report = capture.write_graph(
+    &GraphExportOptions::structure().with_metrics(true),
+    GraphEncoding::JsonLines,
+    &mut out,
+)?;
 ```
 
 ## Remaining Roadmap
 
-Structure sidecar caching, `--analyze=graph` and `--view=graph,symbols,imports`,
-cross-file import resolution, and compact columnar or adapter exports build additively
-on this same `StructureRegistry` in subsequent releases; see the
+Opt-in `ContentUnit::Structure` sidecar caching (deferred to `0.9.x` pending measured
+warm-parse vs decode/RSS benchmarks), `--analyze=graph` and
+`--view=graph,symbols,imports`, cross-file import resolution, and compact columnar or
+adapter exports build additively on this same `StructureRegistry` in subsequent
+releases; see the
 [code structure plan](../specs/active/plan-2026-11-30-fdu-code-structure-scanners.md).
 
 <!-- This document follows common-doc-guidelines.md.

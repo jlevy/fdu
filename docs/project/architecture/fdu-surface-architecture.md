@@ -272,7 +272,8 @@ identifier lives in
 | `fdu.report/15` | A report over one root or several, including `section_versions`, its request, status, per-tier provenance, honest `symlinks`/`others`/`incomplete_dirs`/`children_complete` roll-ups, canonical `portable_path`, and any requested metric units, which list rows and tree nodes carry as measure objects per population; over several roots, `roots` beside a null `root`, a tree `total` and `trees`, and a `root` position on rows, errors, and refusals | `REPORT_SCHEMA` |
 | `fdu.stream/3` | A watch run’s `change` record, with `op` of `upsert`, `remove`, or `invalidate`: one per applied change under the `files` view, and every invalidation | `STREAM_SCHEMA` |
 | `fdu.cache/4` | Cache status, a fact about the cache directory rather than about a tree, with the identity of every tier each store holds and one `content` entry per analyzer unit’s sidecar | `CACHE_SCHEMA` |
-| `fdu.graph/1` | Language-extensible batch metadata and code-structure graph exports (Python, JavaScript/JSX, TypeScript/TSX, Rust, Lean 4) from a prepared capture, as JSON or JSON Lines. [Graph extraction](../guides/graph-extraction.md) | `GRAPH_SCHEMA` |
+| `fdu.graph/1` / `fdu.graph/2` | Language-extensible batch metadata and code-structure graph exports (Python, JavaScript/JSX, TypeScript/TSX, Rust, Lean 4) from a prepared capture, as JSON or JSON Lines; unfiltered exports emit `fdu.graph/1`, while filtered or single-pass metric-enriched exports negotiate `fdu.graph/2`. [Graph extraction](../guides/graph-extraction.md) | `GRAPH_SCHEMA`, `GRAPH_SCHEMA_V2` |
+| `fdu.capabilities/1` | Scan-free machine-readable engine capability descriptor (`fdu --capabilities --format json\|yaml`, Python `fdu.capabilities()`) declaring supported schemas, build features, graph modes and dialects, core vocabularies, and default extraction limits | `CAPABILITIES_SCHEMA` |
 
 Each schema family versions independently.
 
@@ -340,8 +341,9 @@ invalidate continuations.
 
 Use the Graph API (`fdu.prepare_graph()` / `PreparedGraph`) when a batch consumer needs
 one immutable `snapshot` identity shared across an ordinary report (`report()`) and
-streaming `fdu.graph/1` metadata (`write_metadata()`) or multi-language code-structure
-(`write_graph()`) exports over one or several disjoint roots.
+streaming `fdu.graph/1` or negotiated `fdu.graph/2` metadata (`write_metadata()`,
+`write_metadata_to()`) or multi-language code-structure (`write_graph()`,
+`write_graph_to()`) exports over one or several disjoint roots.
 
 Application versus script and summary versus detail do not by themselves select an API.
 All four entry-point groups provide useful current contracts; no deprecation is

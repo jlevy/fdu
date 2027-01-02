@@ -1642,6 +1642,12 @@ FAIL [ROOT]/tests/parity/.corpus/cli-content.tryscript.md
 -tip: show it: --view families
 +tip: show it: view families
   ✓ Quiet Keeps Results and Errors
+PASS [ROOT]/tests/parity/.corpus/cli-graph.tryscript.md
+  ✓ Unfiltered Metadata Graph Uses Schema v1
+  ✓ Filtered Structure Graph Negotiates Schema v2 With Context Dirs
+  ✓ Single-Pass Graph Metrics Stream Enriched JSONL
+  ✓ Cumulative File Limit Exits Partial When Files Are Capped
+  ✓ Allow-Partial Accepts Capped Graph Export With Exit Zero
 FAIL [ROOT]/tests/parity/.corpus/cli-human.tryscript.md
   ✗ A Full Tree Has Stable Sizes, Ordering, Bars, and Indentation
 @@ -1,11 +1,11 @@
@@ -1948,7 +1954,7 @@ PASS [ROOT]/tests/parity/.corpus/cli-row-measures.tryscript.md
 FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
   ✗ The Guide Is Reachable Without a Root
     Expected exit code 0, got 2
-@@ -1,362 +1,1 @@
+@@ -1,373 +1,1 @@
 -fdu — a fast du replacement, with .gitignore-aware sizes and code and
 -document counts, for the command line, Python, and Rust.
 -
@@ -2214,21 +2220,31 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -GRAPH EXTRACTION
 -  --extract=graph streams the retained path graph plus in-process code-structure
 -  entities and written relationships (imports, inherits, implements) in fdu.graph/1
--  format for Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4.
+-  (unfiltered) or fdu.graph/2 (filtered or with --graph-metrics) for Python,
+-  JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4.
 -  --extract=metadata-graph emits directory and file metadata only, reading no
 -  source bodies, and works even when built without the `structure` build feature.
 -
 -    fdu . --extract=graph --format=jsonl
+-    fdu . --extract=graph --ignored=exclude --include='*.py' --format=jsonl
+-    fdu . --extract=graph --graph-metrics --ignored=exclude --format=jsonl
 -    fdu . --extract=graph --graph-lang=python,typescript,rust --format=json
 -    fdu . --extract=metadata-graph --format=json
+-    fdu --capabilities --format=json
 -
 -  --graph-lang accepts a comma-separated list of dialects (python, javascript,
 -  jsx, typescript, tsx, rust, lean) or aliases (py, js, ts, rs, lean4).
--  --graph-max-file-bytes overrides the per-file source byte cap (default 4 MiB).
--  --format accepts jsonl (default) or json. Scope, cache, --allow-partial,
--  --color, and --quiet apply; view, selection, --analyze, and --watch flags are
--  refused. Check terminal summary.complete and summary.coverage before trusting
--  totals; incomplete exports exit 2 unless --allow-partial is set.
+-  --graph-metrics emits fdu.graph/2 with per-file metrics, classification,
+-  detected dialect, and extraction disposition in one pass (defaults to
+-  --analyze=metrics unless --analyze selects lines, code, or words).
+-  --graph-max-file-bytes and --graph-max-files bound extraction admission.
+-  --format accepts jsonl (default) or json. Scope, selection filters, --ignored,
+-  cache, --allow-partial, --color, and --quiet apply; view, display-bound, and --watch flags are
+-  refused (--analyze requires --graph-metrics). Check terminal summary.complete
+-  and summary.coverage before trusting totals; incomplete exports exit 2 unless
+-  --allow-partial is set.
+-  `fdu --capabilities --format=json` prints supported schemas, build features,
+-  dialects, and limits without scanning any path.
 -
 -CACHE BEHAVIOR
 -  --cache=auto, the default, uses the cache only where the kind of run gains from
@@ -2272,7 +2288,8 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -OUTPUT AND AUTOMATION
 -  Every machine report uses fdu.report/15 (with a per-section `section_versions`
 -  map alongside `schema`); watch changes use fdu.stream/3;
--  graph exports use fdu.graph/1.
+-  graph exports use fdu.graph/1 (or negotiated fdu.graph/2); capabilities use
+-  fdu.capabilities/1.
 -  A Files watch emits an initial ordinary report, then change records;
 -  aggregate views repaint reports. An invalidate change requires rebuilding
 -  or resynchronizing the inventory, not continuing from incomplete state.

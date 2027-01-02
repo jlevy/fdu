@@ -42,6 +42,7 @@
 
 pub mod admission;
 pub mod cache;
+pub mod capabilities;
 pub mod capacity;
 pub mod classify;
 pub mod content;
@@ -89,6 +90,9 @@ pub use crate::cache::{
     CachePaths, CacheScope, CacheState, CacheStatus, ClearSummary, ContentInfo, ContentState,
     ContentStatus, LeftoverKind, SidecarUnit, SnapshotClear, SnapshotInfo, StaleReason,
     cache_status, clear_all_caches, clear_cache, clear_snapshot, list_caches,
+};
+pub use crate::capabilities::{
+    BuildFeatureCapabilities, CAPABILITIES_SCHEMA, Capabilities, SchemaCapabilities,
 };
 pub use crate::capacity::{CapacityObservation, ObservedVolume, VolumeCapacity, observe_capacity};
 pub use crate::control::{

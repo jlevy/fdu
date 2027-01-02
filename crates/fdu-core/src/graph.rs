@@ -11,13 +11,19 @@ pub(crate) mod graph_writer;
 
 pub use graph_capture_token::CaptureToken;
 pub use graph_structure_export::{GraphExportOptions, GraphExportReport, StructureCoverage};
-pub use graph_writer::{GRAPH_SCHEMA, GraphEncoding, GraphWriteStatus};
+pub use graph_writer::{
+    GRAPH_SCHEMA, GRAPH_SCHEMA_V2, GraphEncoding, GraphSchemaVersion, GraphWriteStatus,
+};
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::path_identity::{native_root_identity, push_tagged_os_identity};
-use crate::query::NamedRoot;
-use crate::{Attrs, EntryId, EntryKind, Index, PreparedCapture};
+use crate::query::{
+    Candidate, CompiledFilter, DirectoryMetricBasis, Filter, FilterEvaluationMode, IgnoredEntries,
+    NameIdentity, NamedRoot, SubtreeValues, measure_subtrees,
+};
+use crate::{Attrs, EntryId, EntryKind, Index, PreparedCapture, Times};
 
 /// One root in a capture's canonical graph manifest.
 #[derive(Debug)]
@@ -59,6 +65,28 @@ pub struct InventoryEntry<'visit> {
     pub attrs: &'visit Attrs,
 }
 
+/// A borrowed directory or regular file emitted during filtered graph traversal.
+///
+/// Ancestor directories needed solely for parent-chain integrity carry `selected == false`
+/// and `structural_context == true`, while directly admitted directories and regular files
+/// carry `selected == true` and `structural_context == false`.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct FilteredInventoryEntry<'visit> {
+    /// Underlying borrowed inventory entry.
+    pub entry: InventoryEntry<'visit>,
+    /// True when this entry itself satisfied every active filter predicate.
+    pub selected: bool,
+    /// True when this directory was emitted solely as an ancestor of a selected descendant.
+    pub structural_context: bool,
+}
+
+/// One pending un-emitted ancestor directory held on the O(depth) traversal stack.
+struct PendingAncestor<'a> {
+    id: EntryId,
+    path: PathBuf,
+    attrs: &'a Attrs,
+}
 impl InventoryEntry<'_> {
     /// Lossless path key using the report's path encoding, without normalization.
     pub fn key(&self) -> String {
@@ -163,6 +191,305 @@ impl<'capture> GraphInventory<'capture> {
         }
         Ok(())
     }
+
+    /// Visit directories and regular files admitted by `filter`, pruning excluded and
+    /// out-of-scope subtrees before descending and emitting structural ancestor directories
+    /// lazily only when a selected descendant exists beneath them.
+    ///
+    /// # Errors
+    /// Stops immediately at the first visitor error and returns that error unchanged.
+    pub fn visit_filtered<E>(
+        &self,
+        filter: &CompiledFilter,
+        visitor: impl FnMut(FilteredInventoryEntry<'_>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.visit_with_filters(std::slice::from_ref(filter), visitor)
+    }
+
+    /// Visit entries admitted by every compiled filter in `filters` (logical intersection,
+    /// enforcing narrow-only export filters over a capture filter), maintaining depth-first
+    /// pre-order and O(depth) lazy ancestor emission.
+    pub(crate) fn visit_with_filters<E>(
+        &self,
+        filters: &[CompiledFilter],
+        mut visitor: impl FnMut(FilteredInventoryEntry<'_>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if filters.iter().all(CompiledFilter::is_unfiltered) {
+            return self.visit(|entry| {
+                visitor(FilteredInventoryEntry { entry, selected: true, structural_context: false })
+            });
+        }
+
+        for root in &self.roots {
+            let index = root.index;
+            let registry = index.types();
+
+            // Precompute ONE shared subtree directory metric map using the combined
+            // effective `ignored` mode and union of `exclude` globs across all active
+            // filters whenever any filter constrains directory size or time under
+            // `DirectoryMetricBasis::Subtree` (`A4`, both capture->export and export->capture).
+            let any_needs_dir_metrics = filters.iter().any(|compiled| {
+                let f = compiled.filter();
+                let admits_dirs = f.kinds.is_empty() || f.kinds.contains(&EntryKind::Dir);
+                let file_only_pred = !f.names.is_empty()
+                    || !f.kind_ids.is_empty()
+                    || !f.family_ids.is_empty()
+                    || !f.group_ids.is_empty();
+                compiled.directory_metrics() == DirectoryMetricBasis::Subtree
+                    && admits_dirs
+                    && !file_only_pred
+                    && (f.min_size.is_some() || f.max_size.is_some() || !f.window.is_unbounded())
+            });
+            let measured: Option<BTreeMap<EntryId, SubtreeValues>> =
+                any_needs_dir_metrics.then(|| {
+                    let ignored = filters
+                        .iter()
+                        .map(|c| c.filter().ignored)
+                        .find(|&m| m != IgnoredEntries::Include)
+                        .unwrap_or(IgnoredEntries::Include);
+                    let mut exclude = Vec::new();
+                    for compiled in filters {
+                        for pat in &compiled.filter().exclude {
+                            if !exclude.contains(pat) {
+                                exclude.push(pat.clone());
+                            }
+                        }
+                    }
+                    let combined = Filter { ignored, exclude, ..Filter::default() };
+                    let combined_compiled = combined
+                        .compile(
+                            FilterEvaluationMode::Report,
+                            index.observes_controls(),
+                            registry,
+                            NameIdentity::Native,
+                        )
+                        .expect("combined pruning filter of validated filters compiles cleanly");
+                    measure_subtrees(
+                        index.view(),
+                        &combined_compiled,
+                        NameIdentity::Native,
+                        (EntryId::ROOT, PathBuf::new()),
+                    )
+                });
+
+            let mut path = PathBuf::new();
+            let mut pending_ancestors: Vec<PendingAncestor<'_>> = Vec::new();
+            let root_attrs = index.attrs_of(EntryId::ROOT).expect("captured root");
+            let root_selected = entry_admitted_by_all(
+                index,
+                registry,
+                filters,
+                measured.as_ref(),
+                EntryId::ROOT,
+                &path,
+                EntryKind::Dir,
+                root_attrs,
+            );
+
+            if root_selected {
+                visitor(FilteredInventoryEntry {
+                    entry: InventoryEntry {
+                        root,
+                        id: EntryId::ROOT,
+                        kind: EntryKind::Dir,
+                        path: &path,
+                        attrs: root_attrs,
+                    },
+                    selected: true,
+                    structural_context: false,
+                })?;
+            } else {
+                pending_ancestors.push(PendingAncestor {
+                    id: EntryId::ROOT,
+                    path: PathBuf::new(),
+                    attrs: root_attrs,
+                });
+            }
+
+            let mut frames =
+                vec![(index.children_of(EntryId::ROOT).expect("captured root"), !root_selected)];
+
+            while let Some((frame, pending_pushed)) = frames.last_mut() {
+                let Some((name, id)) = frame.next() else {
+                    let was_pending = *pending_pushed;
+                    frames.pop();
+                    if was_pending && pending_ancestors.last().is_some_and(|a| a.path == path) {
+                        pending_ancestors.pop();
+                    }
+                    path.pop();
+                    continue;
+                };
+                let kind = index.kind_of(id).expect("captured child");
+                if !matches!(kind, EntryKind::Dir | EntryKind::File) {
+                    continue;
+                }
+                path.push(name);
+                let attrs = index.attrs_of(id).expect("captured child");
+
+                if kind == EntryKind::Dir {
+                    if directory_pruned_by_any(index, filters, id, &path, name) {
+                        path.pop();
+                        continue;
+                    }
+                    let selected = entry_admitted_by_all(
+                        index,
+                        registry,
+                        filters,
+                        measured.as_ref(),
+                        id,
+                        &path,
+                        EntryKind::Dir,
+                        attrs,
+                    );
+                    if selected {
+                        flush_pending_ancestors(root, &mut pending_ancestors, &mut visitor)?;
+                        visitor(FilteredInventoryEntry {
+                            entry: InventoryEntry {
+                                root,
+                                id,
+                                kind: EntryKind::Dir,
+                                path: &path,
+                                attrs,
+                            },
+                            selected: true,
+                            structural_context: false,
+                        })?;
+                    } else {
+                        pending_ancestors.push(PendingAncestor { id, path: path.clone(), attrs });
+                    }
+                    frames.push((index.children_of(id).expect("captured directory"), !selected));
+                } else {
+                    let selected = entry_admitted_by_all(
+                        index,
+                        registry,
+                        filters,
+                        measured.as_ref(),
+                        id,
+                        &path,
+                        EntryKind::File,
+                        attrs,
+                    );
+                    if selected {
+                        flush_pending_ancestors(root, &mut pending_ancestors, &mut visitor)?;
+                        visitor(FilteredInventoryEntry {
+                            entry: InventoryEntry {
+                                root,
+                                id,
+                                kind: EntryKind::File,
+                                path: &path,
+                                attrs,
+                            },
+                            selected: true,
+                            structural_context: false,
+                        })?;
+                    }
+                    path.pop();
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn flush_pending_ancestors<'capture, E>(
+    root: &InventoryRoot<'capture>,
+    pending: &mut Vec<PendingAncestor<'capture>>,
+    visitor: &mut impl FnMut(FilteredInventoryEntry<'_>) -> Result<(), E>,
+) -> Result<(), E> {
+    for ancestor in pending.drain(..) {
+        visitor(FilteredInventoryEntry {
+            entry: InventoryEntry {
+                root,
+                id: ancestor.id,
+                kind: EntryKind::Dir,
+                path: &ancestor.path,
+                attrs: ancestor.attrs,
+            },
+            selected: false,
+            structural_context: true,
+        })?;
+    }
+    Ok(())
+}
+
+fn directory_pruned_by_any(
+    index: &Index,
+    filters: &[CompiledFilter],
+    id: EntryId,
+    path: &Path,
+    name: &std::ffi::OsStr,
+) -> bool {
+    let name_lossy = name.to_string_lossy();
+    let classification = index.view().ignored_classification_of(path, id);
+
+    for compiled in filters {
+        if compiled.filter().ignored == IgnoredEntries::Exclude && classification == Some(true) {
+            return true;
+        }
+        if compiled.prunes_ancestor_by_exclude(path, &name_lossy) {
+            return true;
+        }
+        if let Some(sub_native) = compiled.subtree_native()
+            && !sub_native.as_os_str().is_empty()
+            && !path.starts_with(sub_native)
+            && !sub_native.starts_with(path)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn entry_admitted_by_all(
+    index: &Index,
+    registry: &crate::classify::TypeRegistry,
+    filters: &[CompiledFilter],
+    measured: Option<&BTreeMap<EntryId, SubtreeValues>>,
+    id: EntryId,
+    path: &Path,
+    kind: EntryKind,
+    attrs: &Attrs,
+) -> bool {
+    let classification = index.view().ignored_classification_of(path, id);
+    let native_name = path.file_name();
+    let name_lossy = native_name.unwrap_or_default().to_string_lossy();
+
+    for compiled in filters {
+        let ignored_mode = compiled.filter().ignored;
+        // Refused/incomplete controls produce `classification == None`; under `Exclude` or
+        // `Only`, unknown ignore status is never falsely admitted (matching query_subtrees).
+        if ignored_mode != IgnoredEntries::Include && classification.is_none() {
+            return false;
+        }
+        let ignored = classification.unwrap_or(false);
+        let (bytes, allocated, times) = if kind == EntryKind::Dir
+            && compiled.directory_metrics() == DirectoryMetricBasis::Subtree
+        {
+            if let Some(values) = measured.and_then(|map| map.get(&id)) {
+                // Guard both incomplete subtrees and the `Times::NONE` sentinel (which
+                // occurs on empty/all-excluded roots because `EntryId::ROOT`'s own mtime is
+                // not counted, `A2`).
+                if (!values.complete || values.times == Times::NONE)
+                    && !compiled.filter().window.is_unbounded()
+                {
+                    return false;
+                }
+                let times = if values.complete { values.times } else { Times::NONE };
+                (values.bytes, values.allocated, times)
+            } else {
+                (attrs.size, attrs.allocated, attrs.times())
+            }
+        } else {
+            (attrs.size, attrs.allocated, attrs.times())
+        };
+        let candidate =
+            Candidate { relative: path, name: &name_lossy, kind, bytes, allocated, times, ignored };
+        if !compiled.admits_with_native_name(&candidate, native_name, registry) {
+            return false;
+        }
+    }
+    true
 }
 
 pub(crate) fn push_path_key(out: &mut String, root: &str, kind: EntryKind, path: &Path) {
