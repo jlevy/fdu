@@ -44,8 +44,11 @@ Content analysis does not select another schema.
 them or a content view implied them, so `--view=code` and `--analyze=code` serialize one
 request; `analysis.analyze` and the content sidecar identity follow it.
 `request.views` and `request.omitted_views` are the views shown and the ones `full` had
-to drop. `request.time` names the one clock every time in the report reads: `changed`,
-the default, the newer of modification and status change, or `modified`. `selected` and
+to drop. `request.extension_level` records the `extensions` granularity (`raw`,
+`logical`, or `canonical`), and `request.include_ignored_from` records whether list and
+tree rows emit opt-in `ignored_from` ancestor depth.
+`request.time` names the one clock every time in the report reads: `changed`, the
+default, the newer of modification and status change, or `modified`. `selected` and
 `scanned` are on every report, each `{files, dirs, bytes, allocated}` over every root:
 `selected` is what a summary of the same selection reports, the files the selection
 admits or covers, and `scanned` is everything the scan retained.
@@ -119,7 +122,7 @@ projection as a `tree` object, so inspect the payload key as well as `view`.
 | `mtime_ns` | Modification time in signed epoch nanoseconds, whatever the report’s clock; a directory uses the newest of the entries `time_ns` counts |
 | `changed_ns` | Change time, the newer of modification and status change, in signed epoch nanoseconds, whatever the report’s clock; a directory uses the newest of the entries `time_ns` counts; null for any other entry whose status change was not observed, as in a watch record |
 | `ignored` | Boolean classification, or null when rules were unobserved or governing classification is unknown |
-| `ignored_from` | Present when requested (`--ignored-from` / `include_ignored_from=True`): `"unknown"`, `"not_ignored"`, or 0-based depth of the first effectively ignored component |
+| `ignored_from` | Present when requested (`include_ignored_from=True` in Rust/Python): `"unknown"`, `"not_ignored"`, or 0-based depth of the first effectively ignored component |
 | `sort_value` | Value of the requested content sort metric, or null when absent/unavailable |
 | `classification` | For a regular file: stable file type, family, detection source/confidence, and generated/vendor/documentation flags; null for other kinds |
 | `metrics` | Present when the request enabled content analysis: a measure object per population ([below](#row-measures)); null for a symlink or other entry |
@@ -310,13 +313,18 @@ same schema, with these differences; a report over one root has none of them.
   `roots[root].path` joined with `path` names the entry, and an absolute label never
   makes a relative path absolute.
 - A tree section has `tree: null`, then `total`, then `trees`. `total` is the merged
-  root row: the tree node fields from `bytes` through `time_at`, with no `name`, `path`,
-  or `kind`, since no entry is the total; it is null when the row limit is zero.
+  root row: the tree node fields from `bytes` through `time_at` (including `symlinks`,
+  `others`, `incomplete_dirs`, and `children_complete`), with no `name`, `path`, or
+  `kind`, since no entry is the total; it is null when the row limit is zero.
   Its `time_ns` is the newest of the roots’ and `complete` holds when every root is.
   `trees` holds, in display order, `{root, tree, remainder}` for each root the row limit
   kept: `tree` is that root’s ordinary tree, its root node named by the label with an
   empty `path`, and `remainder` what its own bounds hid.
   The section’s `omissions` and `remainder` describe the root rows the row limit cut.
+- A `summary` section emits `files`, `dirs`, `symlinks`, `others`, `incomplete_dirs`,
+  `children_complete`, `bytes`, `allocated`, `ignored`, and `newest_file_time_ns`.
+- An `extensions` section emits `level` (`raw`, `logical`, or `canonical`) beside
+  `extensions`, `bound`, and `share_omitted`.
 - Every share and bound is over the union: a row’s share is of `total`, and the row
   limit counts the total as the first row.
 

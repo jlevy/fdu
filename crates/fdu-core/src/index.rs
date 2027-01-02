@@ -55,7 +55,7 @@ use crate::engine_contract::{
     IndexState, InvalidateReason, Issue, IssueKind, LifecyclePhase, MAX_ANCESTOR_PATHS,
     MAX_CHANGED_PATHS, MAX_REMOVED_SUBTREES, MAX_RETAINED_ISSUES, Observation, ObservationOp,
     ObservationState, Op, PathExpectation, PathState, PortablePath, Provenance, ScanScope, Source,
-    StateTransition, Status, Times, Work, insert_collapsed_removed_subtree, is_covered_by_removed,
+    StateTransition, Status, Times, Work, insert_collapsed_removed_subtree,
     prune_covered_by_prefix,
 };
 
@@ -2653,6 +2653,14 @@ pub(crate) struct DiscoveryCommit {
     pub(crate) transition: Option<DiscoveryTransition>,
 }
 
+/// Single-pass root-to-leaf lookup outcome (`C4`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LookupOutcome {
+    Present(EntryId),
+    KnownAbsent,
+    Unknown,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum DiscoveryTransition {
     Begin,
@@ -4583,6 +4591,7 @@ impl Index {
                                 self.state.observation,
                                 ObservationState::Unavailable { .. }
                             ) {
+                                self.mark_root_at_least_stale();
                                 Freshness::Stale
                             } else {
                                 Freshness::Fresh
@@ -4623,6 +4632,13 @@ impl Index {
                         self.state.phase = LifecyclePhase::Stopped;
                         if self.state.coverage != Coverage::Complete {
                             self.state.coverage = Coverage::Partial(CoverageReason::Cancelled);
+                        }
+                        if matches!(
+                            self.state.observation,
+                            ObservationState::Starting | ObservationState::Active
+                        ) {
+                            self.state.observation =
+                                ObservationState::Unavailable { reason: IssueKind::ObservationGap };
                         }
                     }
                     DiscoveryTransition::Failed(issue) => {
@@ -4691,11 +4707,10 @@ impl Index {
                     }
                 }
                 ObservationTransition::Unavailable(issue) => {
-                    if self.state.phase == LifecyclePhase::Stopped
-                        && self.state.observation == ObservationState::Disabled
+                    if matches!(self.state.phase, LifecyclePhase::Stopped | LifecyclePhase::Failed)
                     {
-                        // A terminal stopped root that never requested observation ignores
-                        // late observer degradation.
+                        // Terminal roots keep their terminal ObservationState reason,
+                        // Freshness, and issue set immutable against late watch exits (`B5`).
                     } else {
                         if matches!(
                             self.state.phase,
@@ -4705,22 +4720,17 @@ impl Index {
                         }
                         self.state.observation =
                             ObservationState::Unavailable { reason: issue.kind };
-                        if !matches!(
-                            self.state.phase,
-                            LifecyclePhase::Stopped | LifecyclePhase::Failed
-                        ) {
-                            self.mark_unfresh(Path::new(""), Freshness::Stale);
-                            if self.state.coverage
-                                == Coverage::Partial(CoverageReason::Inaccessible)
-                                || self.state.freshness == Freshness::Partial
-                            {
-                                self.state.freshness = Freshness::Partial;
-                            } else {
-                                self.state.freshness = Freshness::Stale;
-                            }
-                        } else if self.state.phase == LifecyclePhase::Stopped
-                            && self.state.freshness == Freshness::Fresh
+                        // Clear per-subtree watcher registration gaps so subsequent manual
+                        // full refreshes can reach `Freshness::Fresh` while durable
+                        // `ObservationState::Unavailable` keeps lost observation visible (`B4`).
+                        self.unobserved.clear();
+                        self.mark_root_at_least_stale();
+                        if self.state.coverage == Coverage::Partial(CoverageReason::Inaccessible)
+                            || self.state.freshness == Freshness::Partial
+                            || self.freshness() == Freshness::Partial
                         {
+                            self.state.freshness = Freshness::Partial;
+                        } else {
                             self.state.freshness = Freshness::Stale;
                         }
                         self.retain_issue(issue);
@@ -4732,6 +4742,7 @@ impl Index {
                         self.state.freshness = Freshness::Partial;
                         self.state.observation =
                             ObservationState::Unavailable { reason: issue.kind };
+                        self.unobserved.clear();
                         self.retain_issue(issue);
                     }
                 }
@@ -5768,6 +5779,17 @@ impl Index {
         epoch
     }
 
+    /// Mark the root at least `Stale` without downgrading an existing `Partial` mark (`A5`, `B6`).
+    fn mark_root_at_least_stale(&mut self) {
+        if self
+            .freshness_marks
+            .get(Path::new(""))
+            .is_none_or(|mark| mark.state.rank() < Freshness::Stale.rank())
+        {
+            self.mark_unfresh(Path::new(""), Freshness::Stale);
+        }
+    }
+
     /// Mint the next freshness epoch, which orders passes and marks against each other.
     fn next_freshness_epoch(&mut self) -> u64 {
         self.freshness_epoch =
@@ -5861,10 +5883,15 @@ impl Index {
         let first = &self.journal[start];
         let last = &self.journal[end - 1];
         let count = u64::try_from(take).unwrap_or(u64::MAX);
-        let mut impact = Impact::default();
-        for entry in self.journal.range(start..end) {
-            impact.merge(&entry.commit.impact);
-        }
+        let impact = if take == 1 {
+            first.commit.impact.clone()
+        } else {
+            let mut accumulator = crate::engine_contract::ImpactAccumulator::default();
+            for entry in self.journal.range(start..end) {
+                accumulator.fold(&entry.commit.impact);
+            }
+            accumulator.finish()
+        };
         match detail {
             ChangeDetail::Commits => {
                 let commits =
@@ -5902,11 +5929,18 @@ impl Index {
             return Impact::full_reset();
         }
         let start = self.journal.partition_point(|entry| entry.commit.clock <= after);
-        let mut impact = Impact::default();
-        for entry in self.journal.range(start..) {
-            impact.merge(&entry.commit.impact);
+        let remaining = self.journal.len().saturating_sub(start);
+        if remaining == 0 {
+            return Impact::default();
         }
-        impact
+        if remaining == 1 {
+            return self.journal[start].commit.impact.clone();
+        }
+        let mut accumulator = crate::engine_contract::ImpactAccumulator::default();
+        for entry in self.journal.range(start..) {
+            accumulator.fold(&entry.commit.impact);
+        }
+        accumulator.finish()
     }
 
     /// Take the subtrees that producers escalated for re-scan.
@@ -5933,6 +5967,40 @@ impl Index {
             current = self.child(current, part)?;
         }
         Some(current)
+    }
+
+    /// Resolve `path` in a single zero-allocation root-to-leaf walk, classifying a missing
+    /// path as [`LookupOutcome::KnownAbsent`] whenever a complete parent directory omits the
+    /// next component or an intermediate ancestor is not a directory (`C4`).
+    pub(crate) fn lookup_or_known_absent(&self, path: &Path) -> LookupOutcome {
+        let mut current = EntryId::ROOT;
+        for component in path.components() {
+            let part = match component {
+                Component::Normal(part) => part,
+                Component::CurDir => continue,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return LookupOutcome::Unknown;
+                }
+            };
+            let entry = self.entry(current);
+            if entry.kind != EntryKind::Dir {
+                return LookupOutcome::KnownAbsent;
+            }
+            let Some(next) = self.child(current, part) else {
+                return if entry.directory().children_complete {
+                    LookupOutcome::KnownAbsent
+                } else {
+                    LookupOutcome::Unknown
+                };
+            };
+            current = next;
+        }
+        LookupOutcome::Present(current)
+    }
+
+    /// Direct child lookup from an already-resolved parent [`EntryId`].
+    pub(crate) fn child_of(&self, parent: EntryId, name: &OsStr) -> Option<EntryId> {
+        self.child(parent, name)
     }
 
     /// Owned, self-describing roll-up state for a directory by relative path.
@@ -5998,6 +6066,7 @@ impl Index {
     }
 
     /// Capture one retained entry, optionally computing 0-based `ignored_from` provenance.
+    #[cfg(test)]
     pub(crate) fn entry_value_with_ignored_from(
         &self,
         path: &Path,
@@ -6044,17 +6113,38 @@ impl Index {
 
     /// Compute opt-in 0-based `ignored_from` provenance for retained entry `id`.
     ///
-    /// Walks root-to-entry along retained parent pointers so the fast path (no refused
-    /// control files) allocates nothing and returns the 0-based index of the first
-    /// effectively ignored component (including the entry itself). When governing rules
-    /// were not observed or an earlier directory had a refused `.gitignore` before any
-    /// ignored component was reached, returns [`crate::IgnoredFrom::Unknown`].
+    /// On the fast path (all governing `.gitignore` files read and admitted), walks upward
+    /// along retained parent pointers with zero heap allocations and returns the 0-based
+    /// index of the first effectively ignored component (including the entry itself). When
+    /// governing rules were not observed or an earlier directory had a refused or
+    /// unreadable `.gitignore` before any ignored component was reached, returns
+    /// [`crate::IgnoredFrom::Unknown`].
     pub(crate) fn ignored_from_of(&self, id: EntryId) -> crate::IgnoredFrom {
         if !self.observes_controls() {
             return crate::IgnoredFrom::Unknown;
         }
         if id == EntryId::ROOT {
             return crate::IgnoredFrom::NotIgnored;
+        }
+        if self.all_controls_known() {
+            let mut depth = 0_u32;
+            let mut shallowest_from_leaf: Option<u32> = None;
+            let mut current = Some(id);
+            while let Some(node) = current {
+                if node == EntryId::ROOT {
+                    break;
+                }
+                let entry = self.entry(node);
+                if entry.ignored {
+                    shallowest_from_leaf = Some(depth);
+                }
+                depth = depth.saturating_add(1);
+                current = entry.parent;
+            }
+            return match shallowest_from_leaf {
+                Some(from_leaf) => crate::IgnoredFrom::Depth(depth - 1 - from_leaf),
+                None => crate::IgnoredFrom::NotIgnored,
+            };
         }
         let mut chain = Vec::new();
         let mut current = Some(id);
@@ -6066,17 +6156,9 @@ impl Index {
             current = self.entry(node).parent;
         }
         chain.reverse();
-        if self.controls.refused_len() == 0 {
-            for (depth, &node) in chain.iter().enumerate() {
-                if self.entry(node).ignored {
-                    return crate::IgnoredFrom::Depth(u32::try_from(depth).unwrap_or(u32::MAX));
-                }
-            }
-            return crate::IgnoredFrom::NotIgnored;
-        }
         let mut parent_path = PathBuf::new();
         for (depth, &node) in chain.iter().enumerate() {
-            if self.controls.has_refusal_at(&parent_path) {
+            if !self.controls_known_in(&parent_path) {
                 return crate::IgnoredFrom::Unknown;
             }
             let entry = self.entry(node);
@@ -8203,7 +8285,6 @@ impl Index {
         for id in order.into_iter().rev() {
             let mut all_inc = 0_u64;
             let mut unignored_inc = 0_u64;
-            let mut ignored_inc = false;
             for child in self.child_ids(id) {
                 let child_entry = self.entry(child);
                 if !child_entry.kind.is_dir() {
@@ -8211,11 +8292,7 @@ impl Index {
                 }
                 let child_own_inc = u64::from(!child_entry.directory().children_complete);
                 all_inc += child_entry.rollup().all.incomplete_dirs + child_own_inc;
-                if child_entry.ignored {
-                    if child_own_inc > 0 || child_entry.rollup().all.incomplete_dirs > 0 {
-                        ignored_inc = true;
-                    }
-                } else {
+                if !child_entry.ignored {
                     unignored_inc +=
                         child_entry.rollup().unignored_ref().incomplete_dirs + child_own_inc;
                 }
@@ -8224,7 +8301,7 @@ impl Index {
             rollup.all.incomplete_dirs = all_inc;
             if let Some(unignored) = rollup.unignored.as_deref_mut() {
                 unignored.incomplete_dirs = unignored_inc;
-            } else if ignored_inc {
+            } else if all_inc != unignored_inc {
                 let mut unignored = Box::new(rollup.all.clone());
                 unignored.incomplete_dirs = unignored_inc;
                 rollup.unignored = Some(unignored);
@@ -9208,21 +9285,32 @@ fn canonical_relative_path(path: &Path) -> crate::Result<PathBuf> {
     let mut canonical = PathBuf::with_capacity(path.as_os_str().as_encoded_bytes().len());
     for component in path.components() {
         match component {
-            Component::Normal(part) => canonical.push(part),
+            Component::Normal(part) => {
+                if !crate::path_identity::is_valid_normal_component(part) {
+                    return Err(crate::Error::PathEscapesRoot(path.to_path_buf()));
+                }
+                canonical.push(part);
+            }
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err(crate::Error::PathEscapesRoot(path.to_path_buf()));
             }
         }
     }
+    if canonical.has_root()
+        || !canonical.components().all(|component| matches!(component, Component::Normal(_)))
+    {
+        return Err(crate::Error::PathEscapesRoot(path.to_path_buf()));
+    }
     Ok(canonical)
 }
 
 fn derive_impact(changes: &[EffectiveChange], state: &[StateTransition]) -> Impact {
-    let mut domains = BTreeSet::new();
+    let mut domains_mask = 0_u8;
     let mut removed_subtrees = BTreeSet::new();
     let mut changed_paths = BTreeSet::new();
     let mut ancestor_paths = BTreeSet::new();
+    let mut invalidated_indices = Vec::new();
     let mut all_dirty = false;
     let mut ancestor_visits = 0_u64;
     let count_impact = crate::counters::enabled();
@@ -9237,60 +9325,65 @@ fn derive_impact(changes: &[EffectiveChange], state: &[StateTransition]) -> Impa
         *all_dirty = true;
     };
 
-    for change in changes {
+    // Only a later directory removal can collapse earlier `removed_subtrees`, and only a
+    // later removal of any kind can prune earlier `changed_paths`. Computing these two
+    // indices once lets unrelated multi-thousand-file commits escalate immediately at 257
+    // while child-before-parent removals still collapse before overflow (`A4`, `B7`).
+    let last_dir_remove_idx = changes.iter().rposition(|change| {
+        matches!(change, EffectiveChange::Removed { kind: EntryKind::Dir, .. })
+    });
+    let last_remove_idx =
+        changes.iter().rposition(|change| matches!(change, EffectiveChange::Removed { .. }));
+    let mut last_removed_native: Option<&Path> = None;
+
+    for (idx, change) in changes.iter().enumerate() {
         match change {
             EffectiveChange::Inserted { .. } | EffectiveChange::Removed { .. } => {
-                domains.extend([
-                    ImpactDomain::Topology,
-                    ImpactDomain::Metadata,
-                    ImpactDomain::Classification,
-                    ImpactDomain::Aggregates,
-                    ImpactDomain::Content,
-                ]);
+                domains_mask |= crate::engine_contract::impact_domain_bit(ImpactDomain::Topology)
+                    | crate::engine_contract::impact_domain_bit(ImpactDomain::Metadata)
+                    | crate::engine_contract::impact_domain_bit(ImpactDomain::Classification)
+                    | crate::engine_contract::impact_domain_bit(ImpactDomain::Aggregates)
+                    | crate::engine_contract::impact_domain_bit(ImpactDomain::Content);
             }
             EffectiveChange::Updated { .. } => {
-                domains.extend([
-                    ImpactDomain::Metadata,
-                    ImpactDomain::Aggregates,
-                    ImpactDomain::Content,
-                ]);
+                domains_mask |= crate::engine_contract::impact_domain_bit(ImpactDomain::Metadata)
+                    | crate::engine_contract::impact_domain_bit(ImpactDomain::Aggregates)
+                    | crate::engine_contract::impact_domain_bit(ImpactDomain::Content);
             }
             EffectiveChange::ControlUpdated { .. } | EffectiveChange::Reclassified { .. } => {
-                domains.extend([ImpactDomain::Classification, ImpactDomain::Aggregates]);
+                domains_mask |=
+                    crate::engine_contract::impact_domain_bit(ImpactDomain::Classification)
+                        | crate::engine_contract::impact_domain_bit(ImpactDomain::Aggregates);
             }
             EffectiveChange::ControlRefusalUpdated { .. } => {
-                domains.insert(ImpactDomain::Classification);
+                domains_mask |=
+                    crate::engine_contract::impact_domain_bit(ImpactDomain::Classification);
             }
             EffectiveChange::Invalidated { .. } => {
-                domains.insert(ImpactDomain::State);
+                domains_mask |= crate::engine_contract::impact_domain_bit(ImpactDomain::State);
             }
         }
         if all_dirty {
             continue;
         }
-        let portable = crate::path_identity::portable_path(change.path());
         match change {
-            EffectiveChange::Removed { .. } => {
-                insert_collapsed_removed_subtree(&mut removed_subtrees, portable.clone());
-                if removed_subtrees.len() > MAX_REMOVED_SUBTREES {
-                    escalate(
-                        &mut removed_subtrees,
-                        &mut changed_paths,
-                        &mut ancestor_paths,
-                        &mut all_dirty,
-                    );
+            EffectiveChange::Removed { path, .. } => {
+                // Contiguous descendants emitted by `remove_subtree` are already covered
+                // by their removed subtree root, avoiding portable encoding and set churn (`C2`).
+                if last_removed_native.is_some_and(|prefix| path.starts_with(prefix)) {
                     continue;
                 }
-                prune_covered_by_prefix(&mut changed_paths, &portable);
-                prune_covered_by_prefix(&mut ancestor_paths, &portable);
-                if !insert_strict_ancestors(
-                    &portable,
-                    &changed_paths,
-                    Some(&removed_subtrees),
-                    &mut ancestor_paths,
-                    count_impact,
-                    &mut ancestor_visits,
-                ) {
+                let portable = crate::path_identity::portable_path(path);
+                let inserted = insert_collapsed_removed_subtree(&mut removed_subtrees, &portable);
+                if inserted {
+                    last_removed_native = Some(path.as_path());
+                }
+                if !changed_paths.is_empty() {
+                    prune_covered_by_prefix(&mut changed_paths, &portable);
+                }
+                if last_dir_remove_idx.is_none_or(|last| idx >= last)
+                    && removed_subtrees.len() > MAX_REMOVED_SUBTREES
+                {
                     escalate(
                         &mut removed_subtrees,
                         &mut changed_paths,
@@ -9299,30 +9392,17 @@ fn derive_impact(changes: &[EffectiveChange], state: &[StateTransition]) -> Impa
                     );
                 }
             }
-            EffectiveChange::Inserted { .. }
-            | EffectiveChange::Updated { .. }
-            | EffectiveChange::Reclassified { .. }
-            | EffectiveChange::ControlUpdated { .. }
-            | EffectiveChange::ControlRefusalUpdated { .. } => {
-                ancestor_paths.remove(&portable);
-                changed_paths.insert(portable.clone());
-                if changed_paths.len() > MAX_CHANGED_PATHS {
-                    escalate(
-                        &mut removed_subtrees,
-                        &mut changed_paths,
-                        &mut ancestor_paths,
-                        &mut all_dirty,
-                    );
-                    continue;
-                }
-                if !insert_strict_ancestors(
-                    &portable,
-                    &changed_paths,
-                    None,
-                    &mut ancestor_paths,
-                    count_impact,
-                    &mut ancestor_visits,
-                ) {
+            EffectiveChange::Inserted { path, .. }
+            | EffectiveChange::Updated { path, .. }
+            | EffectiveChange::Reclassified { path, .. }
+            | EffectiveChange::ControlUpdated { path, .. }
+            | EffectiveChange::ControlRefusalUpdated { path, .. } => {
+                last_removed_native = None;
+                let portable = crate::path_identity::portable_path(path);
+                changed_paths.insert(portable);
+                if last_remove_idx.is_none_or(|last| idx >= last)
+                    && changed_paths.len() > MAX_CHANGED_PATHS
+                {
                     escalate(
                         &mut removed_subtrees,
                         &mut changed_paths,
@@ -9332,26 +9412,83 @@ fn derive_impact(changes: &[EffectiveChange], state: &[StateTransition]) -> Impa
                 }
             }
             EffectiveChange::Invalidated { .. } => {
-                if !insert_self_and_ancestors(
-                    &portable,
-                    &changed_paths,
-                    &removed_subtrees,
+                last_removed_native = None;
+                invalidated_indices.push(idx);
+            }
+        }
+    }
+    if !all_dirty
+        && (removed_subtrees.len() > MAX_REMOVED_SUBTREES
+            || changed_paths.len() > MAX_CHANGED_PATHS)
+    {
+        escalate(&mut removed_subtrees, &mut changed_paths, &mut ancestor_paths, &mut all_dirty);
+    }
+
+    // Insert strict ancestors only after all removals have collapsed so dead subdirectories
+    // beneath a later parent removal never overflow `ancestor_paths` (`B7`, `C2`).
+    if !all_dirty {
+        for removed in &removed_subtrees {
+            if !insert_strict_ancestors(
+                removed,
+                &changed_paths,
+                Some(&removed_subtrees),
+                &mut ancestor_paths,
+                count_impact,
+                &mut ancestor_visits,
+            ) {
+                escalate(
+                    &mut removed_subtrees,
+                    &mut changed_paths,
                     &mut ancestor_paths,
-                    count_impact,
-                    &mut ancestor_visits,
-                ) {
-                    escalate(
-                        &mut removed_subtrees,
-                        &mut changed_paths,
-                        &mut ancestor_paths,
-                        &mut all_dirty,
-                    );
-                }
+                    &mut all_dirty,
+                );
+                break;
+            }
+        }
+    }
+    if !all_dirty {
+        for changed in &changed_paths {
+            if !insert_strict_ancestors(
+                changed,
+                &changed_paths,
+                None,
+                &mut ancestor_paths,
+                count_impact,
+                &mut ancestor_visits,
+            ) {
+                escalate(
+                    &mut removed_subtrees,
+                    &mut changed_paths,
+                    &mut ancestor_paths,
+                    &mut all_dirty,
+                );
+                break;
+            }
+        }
+    }
+    if !all_dirty {
+        for idx in invalidated_indices {
+            let portable = crate::path_identity::portable_path(changes[idx].path());
+            if !insert_self_and_ancestors(
+                &portable,
+                &changed_paths,
+                &removed_subtrees,
+                &mut ancestor_paths,
+                count_impact,
+                &mut ancestor_visits,
+            ) {
+                escalate(
+                    &mut removed_subtrees,
+                    &mut changed_paths,
+                    &mut ancestor_paths,
+                    &mut all_dirty,
+                );
+                break;
             }
         }
     }
     for transition in state {
-        domains.insert(ImpactDomain::State);
+        domains_mask |= crate::engine_contract::impact_domain_bit(ImpactDomain::State);
         if all_dirty {
             continue;
         }
@@ -9394,7 +9531,7 @@ fn derive_impact(changes: &[EffectiveChange], state: &[StateTransition]) -> Impa
     }
 
     Impact {
-        domains: domains.into_iter().collect(),
+        domains: crate::engine_contract::impact_domains_from_mask(domains_mask),
         removed_subtrees: if all_dirty {
             Vec::new()
         } else {
@@ -9428,33 +9565,32 @@ fn insert_strict_ancestors(
     if text.is_empty() {
         return true;
     }
-    let mut slice = text;
-    while let Some((parent, _)) = slice.rsplit_once('/') {
+    // Single top-down O(d) walk: stop immediately upon hitting a removed prefix (`C2`).
+    if count_impact {
+        *ancestor_visits = ancestor_visits.saturating_add(1);
+    }
+    if skip_removed.is_some_and(|removed| removed.contains("")) {
+        return true;
+    }
+    if !changed.contains("") && !ancestors.contains("") {
+        ancestors.insert(PortablePath::new(String::new()));
+        if ancestors.len() > MAX_ANCESTOR_PATHS {
+            return false;
+        }
+    }
+    for (slash_idx, _) in text.match_indices('/') {
+        let parent = &text[..slash_idx];
         if count_impact {
             *ancestor_visits = ancestor_visits.saturating_add(1);
         }
-        if !changed.contains(parent)
-            && !skip_removed.is_some_and(|removed| is_covered_by_removed(removed, parent))
-            && !ancestors.contains(parent)
-        {
+        if skip_removed.is_some_and(|removed| removed.contains(parent)) {
+            return true;
+        }
+        if !changed.contains(parent) && !ancestors.contains(parent) {
             ancestors.insert(PortablePath::new(parent.to_owned()));
             if ancestors.len() > MAX_ANCESTOR_PATHS {
                 return false;
             }
-        }
-        slice = parent;
-    }
-    // Root "" is the topmost ancestor of every non-empty path.
-    if count_impact {
-        *ancestor_visits = ancestor_visits.saturating_add(1);
-    }
-    if !changed.contains("")
-        && !skip_removed.is_some_and(|removed| removed.contains(""))
-        && !ancestors.contains("")
-    {
-        ancestors.insert(PortablePath::new(String::new()));
-        if ancestors.len() > MAX_ANCESTOR_PATHS {
-            return false;
         }
     }
     true
@@ -9468,26 +9604,50 @@ fn insert_self_and_ancestors(
     count_impact: bool,
     ancestor_visits: &mut u64,
 ) -> bool {
+    let text = portable.as_str();
     if count_impact {
         *ancestor_visits = ancestor_visits.saturating_add(1);
     }
-    if !changed.contains(portable)
-        && !is_covered_by_removed(removed, portable.as_str())
-        && !ancestors.contains(portable)
-    {
+    if removed.contains("") {
+        return true;
+    }
+    if !changed.contains("") && !ancestors.contains("") {
+        ancestors.insert(PortablePath::new(String::new()));
+        if ancestors.len() > MAX_ANCESTOR_PATHS {
+            return false;
+        }
+    }
+    if text.is_empty() {
+        return true;
+    }
+    for (slash_idx, _) in text.match_indices('/') {
+        let parent = &text[..slash_idx];
+        if count_impact {
+            *ancestor_visits = ancestor_visits.saturating_add(1);
+        }
+        if removed.contains(parent) {
+            return true;
+        }
+        if !changed.contains(parent) && !ancestors.contains(parent) {
+            ancestors.insert(PortablePath::new(parent.to_owned()));
+            if ancestors.len() > MAX_ANCESTOR_PATHS {
+                return false;
+            }
+        }
+    }
+    if count_impact {
+        *ancestor_visits = ancestor_visits.saturating_add(1);
+    }
+    if removed.contains(text) {
+        return true;
+    }
+    if !changed.contains(portable) && !ancestors.contains(portable) {
         ancestors.insert(portable.clone());
         if ancestors.len() > MAX_ANCESTOR_PATHS {
             return false;
         }
     }
-    insert_strict_ancestors(
-        portable,
-        changed,
-        Some(removed),
-        ancestors,
-        count_impact,
-        ancestor_visits,
-    )
+    true
 }
 
 fn same_target(
@@ -10085,20 +10245,14 @@ mod tests {
         }
     }
 
-    /// Escaping touches exactly two things and leaves everything else byte-identical.
+    /// Escaping touches exactly three things and leaves everything else byte-identical.
     ///
-    /// The rule is narrow on purpose: a byte that is not valid UTF-8, and `%` itself.
-    /// Everything else — spaces, non-ASCII scalars, punctuation — passes through, because
-    /// this produces a JSON string rather than a URL and mangling readable names would be
-    /// a cost with no benefit.
-    ///
-    /// This test used to assert the opposite property, that the derived name could be
-    /// turned back into a filesystem path with `PathBuf::from`. That held only while the
-    /// derivation was the identity, and it is now unsound: `100%.txt` derives to
-    /// `100%25.txt`, which names no file. The conversion was deleted rather than kept
-    /// working, and callers ask the arena for a native path instead.
+    /// The rule is narrow on purpose: a byte that is not valid UTF-8, `%` itself (`%25`),
+    /// and a backslash (`%5C`). Everything else — spaces, non-ASCII scalars, punctuation —
+    /// passes through, because this produces a JSON string rather than a URL and mangling
+    /// readable names would be a cost with no benefit.
     #[test]
-    fn escaping_touches_only_invalid_bytes_and_percent() {
+    fn escaping_touches_only_invalid_bytes_percent_and_backslash() {
         let mut index = Index::new_opened_with_scope_types_and_journal_capacity_bytes(
             "/root",
             ScanScope::default(),
@@ -10130,8 +10284,39 @@ mod tests {
                 "dir/plain.txt",
                 "日本語.md",
             ],
-            "only the literal percent is rewritten; separators, spaces and non-ASCII are not"
+            "only invalid bytes, literal percent, and backslashes are rewritten"
         );
+
+        // On Unix, a literal backslash escapes to %5C (0x25) and sorts before bytes in
+        // 0x26..=0x5B such as `-` (0x2D) and `Z` (0x5A).
+        #[cfg(unix)]
+        {
+            index.apply_ok(&Observation::new(vec![
+                upsert("a\\b", EntryKind::Dir, Attrs::default()),
+                upsert("a\\b/inner.txt", EntryKind::File, file_attrs(6, 6)),
+                upsert("a\\b.txt", EntryKind::File, file_attrs(7, 7)),
+                upsert("a-b.txt", EntryKind::File, file_attrs(8, 8)),
+                upsert("aZb.txt", EntryKind::File, file_attrs(9, 9)),
+            ]));
+            let ordered: Vec<_> = index
+                .portable_entries()
+                .keys()
+                .map(crate::PortablePath::as_str)
+                .filter(|name| name.starts_with('a'))
+                .collect();
+            assert_eq!(
+                ordered,
+                vec![
+                    "a b",
+                    "a b/c d.txt",
+                    "a%5Cb",
+                    "a%5Cb.txt",
+                    "a%5Cb/inner.txt",
+                    "a-b.txt",
+                    "aZb.txt",
+                ]
+            );
+        }
     }
 
     #[test]
@@ -15548,6 +15733,7 @@ mod tests {
         let (pinned_v1, _) = crate::query::report_in_shaped_view(
             pin1.view(),
             &req,
+            None,
             std::time::UNIX_EPOCH,
             crate::query::NameIdentity::Native,
             None,
@@ -15558,6 +15744,7 @@ mod tests {
         let (pinned_v2, _) = crate::query::report_in_shaped_view(
             pin2.view(),
             &req,
+            None,
             std::time::UNIX_EPOCH,
             crate::query::NameIdentity::Native,
             None,
@@ -15678,5 +15865,230 @@ mod tests {
         drop(l1);
         drop(l2);
         assert_eq!(handle.pin_stats().expect("stats").active_pins, 0);
+    }
+
+    /// `Impact::merge` collapses later parent tombstones before checking `MAX_REMOVED_SUBTREES` (`A4`),
+    /// and `derive_impact` collapses child-before-parent removals before inserting strict
+    /// ancestors or checking `MAX_ANCESTOR_PATHS` (`A4`, `B7`).
+    #[test]
+    fn impact_merge_and_derive_collapse_later_parent_tombstones_before_overflow() {
+        let mut first = Impact {
+            domains: vec![ImpactDomain::Topology],
+            removed_subtrees: (0..200)
+                .map(|i| PortablePath::parse(&format!("z/f{i:03}")).expect("path"))
+                .collect(),
+            ..Impact::default()
+        };
+
+        let second = Impact {
+            domains: vec![ImpactDomain::Topology],
+            removed_subtrees: (0..60)
+                .map(|i| PortablePath::parse(&format!("a/f{i:03}")).expect("path"))
+                .chain(std::iter::once(PortablePath::parse("z").expect("z")))
+                .collect(),
+            ..Impact::default()
+        };
+
+        first.merge(&second);
+        assert!(!first.all_dirty, "collapsing `z/*` into `z` keeps removed_subtrees at 61 <= 256");
+        assert_eq!(first.removed_subtrees.len(), 61);
+        assert!(first.removed_subtrees.contains(&PortablePath::parse("z").expect("z")));
+
+        // Single-batch child-before-parent removal (`B7`): 256 nested children + parent `z`
+        // must collapse to `removed_subtrees = ["z"], ancestor_paths = [""]` without
+        // overflowing `ancestor_paths`.
+        let mut index = Index::new("/root");
+        let mut setup = vec![Op::Upsert {
+            path: PathBuf::from("z"),
+            kind: EntryKind::Dir,
+            attrs: Attrs::default(),
+        }];
+        for i in 0..256 {
+            setup.push(Op::Upsert {
+                path: PathBuf::from(format!("z/d{i:03}")),
+                kind: EntryKind::Dir,
+                attrs: Attrs::default(),
+            });
+            setup.push(Op::Upsert {
+                path: PathBuf::from(format!("z/d{i:03}/f.txt")),
+                kind: EntryKind::File,
+                attrs: file_attrs(1, 1),
+            });
+        }
+        index.apply_ok(&Observation::new(setup));
+
+        let mut removals: Vec<Op> = (0..256)
+            .map(|i| Op::Remove { path: PathBuf::from(format!("z/d{i:03}/f.txt")) })
+            .collect();
+        removals.push(Op::Remove { path: PathBuf::from("z") });
+        let outcome = index.apply_ok(&Observation::new(removals));
+        let commit = outcome.commit.expect("commit");
+        assert!(!commit.impact.all_dirty, "child-before-parent removal must collapse cleanly");
+        assert_eq!(commit.impact.removed_subtrees, vec![PortablePath::parse("z").expect("z")]);
+        assert_eq!(commit.impact.changed_paths, Vec::<PortablePath>::new());
+        assert_eq!(commit.impact.ancestor_paths, vec![PortablePath::parse("").expect("root")]);
+    }
+
+    /// `ObservationTransition::Unavailable` preserves stronger root `Freshness::Partial` (`A5`),
+    /// clears `unobserved` so manual root refresh reaches `Freshness::Fresh` (`B4`), ignores
+    /// terminal `Stopped`/`Failed` roots (`B5`), and `DiscoveryTransition::{Finish,Cancelled}`
+    /// keep `freshness()` and `observation` coherent (`B6`).
+    #[test]
+    fn observation_and_discovery_transitions_keep_freshness_unobserved_and_terminal_state_coherent()
+    {
+        let new_opened = || {
+            Index::new_opened_with_scope_types_and_journal_capacity_bytes(
+                "/root",
+                ScanScope::default(),
+                crate::classify::TypeRegistry::compiled_shared(),
+                crate::DEFAULT_JOURNAL_CAPACITY_BYTES,
+            )
+        };
+        let disc = |index: &mut Index, transition: DiscoveryTransition| {
+            let prepared = prepare_observation(&Observation::default()).expect("prepared");
+            index
+                .commit_prepared_with(
+                    prepared,
+                    true,
+                    Some(DiscoveryCommit {
+                        directory_complete: None,
+                        transition: Some(transition),
+                    }),
+                    None,
+                    None,
+                    true,
+                )
+                .expect("discovery transition")
+        };
+        let obs = |index: &mut Index, transition: ObservationTransition| {
+            let prepared = prepare_observation(&Observation::default()).expect("prepared");
+            index
+                .commit_prepared_with(prepared, true, None, Some(transition), None, true)
+                .expect("observation transition")
+        };
+        let clean_reconcile_root = |index: &mut Index| {
+            let (token, _) = index.begin_reconcile(Path::new("")).expect("begin");
+            index
+                .finish_reconcile(
+                    Path::new(""),
+                    token,
+                    true,
+                    &[],
+                    &[],
+                    ReconcileErrors { errors: &[], terminal: None, disproves_old: true },
+                )
+                .expect("finish");
+        };
+        let gap_issue = || Issue {
+            kind: IssueKind::ObservationGap,
+            path: None,
+            message: "watcher lost".to_owned(),
+            os_error: None,
+        };
+
+        // A5: Unavailable must not downgrade an existing root `Partial` freshness mark.
+        let mut partial_idx = new_opened();
+        disc(
+            &mut partial_idx,
+            DiscoveryTransition::BeginWithObservation(ObservationState::Starting),
+        );
+        partial_idx.mark_unfresh(Path::new(""), Freshness::Partial);
+        partial_idx.state.freshness = Freshness::Partial;
+        obs(&mut partial_idx, ObservationTransition::Unavailable(gap_issue()));
+        assert_eq!(partial_idx.freshness(), Freshness::Partial);
+        assert_eq!(partial_idx.state().freshness, Freshness::Partial);
+
+        // B4: Unavailable clears dead watcher's `unobserved` so manual root refresh reaches Fresh.
+        let mut unobserved_idx = new_opened();
+        disc(
+            &mut unobserved_idx,
+            DiscoveryTransition::BeginWithObservation(ObservationState::Starting),
+        );
+        disc(&mut unobserved_idx, DiscoveryTransition::Finish);
+        obs(&mut unobserved_idx, ObservationTransition::Reconciling);
+        obs(
+            &mut unobserved_idx,
+            ObservationTransition::Watching { issues: Vec::new(), omitted: 0 },
+        );
+        unobserved_idx.apply_ok(&Observation::new(vec![Op::InvalidateSubtree {
+            path: PathBuf::from("sub"),
+            reason: InvalidateReason::WatchRegistrationFailed,
+        }]));
+        assert_eq!(unobserved_idx.freshness(), Freshness::Stale);
+        obs(&mut unobserved_idx, ObservationTransition::Unavailable(gap_issue()));
+        clean_reconcile_root(&mut unobserved_idx);
+        assert_eq!(unobserved_idx.freshness(), Freshness::Fresh);
+        assert_eq!(unobserved_idx.state().freshness, Freshness::Fresh);
+        assert_eq!(
+            unobserved_idx.state().observation,
+            ObservationState::Unavailable { reason: IssueKind::ObservationGap }
+        );
+
+        // B5: Terminal Stopped (BudgetRefused) and Failed roots ignore late Unavailable.
+        let mut budget_idx = new_opened();
+        disc(
+            &mut budget_idx,
+            DiscoveryTransition::BeginWithObservation(ObservationState::Starting),
+        );
+        disc(
+            &mut budget_idx,
+            DiscoveryTransition::BudgetRefused(Issue {
+                kind: IssueKind::ResourceBudget,
+                path: None,
+                message: "budget".to_owned(),
+                os_error: None,
+            }),
+        );
+        let terminal_budget = budget_idx.state();
+        let noop = obs(&mut budget_idx, ObservationTransition::Unavailable(gap_issue()));
+        assert!(noop.commit.is_none());
+        assert_eq!(budget_idx.state(), terminal_budget);
+        assert_eq!(budget_idx.freshness(), Freshness::Fresh);
+
+        let mut failed_idx = new_opened();
+        disc(
+            &mut failed_idx,
+            DiscoveryTransition::BeginWithObservation(ObservationState::Starting),
+        );
+        disc(
+            &mut failed_idx,
+            DiscoveryTransition::Failed(Issue {
+                kind: IssueKind::ProviderFailure,
+                path: None,
+                message: "failed".to_owned(),
+                os_error: None,
+            }),
+        );
+        let terminal_failed = failed_idx.state();
+        let noop = obs(&mut failed_idx, ObservationTransition::Unavailable(gap_issue()));
+        assert!(noop.commit.is_none());
+        assert_eq!(failed_idx.state(), terminal_failed);
+
+        // B6 (a): Finish under Unavailable installs a root Stale freshness mark so
+        // `index.freshness()` matches `index.state().freshness`.
+        let mut finish_idx = new_opened();
+        disc(
+            &mut finish_idx,
+            DiscoveryTransition::BeginWithObservation(ObservationState::Starting),
+        );
+        obs(&mut finish_idx, ObservationTransition::Unavailable(gap_issue()));
+        clean_reconcile_root(&mut finish_idx);
+        assert_eq!(finish_idx.freshness(), Freshness::Fresh);
+        disc(&mut finish_idx, DiscoveryTransition::Finish);
+        assert_eq!(finish_idx.state().freshness, Freshness::Stale);
+        assert_eq!(finish_idx.freshness(), Freshness::Stale);
+
+        // B6 (b): Cancelled discovery transitions Starting observation to Unavailable.
+        let mut cancelled_idx = new_opened();
+        disc(
+            &mut cancelled_idx,
+            DiscoveryTransition::BeginWithObservation(ObservationState::Starting),
+        );
+        disc(&mut cancelled_idx, DiscoveryTransition::Cancelled);
+        assert_eq!(cancelled_idx.state().phase, LifecyclePhase::Stopped);
+        assert_eq!(
+            cancelled_idx.state().observation,
+            ObservationState::Unavailable { reason: IssueKind::ObservationGap }
+        );
     }
 }

@@ -265,7 +265,7 @@ The target models are in
 | Provenance | Source, freshness, observation time, completeness, errors | `TreeStatus` and `ReportProvenance`, including per-tier `TierState`; per-entry `Provenance` in `engine_contract.rs` | Yes. Report status, delivery provenance, and retained-tier provenance are separate values; an unavailable observation time is `None` rather than an invented timestamp |
 | Time basis | Which clock every time in one report reads | `TimeBasis` (`Changed` by default, or `Modified`) on `Selection`, `Times` on each entry and tier, and `Attrs::times`, which applies the substitution for an unobserved status change (`engine_contract.rs`); `TimeBasis::ALL` is the vocabulary each surface states | Yes. The clock is applied only where a value leaves the engine: the window predicate, the time sort, the age profile, and the writers; every tier keeps both clocks, so either request reads the same fast paths |
 | Capacity observation | How full each filesystem a `volumes` report touches is, at read time | `VolumesObservation`, `CapacityObservation`, and `observe_capacity` (`capacity.rs`, `query/query_volumes.rs`); `observe_volumes` composes the roots’ devices as their walks recorded them (`Index::root_device`), the entries the walk listed (`volume_entries`), the mount table (`capacity::MountTable`), and the calls | Yes. Never stored in any tier or served from one; every serving route observes it with the same step, outside any index guard: on each root still on the device its walk recorded, and below a root only on a directory the walk listed where the mount table, read without resolving any path, lists a reachable mount at exactly that path whose topmost filesystem is not autofs, and the stat that never mounts, safe there, then finds the device the walk recorded. It passes the observation to the pure readers, which report capacity as unknown, with the reason, when given none |
-| Answer shape | Report, change-record, cache-status, and graph-export documents | `Report`, `Change`, `CacheStatus`, and `PreparedCapture` / `GraphExportOptions` (`graph/`); schema constants, field-presence rules, and the shared machine-output walk in `report_format.rs` | Yes. JSON, JSON Lines, and YAML consume one field walk, while each document family (`fdu.report/14`, `fdu.stream/3`, `fdu.cache/4`, `fdu.graph/1`) keeps its own schema identity |
+| Answer shape | Report, change-record, cache-status, and graph-export documents | `Report`, `Change`, `CacheStatus`, and `PreparedCapture` / `GraphExportOptions` (`graph/`); schema constants, field-presence rules, and the shared machine-output walk in `report_format.rs` | Yes. JSON, JSON Lines, and YAML consume one field walk, while each document family (`fdu.report/15`, `fdu.stream/3`, `fdu.cache/4`, `fdu.graph/1`) keeps its own schema identity |
 | Code structure | Language-extensible declaration and written-relation extraction | `StructureExtractor`, `StructureRegistry`, `StructureLanguage`, `ExtractionLimits`, and `GraphExportOptions::validate` (`structure.rs`, `graph/graph_structure_export.rs`) | Yes. Every surface (`fdu-core`, CLI `--extract=graph`, Python `PreparedGraph.write_graph`) validates options and streams through the same registry and `fdu.graph/1` writer; built-in extractors sit behind the optional `structure` build feature |
 
 ### Core Values and Ownership
@@ -390,8 +390,8 @@ impl OpenedIndex {
     pub fn open(plan: &Plan, options: OpenOptions) -> Result<Self>;
     pub fn read(&self, request: ReadRequest) -> Result<ReadResponse>;
     pub fn changes(&self, request: ChangeRequest) -> Result<ChangePoll>;
-    pub fn refresh(&self, paths: &[PathBuf]) -> Result<RefreshResult>;
-    pub fn prioritize(&self, paths: &[PathBuf]) -> Result<()>;
+    pub fn refresh(&self, paths: &[EntryPath]) -> Result<RefreshResult>;
+    pub fn prioritize(&self, paths: &[EntryPath]) -> Result<()>;
     pub fn close(&self) -> Result<()>;
 }
 ~~~
@@ -909,7 +909,8 @@ A filesystem the root enters between the two reads as not observed in its row.
 
 The native projection vocabulary stays smaller than any one application’s algebra:
 
-1. lookup with three-valued knowledge
+1. single and batched (`LookupMany`, up to `MAX_LOOKUP_PATHS = 1024`) lookup with
+   three-valued knowledge
 2. parent-first tree pages with directory completeness
 3. portable-path-ordered flat entry pages
 4. maintained roll-ups and existing report queries
@@ -1014,23 +1015,40 @@ The frontier is unbounded in directory width; storing it would violate the recor
 while re-deriving it per page would make paging one wide level quadratic in the number
 of pages.
 
-A continuation fails explicitly when its version is stale, belongs to another opened
-root, or its record was evicted or consumed.
-Successful resumption consumes its token.
-To assemble one coherent complete enumeration, a caller must restart after version
-invalidation rather than combine pages from different versions.
-Close clears the table.
+A continuation carries explicit version provenance (`first_version`, `page_version`, and
+`mixed_versions`) and honors the caller’s [`ContinuePolicy`]:
+
+- `ContinuePolicy::Fail` (the default) fails explicitly when the index version moved
+  (restoring the token so the caller can immediately retry with `Resume`), when the
+  token belongs to another opened root, or when its record was evicted or consumed.
+- `ContinuePolicy::Resume` resumes across live commits from the saved structural
+  position (seeking the next `PortablePath` on `Flat` pages, or performing bounded
+  ancestor and successor recovery within `page.max_work` on `Tree` pages) and marks
+  `mixed_versions = true` once the chain crosses versions so consumers know to reconcile
+  rather than treat the chain as one exact snapshot.
+
+Successful resumption consumes its token; multi-projection reads stage new continuations
+and commit them atomically so a failed read never leaks tokens or evicts unrelated
+continuations. Close clears the table.
 No page retains a historical index image.
 
-### Change History
+### Change History and Observation Degradation
 
-The index retains one bounded exact history.
+The index retains one bounded exact history storing `(commit, state_after)` entries.
 Detached callers may inspect it with the nonblocking `since` API. The opened lifecycle
-adds session-aware cursors, condition-variable waiting, reset, and close wakeup around
-that same history; it does not copy commits into a second store.
+adds session-aware cursors, condition-variable waiting, cut-accurate bounded and
+impact-only polling (`max_commits`, `ChangeDetail::Commits | Impact`, `head_version`),
+reset, and close wakeup around that same history; it does not copy commits into a second
+store.
 
-`changes(after, timeout)` returns newer commits immediately or waits until a commit,
-close, cancellation, or timeout.
+`changes(after, timeout)` returns newer commits immediately (or folded structured
+`Impact` when `detail = ChangeDetail::Impact`, with zero commit cloning) or waits until
+a commit, close, cancellation, or timeout.
+Bounded cuts report the exact `(cursor, version, state)` at the last included commit
+alongside `head_version` so consumers never observe future state ahead of their cursor.
+Structured `Impact` separates `removed_subtrees` (prefix-collapsed before checking
+`MAX_REMOVED_SUBTREES`), `changed_paths`, and `ancestor_paths` (all bounded to fit
+inside one `LookupMany` reread) with explicit tombstone-before-upsert merge ordering.
 Timeout is an idle result and does not advance the cursor.
 Cancellation is a `ChangeCancel` handle passed to `changes_cancellable`: cancelling it
 from any thread ends that poll’s wait with the same idle result, and the root, its other
@@ -1039,6 +1057,13 @@ A cancel ends waiting, never an answer, so a poll still returns retained commits
 handle stays cancelled, so a cancel issued before the poll begins is not lost.
 A cursor below the journal floor receives a coherent consumer reset; a foreign or future
 cursor is rejected. State-only commits are observable, and close wakes every waiter.
+
+`IndexState::observation` carries durable `ObservationState` (`Disabled`, `Starting`,
+`Active`, `Unavailable { reason }`) independently of `LifecyclePhase`, `Freshness`, and
+the bounded issue ring.
+Recoverable watch setup or runtime backend losses degrade observation to `Unavailable`
+without failing `open()`, `close()`, or manual `refresh()` (while fatal configuration
+errors and watch-worker panics remain explicit terminal failures).
 
 The journal carries bounded invalidation and reread guidance, not an application row
 replica. There is no per-subscriber queue in core.
