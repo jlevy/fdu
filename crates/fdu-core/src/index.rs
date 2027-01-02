@@ -8018,12 +8018,22 @@ fn canonical_relative_path(path: &Path) -> crate::Result<PathBuf> {
     let mut canonical = PathBuf::with_capacity(path.as_os_str().as_encoded_bytes().len());
     for component in path.components() {
         match component {
-            Component::Normal(part) => canonical.push(part),
+            Component::Normal(part) => {
+                if !crate::path_identity::is_valid_normal_component(part) {
+                    return Err(crate::Error::PathEscapesRoot(path.to_path_buf()));
+                }
+                canonical.push(part);
+            }
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err(crate::Error::PathEscapesRoot(path.to_path_buf()));
             }
         }
+    }
+    if canonical.has_root()
+        || !canonical.components().all(|component| matches!(component, Component::Normal(_)))
+    {
+        return Err(crate::Error::PathEscapesRoot(path.to_path_buf()));
     }
     Ok(canonical)
 }
@@ -8731,20 +8741,14 @@ mod tests {
         }
     }
 
-    /// Escaping touches exactly two things and leaves everything else byte-identical.
+    /// Escaping touches exactly three things and leaves everything else byte-identical.
     ///
-    /// The rule is narrow on purpose: a byte that is not valid UTF-8, and `%` itself.
-    /// Everything else — spaces, non-ASCII scalars, punctuation — passes through, because
-    /// this produces a JSON string rather than a URL and mangling readable names would be
-    /// a cost with no benefit.
-    ///
-    /// This test used to assert the opposite property, that the derived name could be
-    /// turned back into a filesystem path with `PathBuf::from`. That held only while the
-    /// derivation was the identity, and it is now unsound: `100%.txt` derives to
-    /// `100%25.txt`, which names no file. The conversion was deleted rather than kept
-    /// working, and callers ask the arena for a native path instead.
+    /// The rule is narrow on purpose: a byte that is not valid UTF-8, `%` itself (`%25`),
+    /// and a backslash (`%5C`). Everything else — spaces, non-ASCII scalars, punctuation —
+    /// passes through, because this produces a JSON string rather than a URL and mangling
+    /// readable names would be a cost with no benefit.
     #[test]
-    fn escaping_touches_only_invalid_bytes_and_percent() {
+    fn escaping_touches_only_invalid_bytes_percent_and_backslash() {
         let mut index = Index::new_opened_with_scope_types_and_journal_capacity_bytes(
             "/root",
             ScanScope::default(),
@@ -8776,8 +8780,39 @@ mod tests {
                 "dir/plain.txt",
                 "日本語.md",
             ],
-            "only the literal percent is rewritten; separators, spaces and non-ASCII are not"
+            "only invalid bytes, literal percent, and backslashes are rewritten"
         );
+
+        // On Unix, a literal backslash escapes to %5C (0x25) and sorts before bytes in
+        // 0x26..=0x5B such as `-` (0x2D) and `Z` (0x5A).
+        #[cfg(unix)]
+        {
+            index.apply_ok(&Observation::new(vec![
+                upsert("a\\b", EntryKind::Dir, Attrs::default()),
+                upsert("a\\b/inner.txt", EntryKind::File, file_attrs(6, 6)),
+                upsert("a\\b.txt", EntryKind::File, file_attrs(7, 7)),
+                upsert("a-b.txt", EntryKind::File, file_attrs(8, 8)),
+                upsert("aZb.txt", EntryKind::File, file_attrs(9, 9)),
+            ]));
+            let ordered: Vec<_> = index
+                .portable_entries()
+                .keys()
+                .map(crate::PortablePath::as_str)
+                .filter(|name| name.starts_with('a'))
+                .collect();
+            assert_eq!(
+                ordered,
+                vec![
+                    "a b",
+                    "a b/c d.txt",
+                    "a%5Cb",
+                    "a%5Cb.txt",
+                    "a%5Cb/inner.txt",
+                    "a-b.txt",
+                    "aZb.txt",
+                ]
+            );
+        }
     }
 
     #[test]

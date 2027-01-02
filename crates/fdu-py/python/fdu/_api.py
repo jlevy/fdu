@@ -210,6 +210,56 @@ class InvalidArgumentError(FduError, ValueError):
     """
 
 
+class PortablePath(str):
+    """Validated canonical POSIX-relative portable path.
+
+    Distinct from a literal native ``str`` or ``Path``: percent-escapes ``%`` as ``%25``,
+    backslashes as ``%5C``, and undecodable bytes as uppercase ``%XX``. Passing a
+    ``PortablePath`` into opened-root projections, ``refresh``, or ``prioritize`` selects
+    the exact entry that portable path names without ever aliasing a distinct file whose
+    native name contains literal ``%25`` or ``%5C``.
+    """
+
+    __slots__ = ()
+
+    def __new__(cls, value: str) -> PortablePath:
+        raw = cast(object, value)
+        if not isinstance(raw, str):
+            raise TypeError("PortablePath requires a str")
+        if type(raw) is cls:
+            return cast(PortablePath, raw)
+        if isinstance(raw, PortablePath):
+            return super().__new__(cls, raw)
+        try:
+            canonical = _native.parse_portable_path(raw)
+        except ValueError as error:
+            raise InvalidArgumentError(str(error)) from error
+        return super().__new__(cls, canonical)
+
+    @classmethod
+    def parse(cls, value: str) -> PortablePath:
+        """Validate and construct a canonical ``PortablePath``."""
+
+        return cls(value)
+
+    def to_native_path(self) -> Path:
+        """Decode this canonical portable path to its unique native relative ``Path``."""
+
+        try:
+            return Path(_native.decode_portable_path(str(self)))
+        except ValueError as error:
+            raise InvalidArgumentError(str(error)) from error
+
+    @classmethod
+    def _from_native(cls, value: str) -> PortablePath:
+        """Wrap a canonical portable path already produced by ``fdu-core``."""
+
+        return super().__new__(cls, value)
+
+    def __repr__(self) -> str:
+        return f"PortablePath({super().__repr__()})"
+
+
 class FilesystemError(OSError, FduError):
     """A filesystem failure that prevented an operation from producing a result.
 

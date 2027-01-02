@@ -873,6 +873,14 @@ pub struct TreeNode {
 }
 
 impl TreeNode {
+    /// Canonical POSIX-relative portable path matching [`crate::EntryValue::portable_path`].
+    ///
+    /// Derived on demand from [`Self::path`] so tree rows retain no duplicate path string.
+    #[must_use]
+    pub fn portable_path(&self) -> crate::PortablePath {
+        crate::path_identity::portable_path(&self.path)
+    }
+
     /// The node's measure object per population, when the request enabled content
     /// analysis ([`FileRow::metrics`]).
     pub fn metrics(&self) -> Option<&RowMetrics> {
@@ -1498,6 +1506,15 @@ pub struct FileRow {
 }
 
 impl FileRow {
+    /// Canonical POSIX-relative portable path matching [`crate::EntryValue::portable_path`].
+    ///
+    /// Derived on demand from [`Self::path`] so flat rows keep their 192-byte layout and
+    /// pay no extra allocation per row during walks.
+    #[must_use]
+    pub fn portable_path(&self) -> crate::PortablePath {
+        crate::path_identity::portable_path(&self.path)
+    }
+
     /// The row's measure object per population, when the request enabled content
     /// analysis; `None` otherwise, and for a symlink or other entry, which counts no
     /// regular file.
@@ -12190,5 +12207,64 @@ mod tests {
                 assert_eq!(actual.finish(path, known), expected.finish(path, known), "{path:?}");
             }
         }
+    }
+
+    #[test]
+    fn file_row_and_tree_node_carry_canonical_portable_path() {
+        let mut index = Index::new("/root");
+        let ops = vec![
+            Op::Upsert {
+                path: PathBuf::from("dir%1"),
+                kind: EntryKind::Dir,
+                attrs: Attrs::default(),
+            },
+            Op::Upsert {
+                path: PathBuf::from("dir%1/a%b.py"),
+                kind: EntryKind::File,
+                attrs: Attrs { size: 40, allocated: 40, ..Attrs::default() },
+            },
+            #[cfg(unix)]
+            Op::Upsert {
+                path: PathBuf::from("dir%1/a\\b.py"),
+                kind: EntryKind::File,
+                attrs: Attrs { size: 60, allocated: 60, ..Attrs::default() },
+            },
+        ];
+        index.apply_ok(&Observation::new(ops));
+        let query = Query { views: vec![ViewSpec::Tree, ViewSpec::Files], ..Query::default() };
+        let request = crate::query::Request::new(
+            crate::query::Basis::held_by(&index),
+            query,
+            std::time::SystemTime::UNIX_EPOCH,
+        );
+        let report =
+            report(&index, &request, std::time::SystemTime::UNIX_EPOCH, None).expect("report");
+        let files = report
+            .sections
+            .iter()
+            .find_map(|s| match s {
+                Section::Files { rows, .. } => Some(rows),
+                _ => None,
+            })
+            .expect("files section");
+        let pct_row = files.iter().find(|r| r.path == Path::new("dir%1/a%b.py")).expect("pct row");
+        assert_eq!(pct_row.portable_path().as_str(), "dir%251/a%25b.py");
+        #[cfg(unix)]
+        {
+            let bs_row =
+                files.iter().find(|r| r.path == Path::new("dir%1/a\\b.py")).expect("bs row");
+            assert_eq!(bs_row.portable_path().as_str(), "dir%251/a%5Cb.py");
+        }
+        let tree = report
+            .sections
+            .iter()
+            .find_map(|s| match s {
+                Section::Tree { root: Some(root), .. } => Some(root),
+                _ => None,
+            })
+            .expect("tree section");
+        assert_eq!(tree.portable_path().as_str(), "");
+        let dir_node = tree.children.iter().find(|n| n.path == Path::new("dir%1")).expect("dir%1");
+        assert_eq!(dir_node.portable_path().as_str(), "dir%251");
     }
 }

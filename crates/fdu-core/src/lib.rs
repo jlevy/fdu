@@ -99,7 +99,7 @@ pub use crate::control::{
 pub use crate::engine_contract::{
     Attrs, ChangeOutcome, ChangePoll, ChangeRequest, Clock, Commit, ContinuationId, CountResult,
     Coverage, CoverageReason, DEFAULT_COUNT_CAP, DiscoveryProgress, EffectiveChange, EngineVersion,
-    EntryKind, EntryValue, Error, Expectation, Fingerprint, FlatPage, Freshness, Impact,
+    EntryKind, EntryPath, EntryValue, Error, Expectation, Fingerprint, FlatPage, Freshness, Impact,
     ImpactDomain, IndexState, InvalidateReason, Issue, IssueKind, IssueSummary, Knowledge,
     LifecyclePhase, LimitedProjection, MAX_CONTINUATION_RECORD_BYTES, MAX_CONTINUATIONS,
     MAX_COUNT_CAP, MAX_DIRTY_PATHS, MAX_ISSUE_MESSAGE_BYTES, MAX_ISSUE_PATH_BYTES, MAX_PAGE_ROWS,

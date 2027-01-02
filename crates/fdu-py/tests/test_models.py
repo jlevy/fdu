@@ -205,11 +205,12 @@ def test_opened_tree_defaults_to_one_visible_level_and_encodes_its_shape() -> No
     assert (default.depth, default.include_ignored) == (1, True)
     assert _projection_wire(default) == {
         "kind": "tree",
-        "path": "",
+        "path": {"native": ""},
         "depth": 1,
         "include_ignored": True,
         "page": {"limit": 256, "max_work": 100_000},
     }
+    assert _projection_wire(opened.Tree.portable("src%251"))["path"] == {"portable": "src%251"}
 
     deep = _projection_wire(opened.Tree("src", depth=Bound.ALL, include_ignored=False))
     # The native grammar spells an unbounded depth the way `--depth all` does.

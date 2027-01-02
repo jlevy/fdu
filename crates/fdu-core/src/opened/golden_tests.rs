@@ -118,10 +118,10 @@ fn cold_progressive_knowledge() -> SessionTrace {
     cursor = poll(&opened, &mut trace, cursor, Duration::ZERO);
     let request = ReadRequest {
         projections: vec![
-            ReadProjection::Lookup { path: PathBuf::from("root.txt") },
-            ReadProjection::Lookup { path: PathBuf::from("target/leaf.txt") },
-            ReadProjection::Lookup { path: PathBuf::from("missing.txt") },
-            ReadProjection::RollUp { path: PathBuf::new() },
+            ReadProjection::lookup(PathBuf::from("root.txt")),
+            ReadProjection::lookup(PathBuf::from("target/leaf.txt")),
+            ReadProjection::lookup(PathBuf::from("missing.txt")),
+            ReadProjection::rollup(PathBuf::new()),
             ReadProjection::Diagnostics,
         ],
         expected: None,
@@ -266,14 +266,9 @@ fn coherent_projections_and_continuations() -> SessionTrace {
         &mut trace,
         ReadRequest {
             projections: vec![
-                ReadProjection::Lookup { path: PathBuf::from("a.txt") },
-                ReadProjection::RollUp { path: PathBuf::new() },
-                ReadProjection::Tree {
-                    path: PathBuf::new(),
-                    depth: crate::query::Bound::Limit(1),
-                    include_ignored: true,
-                    page,
-                },
+                ReadProjection::lookup(PathBuf::from("a.txt")),
+                ReadProjection::rollup(PathBuf::new()),
+                ReadProjection::tree(PathBuf::new(), crate::query::Bound::Limit(1), true, page),
                 ReadProjection::Flat {
                     selection: crate::query::EntrySelection::default(),
                     shape: RowShape::Full,
@@ -399,14 +394,14 @@ fn coherent_projections_and_continuations() -> SessionTrace {
         &mut trace,
         ReadRequest {
             projections: vec![
-                ReadProjection::Lookup { path: PathBuf::from("a.txt") },
-                ReadProjection::Tree {
-                    path: PathBuf::from("a.txt"),
-                    depth: crate::query::Bound::Limit(1),
-                    include_ignored: true,
+                ReadProjection::lookup(PathBuf::from("a.txt")),
+                ReadProjection::tree(
+                    PathBuf::from("a.txt"),
+                    crate::query::Bound::Limit(1),
+                    true,
                     page,
-                },
-                ReadProjection::RollUp { path: PathBuf::from("dir") },
+                ),
+                ReadProjection::rollup(PathBuf::from("dir")),
             ],
             expected: None,
         },
@@ -435,7 +430,7 @@ fn coherent_projections_and_continuations() -> SessionTrace {
                 shape: RowShape::Compact,
                 page,
             },
-            ReadProjection::Lookup { path: PathBuf::from("b.txt") },
+            ReadProjection::lookup(PathBuf::from("b.txt")),
         ],
         expected: None,
     });
@@ -574,7 +569,7 @@ fn ownership_races_and_shutdown() -> SessionTrace {
     trace.record_text("action.refresh.concurrent", "refresh([late.txt])");
     let refresher = raced.clone();
     let refresh_thread =
-        std::thread::spawn(move || refresher.refresh(&[PathBuf::from("late.txt")]));
+        std::thread::spawn(move || refresher.refresh(&[crate::EntryPath::native("late.txt")]));
     race_controls.gate(TestPoint::AfterRefreshVerification).wait_reached();
     trace.record_text("barrier", "reached after-refresh-verification");
     let race_closer = raced.clone();
@@ -650,7 +645,8 @@ fn poll(
 
 fn refresh(opened: &OpenedIndex, trace: &mut SessionTrace, paths: &[PathBuf]) {
     trace.record("action.refresh", &paths);
-    let result = opened.refresh(paths);
+    let entry_paths: Vec<crate::EntryPath> = paths.iter().map(crate::EntryPath::from).collect();
+    let result = opened.refresh(&entry_paths);
     trace.record("result.refresh", &result);
     trace.observe_refresh(&result);
     result.expect("refresh result");
@@ -658,7 +654,8 @@ fn refresh(opened: &OpenedIndex, trace: &mut SessionTrace, paths: &[PathBuf]) {
 
 fn prioritize(opened: &OpenedIndex, trace: &mut SessionTrace, paths: &[PathBuf]) {
     trace.record("action.prioritize", &paths);
-    let result = opened.prioritize(paths);
+    let entry_paths: Vec<crate::EntryPath> = paths.iter().map(crate::EntryPath::from).collect();
+    let result = opened.prioritize(&entry_paths);
     trace.record("result.prioritize", &result);
     trace.observe_priority(&result);
     result.expect("priority result");
@@ -713,13 +710,13 @@ fn final_read(opened: &OpenedIndex, trace: &mut SessionTrace) {
         ReadRequest {
             projections: vec![
                 ReadProjection::Diagnostics,
-                ReadProjection::RollUp { path: PathBuf::new() },
-                ReadProjection::Tree {
-                    path: PathBuf::new(),
-                    depth: crate::query::Bound::Limit(1),
-                    include_ignored: true,
-                    page: PageRequest { limit: 4_096, max_work: 1_000_000 },
-                },
+                ReadProjection::rollup(PathBuf::new()),
+                ReadProjection::tree(
+                    PathBuf::new(),
+                    crate::query::Bound::Limit(1),
+                    true,
+                    PageRequest { limit: 4_096, max_work: 1_000_000 },
+                ),
                 ReadProjection::Flat {
                     selection: crate::query::EntrySelection::default(),
                     shape: RowShape::Full,
