@@ -154,6 +154,14 @@ contain. [The correctness runbook](docs/project/guides/correctness-runbook.md) i
 manual pass for that: run it before tagging a release, and after any change to cache
 identity, serving, or reconciliation.
 
+Adding or materially changing an in-tree code-structure parser (`fdu-lean`, `fdu-c-cpp`,
+or a future custom scanner) requires completing Tier A of
+[the parser qualification runbook](docs/project/guides/parser-qualification.md)
+(multi-codebase independent-oracle verification, adversarial O(N) and bounds probes, and
+a committed evidence record under `docs/project/research/evidence/`) before promoting
+the pull request out of draft; third-party parser crate visitors (`ruff`, `oxc`, `syn`)
+follow Tier B.
+
 ### Terminology
 
 Compile-time Cargo features are **build features** in prose (comments, docs, commits,

@@ -116,7 +116,7 @@ const DOCS_POINTER: &str = r"Agent setup:
 Examples:
   fdu .                         directory sizes (metadata only)
   fdu . --view=code,documents   lines of code by language, words by document type
-  fdu . --extract=graph         code-structure graph (Python, JS/TS, Rust, Lean 4)
+  fdu . --extract=graph         code-structure graph (Python, JS/TS, Rust, Lean 4, C/C++)
   fdu . --ignored=exclude       omit entries covered by .gitignore
   fdu . --view=summary          one total for the tree
   fdu . --kind file --since 24h
@@ -189,7 +189,7 @@ START HERE
 
     fdu .                                      directory sizes (the default)
     fdu . --view=code,documents                lines of code and words, one scan
-    fdu . --extract=graph                      code-structure graph (Python, JS/TS, Rust, Lean 4)
+    fdu . --extract=graph                      code-structure graph (Python, JS/TS, Rust, Lean 4, C/C++)
     fdu . --view=code                          standard lines of code by language
     fdu . --view=documents                     words and pages by document format
     fdu . --ignored=exclude                    omit entries covered by .gitignore
@@ -404,7 +404,7 @@ CONTENT ANALYSIS
 GRAPH EXTRACTION
   --extract=graph streams the retained path graph plus in-process code-structure
   entities and written relationships (imports, inherits, implements) in fdu.graph/1
-  format for Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4.
+  format for Python, JavaScript/JSX, TypeScript/TSX, Rust, Lean 4, and C/C++.
   --extract=metadata-graph emits directory and file metadata only, reading no
   source bodies, and works even when built without the `structure` build feature.
 
@@ -412,8 +412,8 @@ GRAPH EXTRACTION
     fdu . --extract=graph --graph-lang=python,typescript,rust --format=json
     fdu . --extract=metadata-graph --format=json
 
-  --graph-lang accepts a comma-separated list of dialects (python, javascript,
-  jsx, typescript, tsx, rust, lean) or aliases (py, js, ts, rs, lean4).
+  --graph-lang accepts dialects (python, javascript, jsx, typescript, tsx, rust,
+  lean, c, cpp) or aliases (py, js, ts, rs, lean4, c++, cxx, cc, hpp); .h uses source.
   --graph-max-file-bytes overrides the per-file source byte cap (default 4 MiB).
   --format accepts jsonl (default) or json. Scope, cache, --allow-partial,
   --color, and --quiet apply; view, selection",
@@ -945,7 +945,7 @@ pub struct Cli {
 
     // ---- extraction: retained graph export ----
     /// Stream an fdu.graph/1 path graph instead of a report: `graph` extracts code structure
-    /// (Python, JS/JSX, TS/TSX, Rust, Lean 4); `metadata-graph` emits paths and metadata only.
+    /// (Python, JS/JSX, TS/TSX, Rust, Lean 4, C/C++); `metadata-graph` emits paths and metadata only.
     #[arg(
         long,
         value_name = "KIND",
@@ -955,7 +955,7 @@ pub struct Cli {
     pub extract: Option<String>,
 
     /// Comma-separated languages for --extract=graph: python, javascript, jsx, typescript, tsx,
-    /// rust, lean (aliases: py, js, ts, rs, lean4; default: all supported).
+    /// rust, lean, c, cpp (aliases: py, js, ts, rs, lean4, c++, cxx, cc, hpp; default: all supported).
     #[arg(long, value_name = "LANGS", requires = "extract", help_heading = "EXTRACTION")]
     pub graph_lang: Option<String>,
 

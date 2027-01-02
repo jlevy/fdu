@@ -13,7 +13,7 @@ live change feed, the Rust and Python libraries, speed, and comparison with othe
 - [Machine output and schemas](machine-output.md): `fdu.report/14`, `fdu.stream/3`,
   `fdu.cache/4`, and `fdu.graph/1`
 - [Code-structure graph extraction](project/guides/graph-extraction.md): Python,
-  JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4 across CLI, Python, and Rust
+  JavaScript/JSX, TypeScript/TSX, Rust, Lean 4, and C/C++ across CLI, Python, and Rust
 - [Find what was written recently](usage.md#find-what-was-written-recently): where disk
   space went over a window, from one scan with no saved state
 - [Performance measurements](performance-measurements.md): run times and throughput
@@ -64,8 +64,11 @@ live change feed, the Rust and Python libraries, speed, and comparison with othe
 ## Active Implementation Plans
 
 - [Code structure and graph extraction](project/specs/active/plan-2026-11-30-fdu-code-structure-scanners.md):
-  0.8.0 five-language extraction architecture and roadmap for sidecar caching,
+  code-structure extraction architecture and roadmap for sidecar caching,
   `--analyze=graph`, and cross-file links
+- [C and C++ code-structure graph extraction](project/specs/active/plan-2027-01-01-fdu-c-cpp-graph-extraction.md):
+  pure-Rust `fdu-c-cpp` extractor, verified-source `.h` disambiguation, and
+  multi-codebase Clang AST qualification
 
 ## Completed Implementation Plans
 
@@ -89,6 +92,12 @@ live change feed, the Rust and Python libraries, speed, and comparison with othe
 - [Agent and contributor instructions](../AGENTS.md)
 - [Supply-chain policy](../SUPPLY-CHAIN-SECURITY.md)
 - [Integration runbook](project/guides/integration-runbook.md)
+- [Correctness runbook](project/guides/correctness-runbook.md): warm-against-cold cache
+  verification over real directory trees
+- [Parser qualification runbook](project/guides/parser-qualification.md): mandatory
+  multi-codebase independent-oracle qualification standard for all built-in
+  code-structure parsers (with
+  [C and C++ evidence](project/research/evidence/parser-qualification-c-cpp-2027-01-01.md))
 - [Installed CLI QA playbook](../tests/qa/cli-installed-e2e.qa.md): sequential
   PATH-binary views, cache × analyze timings, and bounded large-tree checks
 - [Release process](project/guides/release-process.md)

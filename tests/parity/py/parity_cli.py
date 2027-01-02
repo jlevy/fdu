@@ -23,6 +23,7 @@ mapping by name.
 from __future__ import annotations
 
 import sys
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import NoReturn
@@ -190,6 +191,10 @@ class Args:
         self.analyze = "none"
         self.analysis_workers = 0
         self.format = fdu.Format.TEXT
+        self.format_explicit = False
+        self.extract: str | None = None
+        self.graph_lang: str | None = None
+        self.graph_max_file_bytes: int | None = None
         self.color = "auto"
         # Accepted for grammar parity only: the shim never draws, and neither does the
         # binary anywhere the parity harness runs it.
@@ -284,6 +289,13 @@ def parse_args(argv: list[str]) -> Args:
             args.analysis_workers = int(take())
         elif flag == "--format":
             args.format = parse_format(take())
+            args.format_explicit = True
+        elif flag == "--extract":
+            args.extract = take()
+        elif flag == "--graph-lang":
+            args.graph_lang = take()
+        elif flag == "--graph-max-file-bytes":
+            args.graph_max_file_bytes = int(take())
         elif flag == "--tree":
             args.format = fdu.Format.TREE
         elif flag == "--long":
@@ -570,6 +582,43 @@ def exit_code(args: Args, status: fdu.Status) -> int:
     return 1
 
 
+def run_graph_extraction(args: Args) -> int:
+    if args.extract not in ("graph", "metadata-graph"):
+        raise UsageError(f'invalid --extract "{args.extract}": expected metadata-graph or graph')
+    include_structure = args.extract == "graph"
+    if args.format_explicit:
+        if args.format not in (fdu.Format.JSON, fdu.Format.JSONL):
+            raise UsageError(f"--extract={args.extract} requires --format=json or --format=jsonl")
+        graph_format = args.format
+    else:
+        graph_format = fdu.Format.JSONL
+    languages: tuple[str, ...] | None = None
+    if args.graph_lang is not None:
+        languages = tuple(tok.strip() for tok in args.graph_lang.split(",") if tok.strip())
+    limits: fdu.ExtractionLimits | None = None
+    if args.graph_max_file_bytes is not None:
+        limits = fdu.ExtractionLimits(max_file_bytes=args.graph_max_file_bytes)
+    prepared = fdu.prepare_graph(
+        args.roots if len(args.roots) > 1 else (args.root or "."),
+        cache=args.cache,
+        stale_ok=args.stale_ok,
+        cache_dir=args.cache_dir,
+        scan=scan_options(args),
+    )
+    with tempfile.TemporaryDirectory() as td:
+        dest = Path(td) / "graph.out"
+        report = prepared.write_graph(
+            dest,
+            format=graph_format,
+            include_structure=include_structure,
+            languages=languages,
+            limits=limits,
+        )
+        sys.stdout.buffer.write(dest.read_bytes())
+        sys.stdout.buffer.flush()
+    return 0 if (report.complete or args.allow_partial) else 2
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     try:
@@ -596,6 +645,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.watch:
         one_path_for(args, "--watch")
         return run_watch(args)
+
+    if args.extract is not None:
+        return run_graph_extraction(args)
 
     # fdu.report, not fdu.open().report(): the command line runs one-shot, retaining the
     # least state the request needs, and a session would retain an index and write a

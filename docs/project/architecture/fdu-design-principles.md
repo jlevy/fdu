@@ -1126,6 +1126,18 @@ Two hazards worth remembering, both found the hard way:
   `Drop`. Derived drop glue recurses per level, so a deep tree overflowed the stack on
   release even after rendering was fixed.
 
+### Parsers Qualify Against Independent Oracles on Real Codebases
+
+Unit fixtures and file-admission rates cannot falsify a code-structure parser: real
+codebases exercise preprocessor idioms, dialect overlaps, and nesting pathologies that
+hand-written fixtures miss.
+In-tree hand-written extractors (`fdu-lean`, `fdu-c-cpp`, and future custom scanners)
+must qualify against an independent standard parser or reference compiler on pinned real
+repositories before leaving draft, while third-party parser crate visitors (`ruff`,
+`oxc`, `syn`) require full oracle sweeps only on new dialects or traversal rewrites.
+Reference compilers stay strictly outside production dependencies; see
+[the parser qualification runbook](../guides/parser-qualification.md).
+
 ## Performance
 
 ### Fast without the OS’s Help; Faster with It
@@ -1226,9 +1238,9 @@ real dependency tree to shed:
   index, snapshot, CLI, and Python surfaces working, and the index never learns what a
   filesystem event is.
 - `structure` adds the built-in pure-Rust code-structure parsers (`ruff_python_parser`,
-  `oxc_parser`, `syn`, and the Lean 4 extractor); removing it keeps `fdu-core`
-  dependency-minimal while preserving the `StructureExtractor` trait and metadata-only
-  graph streaming.
+  `oxc_parser`, `syn`, and the in-tree Lean 4 and C/C++ extractors); removing it keeps
+  `fdu-core` dependency-minimal while preserving the `StructureExtractor` trait and
+  metadata-only graph streaming.
 
 `.gitignore` handling has no external dependency tree, so it is always compiled in, and
 `ScanConfig::read_controls` is the per-request switch for its filesystem reads, on by

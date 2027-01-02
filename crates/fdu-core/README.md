@@ -42,7 +42,7 @@ metadata or code-structure exports, and `structure::StructureRegistry` /
 `structure::StructureExtractor` to filter or register language extractors.
 The crate has no default build features: enable `watch` for native filesystem
 notifications and `structure` for the built-in Python, JavaScript/JSX, TypeScript/TSX,
-Rust, and Lean 4 extractors.
+Rust, Lean 4, C, and C++ extractors.
 
 ## Documentation
 

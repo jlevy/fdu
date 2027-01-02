@@ -69,7 +69,7 @@ fdu . --view=ages                         # when the space arrived, in age bands
 fdu . --view=volumes                      # how full the disk is
 fdu . --ignored=exclude                   # leave out entries .gitignore rules match
 fdu . --view=summary,types --format=json  # versioned machine output
-fdu . --extract=graph --format=jsonl      # code-structure graph (5 languages, 7 dialects)
+fdu . --extract=graph --format=jsonl      # multi-language code-structure graph (9 dialects)
 fdu --docs                                # the offline usage guide
 ```
 
@@ -86,10 +86,11 @@ cargo add fdu
 ```
 
 The default `watch` and `structure` build features add the OS-native watch layer and
-in-process 5-language code-structure extraction; `cargo add fdu --no-default-features`
-leaves both out, and each can be enabled independently.
-The command line’s own dependencies come with `fdu` either way, so an embedding that
-wants none of them depends on [`fdu-core`](https://crates.io/crates/fdu-core) instead.
+in-process multi-language code-structure extraction;
+`cargo add fdu --no-default-features` leaves both out, and each can be enabled
+independently. The command line’s own dependencies come with `fdu` either way, so an
+embedding that wants none of them depends on
+[`fdu-core`](https://crates.io/crates/fdu-core) instead.
 The API is documented on [docs.rs](https://docs.rs/fdu), and
 [the repository README](https://github.com/jlevy/fdu#as-a-rust-library) has examples.
 

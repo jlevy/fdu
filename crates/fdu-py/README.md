@@ -53,7 +53,7 @@ Choose among four entry-point groups over the same Rust engine:
 | --- | --- |
 | Report API: `fdu.report()` | One answer per invocation or job, from a summary to a detailed report |
 | Index API: `fdu.open()` / `fdu.scan()` | Prepare once, reuse queries, and control refresh; supports content analysis and cache policy on open |
-| Graph API: `fdu.prepare_graph()` | Prepare one immutable snapshot to stream `fdu.graph/1` metadata or 5-language code-structure graphs |
+| Graph API: `fdu.prepare_graph()` | Prepare one immutable snapshot to stream `fdu.graph/1` metadata or multi-language code-structure graphs |
 | Progressive API: `fdu.opened.OpenedIndex.open()` | Read during discovery, consume bounded pages, or follow changes in offline jobs or interactive applications |
 
 For a standalone final metadata summary, use an explicit summary request:
@@ -185,7 +185,7 @@ One `Index` object still has `PyO3` runtime borrow exclusion: an overlapping cal
 that same object is rejected rather than becoming an unsynchronized shared-index access.
 The wheel enables both optional build features (`watch` and `structure`), exposing
 `Index.watch()` as a closable, query-bound change feed and `PreparedGraph.write_graph()`
-for in-process 5-language code-structure extraction.
+for in-process multi-language code-structure extraction.
 It copies the index into an independent session; iteration verifies and applies changes
 there and drives persistence.
 `Watch.report()` returns its latest applied answer without draining events or updating
@@ -419,8 +419,8 @@ one or several disjoint roots, sharing a single `snapshot` identity across ordin
 reports (`PreparedGraph.report()`) and streaming `fdu.graph/1` exports
 (`PreparedGraph.write_graph()` and `PreparedGraph.write_metadata()`, writing `json` or
 `jsonl`). `write_graph()` extracts declarations and written relationships in-process for
-Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4 with optional `languages`
-filtering and `ExtractionLimits` bounds, returning a `GraphExportReport`.
+Python, JavaScript/JSX, TypeScript/TSX, Rust, Lean 4, and C/C++ with optional
+`languages` filtering and `ExtractionLimits` bounds, returning a `GraphExportReport`.
 
 ```python
 from pathlib import Path

@@ -910,19 +910,20 @@ fdu . --extract=metadata-graph --format=json                 # paths and metadat
 
 `--extract=graph` streams `fdu.graph/1` records containing every retained directory,
 file, declaration entity, and written relationship (`imports`, `inherits`, `implements`)
-across Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4 using pure-Rust
+across Python, JavaScript/JSX, TypeScript/TSX, Rust, Lean 4, and C/C++ using pure-Rust
 in-process parsers. `--extract=metadata-graph` exports directory and file metadata only,
 reading no source bodies, and works even in builds without the `structure` build
 feature.
 
 `--graph-lang` accepts `python` (`py`), `javascript` (`js`), `jsx`, `typescript` (`ts`),
-`tsx`, `rust` (`rs`), and `lean` (`lean4`). Scope flags (`--scan-depth`,
-`--one-filesystem`, `--no-gitignore`, `--gitignore-budget`, `--gitignore-line-limit`),
-cache flags (`--cache`, `--stale-ok`, `--cache-dir`), `--format=json|jsonl`,
-`--allow-partial`, `--color`, and `--quiet` apply; view, selection, `--analyze`, and
-`--watch` flags are refused so a graph covers the full retained scope.
-Check the terminal `summary.complete` and `summary.coverage` fields; an incomplete
-export exits 2 unless `--allow-partial` is set.
+`tsx`, `rust` (`rs`), `lean` (`lean4`), `c`, and `cpp` (`c++`, `cxx`, `cc`, `hpp`).
+Ambiguous `.h` headers are classified as `c` or `cpp` from their verified source bytes.
+Scope flags (`--scan-depth`, `--one-filesystem`, `--no-gitignore`, `--gitignore-budget`,
+`--gitignore-line-limit`), cache flags (`--cache`, `--stale-ok`, `--cache-dir`),
+`--format=json|jsonl`, `--allow-partial`, `--color`, and `--quiet` apply; view,
+selection, `--analyze`, and `--watch` flags are refused so a graph covers the full
+retained scope. Check the terminal `summary.complete` and `summary.coverage` fields; an
+incomplete export exits 2 unless `--allow-partial` is set.
 
 See [machine output](machine-output.md#code-structure-graphs-fdugraph1) for the wire
 schema and [graph extraction](project/guides/graph-extraction.md) for Python and Rust
