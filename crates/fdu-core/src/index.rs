@@ -41,11 +41,13 @@ use crate::content::{
     ContentRollUp, RestoreCandidate, RestoreCandidates,
 };
 use crate::engine_contract::{
-    Attrs, Clock, Commit, Coverage, CoverageReason, DiscoveryProgress, EffectiveChange,
-    EntryIdentity, EntryKind, Expectation, Freshness, Impact, ImpactDomain, IndexState,
-    InvalidateReason, Issue, LifecyclePhase, MAX_DIRTY_PATHS, MAX_RETAINED_ISSUES, Observation,
-    ObservationOp, Op, PathExpectation, PathState, Provenance, ScanScope, Source, StateTransition,
-    Status, Times, Work,
+    Attrs, ChangeDetail, Clock, Commit, Coverage, CoverageReason, DiscoveryProgress,
+    EffectiveChange, EntryIdentity, EntryKind, Expectation, Freshness, Impact, ImpactDomain,
+    IndexState, InvalidateReason, Issue, IssueKind, LifecyclePhase, MAX_ANCESTOR_PATHS,
+    MAX_CHANGED_PATHS, MAX_REMOVED_SUBTREES, MAX_RETAINED_ISSUES, Observation, ObservationOp,
+    ObservationState, Op, PathExpectation, PathState, PortablePath, Provenance, ScanScope, Source,
+    StateTransition, Status, Times, Work, insert_collapsed_removed_subtree,
+    prune_covered_by_prefix,
 };
 
 /// Verification intervals kept before the oldest are dropped.
@@ -1685,6 +1687,31 @@ impl ConsequenceSink for NoConsequences {
     fn state(&mut self, _transition: impl FnOnce() -> StateTransition) {}
 }
 
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct JournalEntry {
+    commit: Commit,
+    state_after: IndexState,
+}
+
+/// Borrowed-journal cut assembled under the index read guard without cloning unselected
+/// commits or commit bodies on [`ChangeDetail::Impact`].
+pub(crate) struct JournalPoll {
+    pub(crate) head_clock: Clock,
+    pub(crate) head_state: IndexState,
+    pub(crate) cut_clock: Clock,
+    pub(crate) cut_state: IndexState,
+    pub(crate) outcome: JournalPollOutcome,
+    pub(crate) commits_visited: u64,
+    pub(crate) commits_returned: u64,
+}
+
+pub(crate) enum JournalPollOutcome {
+    Truncated,
+    Idle,
+    Changes { commits: Vec<Commit>, impact: Impact },
+    ImpactOnly { first_clock: Clock, last_clock: Clock, commit_count: u64, impact: Impact },
+}
+
 /// The in-memory hierarchical index.
 #[derive(Clone, Debug)]
 pub struct Index {
@@ -1697,7 +1724,7 @@ pub struct Index {
     /// entry's `u32` revision has wrapped.
     revision_epoch: u32,
     clock: Clock,
-    journal: VecDeque<Commit>,
+    journal: VecDeque<JournalEntry>,
     journal_cost: usize,
     journal_capacity_bytes: usize,
     /// Oldest clock still represented in `journal`.
@@ -2020,12 +2047,25 @@ pub(crate) struct DiscoveryCommit {
     pub(crate) transition: Option<DiscoveryTransition>,
 }
 
+/// Single-pass root-to-leaf lookup outcome (`C4`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LookupOutcome {
+    Present(EntryId),
+    KnownAbsent,
+    Unknown,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum DiscoveryTransition {
     Begin,
+    #[cfg_attr(not(feature = "watch"), allow(dead_code))]
+    BeginWithObservation(ObservationState),
     Finish,
     BudgetRefused(Issue),
-    Inaccessible { issues: Vec<Issue>, omitted: u64 },
+    Inaccessible {
+        issues: Vec<Issue>,
+        omitted: u64,
+    },
     Cancelled,
     Failed(Issue),
 }
@@ -2047,7 +2087,11 @@ pub(crate) enum ObservationTransition {
     /// so its causes are retained here, where partial freshness can be explained. Both
     /// watch drivers publish it: the opened root's observer and `Watcher::apply_next`.
     Unreadable { issues: Vec<Issue>, omitted: u64 },
-    /// Observation could not establish or retain a trustworthy live boundary.
+    /// Recoverable watch/observer loss: degrades observation durably to
+    /// [`ObservationState::Unavailable`] while keeping retained data readable and manual
+    /// refreshes working.
+    Unavailable(Issue),
+    /// Non-recoverable observation provider failure that ends useful work.
     Failed(Issue),
 }
 
@@ -2111,6 +2155,15 @@ impl IndexHandle {
         )?;
         record_batch(BatchProvenance::Opened, observation.len(), outcome.stats);
         Ok(outcome)
+    }
+
+    #[cfg(all(feature = "watch", test))]
+    pub(crate) fn set_initial_observation(
+        &self,
+        observation: ObservationState,
+    ) -> crate::Result<()> {
+        self.write_index()?.set_initial_observation(observation);
+        Ok(())
     }
 
     #[cfg(feature = "watch")]
@@ -3718,10 +3771,16 @@ impl Index {
                 // Every transition but these two ends discovery's bulk growth.
                 let ends_discovery = !matches!(
                     transition,
-                    DiscoveryTransition::Begin | DiscoveryTransition::Inaccessible { .. }
+                    DiscoveryTransition::Begin
+                        | DiscoveryTransition::BeginWithObservation(_)
+                        | DiscoveryTransition::Inaccessible { .. }
                 );
                 match transition {
-                    DiscoveryTransition::Begin => {
+                    DiscoveryTransition::Begin | DiscoveryTransition::BeginWithObservation(_) => {
+                        let observation = match transition {
+                            DiscoveryTransition::BeginWithObservation(obs) => obs,
+                            _ => self.state.observation,
+                        };
                         for slot in &mut self.arena {
                             if let Slot::Occupied(entry) = slot
                                 && entry.kind == EntryKind::Dir
@@ -3735,6 +3794,7 @@ impl Index {
                             coverage: Coverage::Partial(CoverageReason::Building),
                             freshness: Freshness::Fresh,
                             source: Source::Scanned,
+                            observation,
                             progress: DiscoveryProgress::default(),
                             issues: crate::IssueSummary::default(),
                         };
@@ -3748,7 +3808,15 @@ impl Index {
                             self.state.coverage = Coverage::Complete;
                         }
                         self.state.freshness = if self.state.coverage == Coverage::Complete {
-                            Freshness::Fresh
+                            if matches!(
+                                self.state.observation,
+                                ObservationState::Unavailable { .. }
+                            ) {
+                                self.mark_root_at_least_stale();
+                                Freshness::Stale
+                            } else {
+                                Freshness::Fresh
+                            }
                         } else {
                             Freshness::Partial
                         };
@@ -3760,6 +3828,13 @@ impl Index {
                         self.state.phase = LifecyclePhase::Stopped;
                         self.state.coverage = Coverage::Partial(CoverageReason::Budget);
                         self.state.freshness = Freshness::Fresh;
+                        if matches!(
+                            self.state.observation,
+                            ObservationState::Starting | ObservationState::Active
+                        ) {
+                            self.state.observation =
+                                ObservationState::Unavailable { reason: IssueKind::ResourceBudget };
+                        }
                         if !already_stopped_for_budget {
                             self.retain_issue(issue);
                         }
@@ -3779,11 +3854,22 @@ impl Index {
                         if self.state.coverage != Coverage::Complete {
                             self.state.coverage = Coverage::Partial(CoverageReason::Cancelled);
                         }
+                        if matches!(
+                            self.state.observation,
+                            ObservationState::Starting | ObservationState::Active
+                        ) {
+                            self.state.observation =
+                                ObservationState::Unavailable { reason: IssueKind::ObservationGap };
+                        }
                     }
                     DiscoveryTransition::Failed(issue) => {
                         self.state.phase = LifecyclePhase::Failed;
                         self.state.coverage = Coverage::Partial(CoverageReason::Failed);
                         self.state.freshness = Freshness::Partial;
+                        if self.state.observation == ObservationState::Starting {
+                            self.state.observation =
+                                ObservationState::Unavailable { reason: issue.kind };
+                        }
                         self.retain_issue(issue);
                     }
                 }
@@ -3799,11 +3885,15 @@ impl Index {
                     if self.state.phase == LifecyclePhase::Ready {
                         self.state.phase = LifecyclePhase::Reconciling;
                         self.state.freshness = Freshness::Reconciling;
+                        if self.state.observation == ObservationState::Disabled {
+                            self.state.observation = ObservationState::Starting;
+                        }
                     }
                 }
                 ObservationTransition::Watching { issues, omitted } => {
                     if self.state.phase == LifecyclePhase::Reconciling {
                         self.state.phase = LifecyclePhase::Watching;
+                        self.state.observation = ObservationState::Active;
                         if !issues.is_empty() || omitted > 0 {
                             self.state.coverage = Coverage::Partial(CoverageReason::Inaccessible);
                             for issue in issues {
@@ -3837,10 +3927,43 @@ impl Index {
                         self.retain_omitted(omitted);
                     }
                 }
+                ObservationTransition::Unavailable(issue) => {
+                    if matches!(self.state.phase, LifecyclePhase::Stopped | LifecyclePhase::Failed)
+                    {
+                        // Terminal roots keep their terminal ObservationState reason,
+                        // Freshness, and issue set immutable against late watch exits (`B5`).
+                    } else {
+                        if matches!(
+                            self.state.phase,
+                            LifecyclePhase::Watching | LifecyclePhase::Reconciling
+                        ) {
+                            self.state.phase = LifecyclePhase::Ready;
+                        }
+                        self.state.observation =
+                            ObservationState::Unavailable { reason: issue.kind };
+                        // Clear per-subtree watcher registration gaps so subsequent manual
+                        // full refreshes can reach `Freshness::Fresh` while durable
+                        // `ObservationState::Unavailable` keeps lost observation visible (`B4`).
+                        self.unobserved.clear();
+                        self.mark_root_at_least_stale();
+                        if self.state.coverage == Coverage::Partial(CoverageReason::Inaccessible)
+                            || self.state.freshness == Freshness::Partial
+                            || self.freshness() == Freshness::Partial
+                        {
+                            self.state.freshness = Freshness::Partial;
+                        } else {
+                            self.state.freshness = Freshness::Stale;
+                        }
+                        self.retain_issue(issue);
+                    }
+                }
                 ObservationTransition::Failed(issue) => {
                     if self.state.phase != LifecyclePhase::Stopped {
                         self.state.phase = LifecyclePhase::Failed;
                         self.state.freshness = Freshness::Partial;
+                        self.state.observation =
+                            ObservationState::Unavailable { reason: issue.kind };
+                        self.unobserved.clear();
                         self.retain_issue(issue);
                     }
                 }
@@ -4155,12 +4278,12 @@ impl Index {
                     counts.journal_dropped_commits =
                         counts.journal_dropped_commits.saturating_add(1);
                 });
-                self.journal_cost -= dropped.retained_cost();
-                self.journal_floor = dropped.clock;
+                self.journal_cost -= dropped.commit.retained_cost();
+                self.journal_floor = dropped.commit.clock;
             }
         }
         self.journal_cost += cost;
-        self.journal.push_back(commit.clone());
+        self.journal.push_back(JournalEntry { commit: commit.clone(), state_after: self.state });
         crate::counters::bump(|counts| {
             counts.journal_cloned_commits = counts.journal_cloned_commits.saturating_add(1);
             counts.journal_retained_commits = counts.journal_retained_commits.saturating_add(1);
@@ -4873,6 +4996,17 @@ impl Index {
         epoch
     }
 
+    /// Mark the root at least `Stale` without downgrading an existing `Partial` mark (`A5`, `B6`).
+    fn mark_root_at_least_stale(&mut self) {
+        if self
+            .freshness_marks
+            .get(Path::new(""))
+            .is_none_or(|mark| mark.state.rank() < Freshness::Stale.rank())
+        {
+            self.mark_unfresh(Path::new(""), Freshness::Stale);
+        }
+    }
+
     /// Mint the next freshness epoch, which orders passes and marks against each other.
     fn next_freshness_epoch(&mut self) -> u64 {
         self.freshness_epoch =
@@ -4906,16 +5040,124 @@ impl Index {
         PathExpectation::new(self.path_state(path), self.entry_identity(path), None)
     }
 
+    /// Set the initial observation state on a freshly constructed opened root when
+    /// test-only `discovery_disabled` bypasses `DiscoveryTransition::Begin`.
+    #[cfg(all(feature = "watch", test))]
+    pub(crate) fn set_initial_observation(&mut self, observation: ObservationState) {
+        self.state.observation = observation;
+    }
+
     /// Exact commits applied since `clock`, oldest first.
     pub fn since(&self, clock: Clock) -> Since {
+        let start = self.journal.partition_point(|entry| entry.commit.clock <= clock);
         let commits: Vec<Commit> =
-            self.journal.iter().filter(|commit| commit.clock > clock).cloned().collect();
+            self.journal.range(start..).map(|entry| entry.commit.clone()).collect();
         Since {
             commits,
             clock: self.clock,
             state: self.state,
             truncated: clock < self.journal_floor,
         }
+    }
+
+    /// Borrowed-journal cut after `after`, capped at `max_commits`, with exact
+    /// `(cut_clock, cut_state)` at the last included commit and zero tail cloning.
+    pub(crate) fn poll_journal(
+        &self,
+        after: Clock,
+        max_commits: Option<std::num::NonZeroU32>,
+        detail: ChangeDetail,
+    ) -> JournalPoll {
+        if after < self.journal_floor {
+            return JournalPoll {
+                head_clock: self.clock,
+                head_state: self.state,
+                cut_clock: self.clock,
+                cut_state: self.state,
+                outcome: JournalPollOutcome::Truncated,
+                commits_visited: 0,
+                commits_returned: 0,
+            };
+        }
+        let start = self.journal.partition_point(|entry| entry.commit.clock <= after);
+        if start >= self.journal.len() {
+            return JournalPoll {
+                head_clock: self.clock,
+                head_state: self.state,
+                cut_clock: self.clock,
+                cut_state: self.state,
+                outcome: JournalPollOutcome::Idle,
+                commits_visited: 0,
+                commits_returned: 0,
+            };
+        }
+        let available = self.journal.len() - start;
+        let take = match max_commits {
+            Some(limit) => available.min(usize::try_from(limit.get()).unwrap_or(usize::MAX)),
+            None => available,
+        };
+        let end = start + take;
+        let first = &self.journal[start];
+        let last = &self.journal[end - 1];
+        let count = u64::try_from(take).unwrap_or(u64::MAX);
+        let impact = if take == 1 {
+            first.commit.impact.clone()
+        } else {
+            let mut accumulator = crate::engine_contract::ImpactAccumulator::default();
+            for entry in self.journal.range(start..end) {
+                accumulator.fold(&entry.commit.impact);
+            }
+            accumulator.finish()
+        };
+        match detail {
+            ChangeDetail::Commits => {
+                let commits =
+                    self.journal.range(start..end).map(|entry| entry.commit.clone()).collect();
+                JournalPoll {
+                    head_clock: self.clock,
+                    head_state: self.state,
+                    cut_clock: last.commit.clock,
+                    cut_state: last.state_after,
+                    outcome: JournalPollOutcome::Changes { commits, impact },
+                    commits_visited: count,
+                    commits_returned: count,
+                }
+            }
+            ChangeDetail::Impact => JournalPoll {
+                head_clock: self.clock,
+                head_state: self.state,
+                cut_clock: last.commit.clock,
+                cut_state: last.state_after,
+                outcome: JournalPollOutcome::ImpactOnly {
+                    first_clock: first.commit.clock,
+                    last_clock: last.commit.clock,
+                    commit_count: count,
+                    impact,
+                },
+                commits_visited: count,
+                commits_returned: 0,
+            },
+        }
+    }
+
+    /// Fold the bounded [`Impact`] across `(after, self.clock]` without cloning commits.
+    pub(crate) fn impact_since(&self, after: Clock) -> Impact {
+        if after < self.journal_floor {
+            return Impact::full_reset();
+        }
+        let start = self.journal.partition_point(|entry| entry.commit.clock <= after);
+        let remaining = self.journal.len().saturating_sub(start);
+        if remaining == 0 {
+            return Impact::default();
+        }
+        if remaining == 1 {
+            return self.journal[start].commit.impact.clone();
+        }
+        let mut accumulator = crate::engine_contract::ImpactAccumulator::default();
+        for entry in self.journal.range(start..) {
+            accumulator.fold(&entry.commit.impact);
+        }
+        accumulator.finish()
     }
 
     /// Take the subtrees that producers escalated for re-scan.
@@ -4942,6 +5184,40 @@ impl Index {
             current = self.child(current, part)?;
         }
         Some(current)
+    }
+
+    /// Resolve `path` in a single zero-allocation root-to-leaf walk, classifying a missing
+    /// path as [`LookupOutcome::KnownAbsent`] whenever a complete parent directory omits the
+    /// next component or an intermediate ancestor is not a directory (`C4`).
+    pub(crate) fn lookup_or_known_absent(&self, path: &Path) -> LookupOutcome {
+        let mut current = EntryId::ROOT;
+        for component in path.components() {
+            let part = match component {
+                Component::Normal(part) => part,
+                Component::CurDir => continue,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return LookupOutcome::Unknown;
+                }
+            };
+            let entry = self.entry(current);
+            if entry.kind != EntryKind::Dir {
+                return LookupOutcome::KnownAbsent;
+            }
+            let Some(next) = self.child(current, part) else {
+                return if entry.directory().children_complete {
+                    LookupOutcome::KnownAbsent
+                } else {
+                    LookupOutcome::Unknown
+                };
+            };
+            current = next;
+        }
+        LookupOutcome::Present(current)
+    }
+
+    /// Direct child lookup from an already-resolved parent [`EntryId`].
+    pub(crate) fn child_of(&self, parent: EntryId, name: &OsStr) -> Option<EntryId> {
+        self.child(parent, name)
     }
 
     /// Owned, self-describing roll-up state for a directory by relative path.
@@ -5007,6 +5283,7 @@ impl Index {
     }
 
     /// Capture one retained entry, optionally computing 0-based `ignored_from` provenance.
+    #[cfg(test)]
     pub(crate) fn entry_value_with_ignored_from(
         &self,
         path: &Path,
@@ -8286,63 +8563,220 @@ fn canonical_relative_path(path: &Path) -> crate::Result<PathBuf> {
 }
 
 fn derive_impact(changes: &[EffectiveChange], state: &[StateTransition]) -> Impact {
-    let mut domains = BTreeSet::new();
-    let mut paths = BTreeSet::new();
+    let mut domains_mask = 0_u8;
+    let mut removed_subtrees = BTreeSet::new();
+    let mut changed_paths = BTreeSet::new();
+    let mut ancestor_paths = BTreeSet::new();
+    let mut invalidated_indices = Vec::new();
     let mut all_dirty = false;
     let mut ancestor_visits = 0_u64;
     let count_impact = crate::counters::enabled();
 
-    for change in changes {
+    let escalate = |removed: &mut BTreeSet<PortablePath>,
+                    changed: &mut BTreeSet<PortablePath>,
+                    ancestors: &mut BTreeSet<PortablePath>,
+                    all_dirty: &mut bool| {
+        removed.clear();
+        changed.clear();
+        ancestors.clear();
+        *all_dirty = true;
+    };
+
+    // Only a later directory removal can collapse earlier `removed_subtrees`, and only a
+    // later removal of any kind can prune earlier `changed_paths`. Computing these two
+    // indices once lets unrelated multi-thousand-file commits escalate immediately at 257
+    // while child-before-parent removals still collapse before overflow (`A4`, `B7`).
+    let last_dir_remove_idx = changes.iter().rposition(|change| {
+        matches!(change, EffectiveChange::Removed { kind: EntryKind::Dir, .. })
+    });
+    let last_remove_idx =
+        changes.iter().rposition(|change| matches!(change, EffectiveChange::Removed { .. }));
+    let mut last_removed_native: Option<&Path> = None;
+
+    for (idx, change) in changes.iter().enumerate() {
         match change {
             EffectiveChange::Inserted { .. } | EffectiveChange::Removed { .. } => {
-                domains.extend([
-                    ImpactDomain::Topology,
-                    ImpactDomain::Metadata,
-                    ImpactDomain::Classification,
-                    ImpactDomain::Aggregates,
-                    ImpactDomain::Content,
-                ]);
+                domains_mask |= crate::engine_contract::impact_domain_bit(ImpactDomain::Topology)
+                    | crate::engine_contract::impact_domain_bit(ImpactDomain::Metadata)
+                    | crate::engine_contract::impact_domain_bit(ImpactDomain::Classification)
+                    | crate::engine_contract::impact_domain_bit(ImpactDomain::Aggregates)
+                    | crate::engine_contract::impact_domain_bit(ImpactDomain::Content);
             }
             EffectiveChange::Updated { .. } => {
-                domains.extend([
-                    ImpactDomain::Metadata,
-                    ImpactDomain::Aggregates,
-                    ImpactDomain::Content,
-                ]);
+                domains_mask |= crate::engine_contract::impact_domain_bit(ImpactDomain::Metadata)
+                    | crate::engine_contract::impact_domain_bit(ImpactDomain::Aggregates)
+                    | crate::engine_contract::impact_domain_bit(ImpactDomain::Content);
             }
             EffectiveChange::ControlUpdated { .. } | EffectiveChange::Reclassified { .. } => {
-                domains.extend([ImpactDomain::Classification, ImpactDomain::Aggregates]);
+                domains_mask |=
+                    crate::engine_contract::impact_domain_bit(ImpactDomain::Classification)
+                        | crate::engine_contract::impact_domain_bit(ImpactDomain::Aggregates);
             }
             EffectiveChange::ControlRefusalUpdated { .. } => {
-                domains.insert(ImpactDomain::Classification);
+                domains_mask |=
+                    crate::engine_contract::impact_domain_bit(ImpactDomain::Classification);
             }
             EffectiveChange::Invalidated { .. } => {
-                domains.insert(ImpactDomain::State);
+                domains_mask |= crate::engine_contract::impact_domain_bit(ImpactDomain::State);
             }
         }
-        insert_dirty_ancestors(
-            change.path(),
-            &mut paths,
-            &mut all_dirty,
-            count_impact,
-            &mut ancestor_visits,
-        );
+        if all_dirty {
+            continue;
+        }
+        match change {
+            EffectiveChange::Removed { path, .. } => {
+                // Contiguous descendants emitted by `remove_subtree` are already covered
+                // by their removed subtree root, avoiding portable encoding and set churn (`C2`).
+                if last_removed_native.is_some_and(|prefix| path.starts_with(prefix)) {
+                    continue;
+                }
+                let portable = crate::path_identity::portable_path(path);
+                let inserted = insert_collapsed_removed_subtree(&mut removed_subtrees, &portable);
+                if inserted {
+                    last_removed_native = Some(path.as_path());
+                }
+                if !changed_paths.is_empty() {
+                    prune_covered_by_prefix(&mut changed_paths, &portable);
+                }
+                if last_dir_remove_idx.is_none_or(|last| idx >= last)
+                    && removed_subtrees.len() > MAX_REMOVED_SUBTREES
+                {
+                    escalate(
+                        &mut removed_subtrees,
+                        &mut changed_paths,
+                        &mut ancestor_paths,
+                        &mut all_dirty,
+                    );
+                }
+            }
+            EffectiveChange::Inserted { path, .. }
+            | EffectiveChange::Updated { path, .. }
+            | EffectiveChange::Reclassified { path, .. }
+            | EffectiveChange::ControlUpdated { path, .. }
+            | EffectiveChange::ControlRefusalUpdated { path, .. } => {
+                last_removed_native = None;
+                let portable = crate::path_identity::portable_path(path);
+                changed_paths.insert(portable);
+                if last_remove_idx.is_none_or(|last| idx >= last)
+                    && changed_paths.len() > MAX_CHANGED_PATHS
+                {
+                    escalate(
+                        &mut removed_subtrees,
+                        &mut changed_paths,
+                        &mut ancestor_paths,
+                        &mut all_dirty,
+                    );
+                }
+            }
+            EffectiveChange::Invalidated { .. } => {
+                last_removed_native = None;
+                invalidated_indices.push(idx);
+            }
+        }
+    }
+    if !all_dirty
+        && (removed_subtrees.len() > MAX_REMOVED_SUBTREES
+            || changed_paths.len() > MAX_CHANGED_PATHS)
+    {
+        escalate(&mut removed_subtrees, &mut changed_paths, &mut ancestor_paths, &mut all_dirty);
+    }
+
+    // Insert strict ancestors only after all removals have collapsed so dead subdirectories
+    // beneath a later parent removal never overflow `ancestor_paths` (`B7`, `C2`).
+    if !all_dirty {
+        for removed in &removed_subtrees {
+            if !insert_strict_ancestors(
+                removed,
+                &changed_paths,
+                Some(&removed_subtrees),
+                &mut ancestor_paths,
+                count_impact,
+                &mut ancestor_visits,
+            ) {
+                escalate(
+                    &mut removed_subtrees,
+                    &mut changed_paths,
+                    &mut ancestor_paths,
+                    &mut all_dirty,
+                );
+                break;
+            }
+        }
+    }
+    if !all_dirty {
+        for changed in &changed_paths {
+            if !insert_strict_ancestors(
+                changed,
+                &changed_paths,
+                None,
+                &mut ancestor_paths,
+                count_impact,
+                &mut ancestor_visits,
+            ) {
+                escalate(
+                    &mut removed_subtrees,
+                    &mut changed_paths,
+                    &mut ancestor_paths,
+                    &mut all_dirty,
+                );
+                break;
+            }
+        }
+    }
+    if !all_dirty {
+        for idx in invalidated_indices {
+            let portable = crate::path_identity::portable_path(changes[idx].path());
+            if !insert_self_and_ancestors(
+                &portable,
+                &changed_paths,
+                &removed_subtrees,
+                &mut ancestor_paths,
+                count_impact,
+                &mut ancestor_visits,
+            ) {
+                escalate(
+                    &mut removed_subtrees,
+                    &mut changed_paths,
+                    &mut ancestor_paths,
+                    &mut all_dirty,
+                );
+                break;
+            }
+        }
     }
     for transition in state {
-        domains.insert(ImpactDomain::State);
-        insert_dirty_ancestors(
-            transition.path(),
-            &mut paths,
-            &mut all_dirty,
+        domains_mask |= crate::engine_contract::impact_domain_bit(ImpactDomain::State);
+        if all_dirty {
+            continue;
+        }
+        let portable = crate::path_identity::portable_path(transition.path());
+        if !insert_self_and_ancestors(
+            &portable,
+            &changed_paths,
+            &removed_subtrees,
+            &mut ancestor_paths,
             count_impact,
             &mut ancestor_visits,
-        );
+        ) {
+            escalate(
+                &mut removed_subtrees,
+                &mut changed_paths,
+                &mut ancestor_paths,
+                &mut all_dirty,
+            );
+        }
     }
 
     if count_impact {
         let candidates =
             u64::try_from(changes.len().saturating_add(state.len())).unwrap_or(u64::MAX);
-        let retained_dirty_paths = u64::try_from(paths.len()).unwrap_or(u64::MAX);
+        let retained_dirty_paths = u64::try_from(
+            removed_subtrees
+                .len()
+                .saturating_add(changed_paths.len())
+                .saturating_add(ancestor_paths.len()),
+        )
+        .unwrap_or(u64::MAX);
         crate::counters::bump(|counts| {
             counts.impact_candidates = counts.impact_candidates.saturating_add(candidates);
             counts.impact_ancestor_visits =
@@ -8354,8 +8788,14 @@ fn derive_impact(changes: &[EffectiveChange], state: &[StateTransition]) -> Impa
     }
 
     Impact {
-        domains: domains.into_iter().collect(),
-        dirty_paths: if all_dirty { Vec::new() } else { paths.into_iter().collect() },
+        domains: crate::engine_contract::impact_domains_from_mask(domains_mask),
+        removed_subtrees: if all_dirty {
+            Vec::new()
+        } else {
+            removed_subtrees.into_iter().collect()
+        },
+        changed_paths: if all_dirty { Vec::new() } else { changed_paths.into_iter().collect() },
+        ancestor_paths: if all_dirty { Vec::new() } else { ancestor_paths.into_iter().collect() },
         all_dirty,
     }
 }
@@ -8370,27 +8810,101 @@ fn commit_work(observations: u64, stats: ApplyStats) -> Work {
     }
 }
 
-fn insert_dirty_ancestors(
-    path: &Path,
-    paths: &mut BTreeSet<PathBuf>,
-    all_dirty: &mut bool,
+fn insert_strict_ancestors(
+    portable: &PortablePath,
+    changed: &BTreeSet<PortablePath>,
+    skip_removed: Option<&BTreeSet<PortablePath>>,
+    ancestors: &mut BTreeSet<PortablePath>,
     count_impact: bool,
     ancestor_visits: &mut u64,
-) {
-    if *all_dirty {
-        return;
+) -> bool {
+    let text = portable.as_str();
+    if text.is_empty() {
+        return true;
     }
-    for ancestor in path.ancestors() {
+    // Single top-down O(d) walk: stop immediately upon hitting a removed prefix (`C2`).
+    if count_impact {
+        *ancestor_visits = ancestor_visits.saturating_add(1);
+    }
+    if skip_removed.is_some_and(|removed| removed.contains("")) {
+        return true;
+    }
+    if !changed.contains("") && !ancestors.contains("") {
+        ancestors.insert(PortablePath::new(String::new()));
+        if ancestors.len() > MAX_ANCESTOR_PATHS {
+            return false;
+        }
+    }
+    for (slash_idx, _) in text.match_indices('/') {
+        let parent = &text[..slash_idx];
         if count_impact {
             *ancestor_visits = ancestor_visits.saturating_add(1);
         }
-        paths.insert(ancestor.to_path_buf());
-        if paths.len() > MAX_DIRTY_PATHS {
-            paths.clear();
-            *all_dirty = true;
-            return;
+        if skip_removed.is_some_and(|removed| removed.contains(parent)) {
+            return true;
+        }
+        if !changed.contains(parent) && !ancestors.contains(parent) {
+            ancestors.insert(PortablePath::new(parent.to_owned()));
+            if ancestors.len() > MAX_ANCESTOR_PATHS {
+                return false;
+            }
         }
     }
+    true
+}
+
+fn insert_self_and_ancestors(
+    portable: &PortablePath,
+    changed: &BTreeSet<PortablePath>,
+    removed: &BTreeSet<PortablePath>,
+    ancestors: &mut BTreeSet<PortablePath>,
+    count_impact: bool,
+    ancestor_visits: &mut u64,
+) -> bool {
+    let text = portable.as_str();
+    if count_impact {
+        *ancestor_visits = ancestor_visits.saturating_add(1);
+    }
+    if removed.contains("") {
+        return true;
+    }
+    if !changed.contains("") && !ancestors.contains("") {
+        ancestors.insert(PortablePath::new(String::new()));
+        if ancestors.len() > MAX_ANCESTOR_PATHS {
+            return false;
+        }
+    }
+    if text.is_empty() {
+        return true;
+    }
+    for (slash_idx, _) in text.match_indices('/') {
+        let parent = &text[..slash_idx];
+        if count_impact {
+            *ancestor_visits = ancestor_visits.saturating_add(1);
+        }
+        if removed.contains(parent) {
+            return true;
+        }
+        if !changed.contains(parent) && !ancestors.contains(parent) {
+            ancestors.insert(PortablePath::new(parent.to_owned()));
+            if ancestors.len() > MAX_ANCESTOR_PATHS {
+                return false;
+            }
+        }
+    }
+    if count_impact {
+        *ancestor_visits = ancestor_visits.saturating_add(1);
+    }
+    if removed.contains(text) {
+        return true;
+    }
+    if !changed.contains(portable) && !ancestors.contains(portable) {
+        ancestors.insert(portable.clone());
+        if ancestors.len() > MAX_ANCESTOR_PATHS {
+            return false;
+        }
+    }
+    true
 }
 
 fn same_target(
@@ -10112,15 +10626,10 @@ mod tests {
         }
 
         for canonical in [&dotted_canonical, &repeated_canonical] {
-            let dirty = commit
-                .impact
-                .dirty_paths
-                .iter()
-                .find(|candidate| candidate.as_path() == canonical)
-                .expect("changed path is dirty");
-            assert_eq!(
-                dirty.as_os_str().as_encoded_bytes(),
-                canonical.as_os_str().as_encoded_bytes()
+            let expected = crate::path_identity::portable_path(canonical);
+            assert!(
+                commit.impact.changed_paths.contains(&expected),
+                "changed path is listed canonically in impact.changed_paths: {expected:?}"
             );
         }
     }
@@ -10745,13 +11254,16 @@ mod tests {
             ]
         );
         assert_eq!(
-            replaced.impact.dirty_paths,
-            vec![
-                PathBuf::new(),
-                "unknown".into(),
-                "unknown/deep".into(),
-                "unknown/deep/file.txt".into(),
-            ]
+            replaced.impact.removed_subtrees,
+            vec![PortablePath::parse("unknown").expect("portable")]
+        );
+        assert_eq!(
+            replaced.impact.changed_paths,
+            vec![PortablePath::parse("unknown").expect("portable")]
+        );
+        assert_eq!(
+            replaced.impact.ancestor_paths,
+            vec![PortablePath::parse("").expect("portable")]
         );
     }
 
@@ -11945,7 +12457,7 @@ mod tests {
     #[test]
     fn impact_drops_an_overflowing_path_set_instead_of_truncating_it() {
         let mut index = Index::new("/root");
-        let ops = (0..=MAX_DIRTY_PATHS)
+        let ops = (0..=MAX_CHANGED_PATHS)
             .map(|which| {
                 upsert(
                     &format!("file-{which}.txt"),
@@ -11959,8 +12471,11 @@ mod tests {
             index.apply_ok(&Observation::new(ops)).commit.expect("overflowing impact commit");
 
         assert!(commit.impact.all_dirty);
-        assert!(commit.impact.dirty_paths.is_empty(), "a partial path list must not escape");
-        assert_eq!(commit.changes.len(), MAX_DIRTY_PATHS + 1);
+        assert!(commit.impact.removed_subtrees.is_empty(), "a partial list must not escape");
+        assert!(commit.impact.changed_paths.is_empty(), "a partial list must not escape");
+        assert!(commit.impact.ancestor_paths.is_empty(), "a partial list must not escape");
+        assert!(!commit.impact.domains.is_empty(), "affected domains survive overflow");
+        assert_eq!(commit.changes.len(), MAX_CHANGED_PATHS + 1);
     }
 
     #[test]
@@ -13622,7 +14137,12 @@ mod tests {
                 .state
                 .contains(&StateTransition::DirectoryIncomplete { path: PathBuf::from("healthy") })
         );
-        assert!(commit.impact.dirty_paths.contains(&PathBuf::from("healthy")));
+        assert!(
+            commit
+                .impact
+                .ancestor_paths
+                .contains(&PortablePath::parse("healthy").expect("portable"))
+        );
     }
 
     #[test]
@@ -14350,5 +14870,230 @@ mod tests {
             crate::scan::scan_into_index(root.path(), &crate::ScanConfig::default()).expect("scan");
         assert_eq!(index.len(), 151);
         assert!(index.arena_is_fitted(), "capacity {} for {}", index.arena.capacity(), index.len());
+    }
+
+    /// `Impact::merge` collapses later parent tombstones before checking `MAX_REMOVED_SUBTREES` (`A4`),
+    /// and `derive_impact` collapses child-before-parent removals before inserting strict
+    /// ancestors or checking `MAX_ANCESTOR_PATHS` (`A4`, `B7`).
+    #[test]
+    fn impact_merge_and_derive_collapse_later_parent_tombstones_before_overflow() {
+        let mut first = Impact {
+            domains: vec![ImpactDomain::Topology],
+            removed_subtrees: (0..200)
+                .map(|i| PortablePath::parse(&format!("z/f{i:03}")).expect("path"))
+                .collect(),
+            ..Impact::default()
+        };
+
+        let second = Impact {
+            domains: vec![ImpactDomain::Topology],
+            removed_subtrees: (0..60)
+                .map(|i| PortablePath::parse(&format!("a/f{i:03}")).expect("path"))
+                .chain(std::iter::once(PortablePath::parse("z").expect("z")))
+                .collect(),
+            ..Impact::default()
+        };
+
+        first.merge(&second);
+        assert!(!first.all_dirty, "collapsing `z/*` into `z` keeps removed_subtrees at 61 <= 256");
+        assert_eq!(first.removed_subtrees.len(), 61);
+        assert!(first.removed_subtrees.contains(&PortablePath::parse("z").expect("z")));
+
+        // Single-batch child-before-parent removal (`B7`): 256 nested children + parent `z`
+        // must collapse to `removed_subtrees = ["z"], ancestor_paths = [""]` without
+        // overflowing `ancestor_paths`.
+        let mut index = Index::new("/root");
+        let mut setup = vec![Op::Upsert {
+            path: PathBuf::from("z"),
+            kind: EntryKind::Dir,
+            attrs: Attrs::default(),
+        }];
+        for i in 0..256 {
+            setup.push(Op::Upsert {
+                path: PathBuf::from(format!("z/d{i:03}")),
+                kind: EntryKind::Dir,
+                attrs: Attrs::default(),
+            });
+            setup.push(Op::Upsert {
+                path: PathBuf::from(format!("z/d{i:03}/f.txt")),
+                kind: EntryKind::File,
+                attrs: file_attrs(1, 1),
+            });
+        }
+        index.apply_ok(&Observation::new(setup));
+
+        let mut removals: Vec<Op> = (0..256)
+            .map(|i| Op::Remove { path: PathBuf::from(format!("z/d{i:03}/f.txt")) })
+            .collect();
+        removals.push(Op::Remove { path: PathBuf::from("z") });
+        let outcome = index.apply_ok(&Observation::new(removals));
+        let commit = outcome.commit.expect("commit");
+        assert!(!commit.impact.all_dirty, "child-before-parent removal must collapse cleanly");
+        assert_eq!(commit.impact.removed_subtrees, vec![PortablePath::parse("z").expect("z")]);
+        assert_eq!(commit.impact.changed_paths, Vec::<PortablePath>::new());
+        assert_eq!(commit.impact.ancestor_paths, vec![PortablePath::parse("").expect("root")]);
+    }
+
+    /// `ObservationTransition::Unavailable` preserves stronger root `Freshness::Partial` (`A5`),
+    /// clears `unobserved` so manual root refresh reaches `Freshness::Fresh` (`B4`), ignores
+    /// terminal `Stopped`/`Failed` roots (`B5`), and `DiscoveryTransition::{Finish,Cancelled}`
+    /// keep `freshness()` and `observation` coherent (`B6`).
+    #[test]
+    fn observation_and_discovery_transitions_keep_freshness_unobserved_and_terminal_state_coherent()
+    {
+        let new_opened = || {
+            Index::new_opened_with_scope_types_and_journal_capacity_bytes(
+                "/root",
+                ScanScope::default(),
+                crate::classify::TypeRegistry::compiled_shared(),
+                crate::DEFAULT_JOURNAL_CAPACITY_BYTES,
+            )
+        };
+        let disc = |index: &mut Index, transition: DiscoveryTransition| {
+            let prepared = prepare_observation(&Observation::default()).expect("prepared");
+            index
+                .commit_prepared_with(
+                    prepared,
+                    true,
+                    Some(DiscoveryCommit {
+                        directory_complete: None,
+                        transition: Some(transition),
+                    }),
+                    None,
+                    None,
+                    true,
+                )
+                .expect("discovery transition")
+        };
+        let obs = |index: &mut Index, transition: ObservationTransition| {
+            let prepared = prepare_observation(&Observation::default()).expect("prepared");
+            index
+                .commit_prepared_with(prepared, true, None, Some(transition), None, true)
+                .expect("observation transition")
+        };
+        let clean_reconcile_root = |index: &mut Index| {
+            let (token, _) = index.begin_reconcile(Path::new("")).expect("begin");
+            index
+                .finish_reconcile(
+                    Path::new(""),
+                    token,
+                    true,
+                    &[],
+                    &[],
+                    ReconcileErrors { errors: &[], terminal: None, disproves_old: true },
+                )
+                .expect("finish");
+        };
+        let gap_issue = || Issue {
+            kind: IssueKind::ObservationGap,
+            path: None,
+            message: "watcher lost".to_owned(),
+            os_error: None,
+        };
+
+        // A5: Unavailable must not downgrade an existing root `Partial` freshness mark.
+        let mut partial_idx = new_opened();
+        disc(
+            &mut partial_idx,
+            DiscoveryTransition::BeginWithObservation(ObservationState::Starting),
+        );
+        partial_idx.mark_unfresh(Path::new(""), Freshness::Partial);
+        partial_idx.state.freshness = Freshness::Partial;
+        obs(&mut partial_idx, ObservationTransition::Unavailable(gap_issue()));
+        assert_eq!(partial_idx.freshness(), Freshness::Partial);
+        assert_eq!(partial_idx.state().freshness, Freshness::Partial);
+
+        // B4: Unavailable clears dead watcher's `unobserved` so manual root refresh reaches Fresh.
+        let mut unobserved_idx = new_opened();
+        disc(
+            &mut unobserved_idx,
+            DiscoveryTransition::BeginWithObservation(ObservationState::Starting),
+        );
+        disc(&mut unobserved_idx, DiscoveryTransition::Finish);
+        obs(&mut unobserved_idx, ObservationTransition::Reconciling);
+        obs(
+            &mut unobserved_idx,
+            ObservationTransition::Watching { issues: Vec::new(), omitted: 0 },
+        );
+        unobserved_idx.apply_ok(&Observation::new(vec![Op::InvalidateSubtree {
+            path: PathBuf::from("sub"),
+            reason: InvalidateReason::WatchRegistrationFailed,
+        }]));
+        assert_eq!(unobserved_idx.freshness(), Freshness::Stale);
+        obs(&mut unobserved_idx, ObservationTransition::Unavailable(gap_issue()));
+        clean_reconcile_root(&mut unobserved_idx);
+        assert_eq!(unobserved_idx.freshness(), Freshness::Fresh);
+        assert_eq!(unobserved_idx.state().freshness, Freshness::Fresh);
+        assert_eq!(
+            unobserved_idx.state().observation,
+            ObservationState::Unavailable { reason: IssueKind::ObservationGap }
+        );
+
+        // B5: Terminal Stopped (BudgetRefused) and Failed roots ignore late Unavailable.
+        let mut budget_idx = new_opened();
+        disc(
+            &mut budget_idx,
+            DiscoveryTransition::BeginWithObservation(ObservationState::Starting),
+        );
+        disc(
+            &mut budget_idx,
+            DiscoveryTransition::BudgetRefused(Issue {
+                kind: IssueKind::ResourceBudget,
+                path: None,
+                message: "budget".to_owned(),
+                os_error: None,
+            }),
+        );
+        let terminal_budget = budget_idx.state();
+        let noop = obs(&mut budget_idx, ObservationTransition::Unavailable(gap_issue()));
+        assert!(noop.commit.is_none());
+        assert_eq!(budget_idx.state(), terminal_budget);
+        assert_eq!(budget_idx.freshness(), Freshness::Fresh);
+
+        let mut failed_idx = new_opened();
+        disc(
+            &mut failed_idx,
+            DiscoveryTransition::BeginWithObservation(ObservationState::Starting),
+        );
+        disc(
+            &mut failed_idx,
+            DiscoveryTransition::Failed(Issue {
+                kind: IssueKind::ProviderFailure,
+                path: None,
+                message: "failed".to_owned(),
+                os_error: None,
+            }),
+        );
+        let terminal_failed = failed_idx.state();
+        let noop = obs(&mut failed_idx, ObservationTransition::Unavailable(gap_issue()));
+        assert!(noop.commit.is_none());
+        assert_eq!(failed_idx.state(), terminal_failed);
+
+        // B6 (a): Finish under Unavailable installs a root Stale freshness mark so
+        // `index.freshness()` matches `index.state().freshness`.
+        let mut finish_idx = new_opened();
+        disc(
+            &mut finish_idx,
+            DiscoveryTransition::BeginWithObservation(ObservationState::Starting),
+        );
+        obs(&mut finish_idx, ObservationTransition::Unavailable(gap_issue()));
+        clean_reconcile_root(&mut finish_idx);
+        assert_eq!(finish_idx.freshness(), Freshness::Fresh);
+        disc(&mut finish_idx, DiscoveryTransition::Finish);
+        assert_eq!(finish_idx.state().freshness, Freshness::Stale);
+        assert_eq!(finish_idx.freshness(), Freshness::Stale);
+
+        // B6 (b): Cancelled discovery transitions Starting observation to Unavailable.
+        let mut cancelled_idx = new_opened();
+        disc(
+            &mut cancelled_idx,
+            DiscoveryTransition::BeginWithObservation(ObservationState::Starting),
+        );
+        disc(&mut cancelled_idx, DiscoveryTransition::Cancelled);
+        assert_eq!(cancelled_idx.state().phase, LifecyclePhase::Stopped);
+        assert_eq!(
+            cancelled_idx.state().observation,
+            ObservationState::Unavailable { reason: IssueKind::ObservationGap }
+        );
     }
 }

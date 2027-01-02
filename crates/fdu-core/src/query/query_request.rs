@@ -175,13 +175,13 @@ impl Basis {
                 follow_symlinks: scope.follow_symlinks,
                 one_filesystem: scope.one_filesystem,
                 exclude_special: scope.exclude_special,
+                types: Some(index.types_shared()),
                 read_controls: controls.is_observed(),
                 population: scope.population,
                 control_limits: match controls {
                     crate::ControlTierIdentity::Observed { limits } => limits,
                     crate::ControlTierIdentity::NotObserved => Self::UNOBSERVED_LIMITS,
                 },
-                types: Some(index.types_shared()),
                 ..Scope::default()
             },
             content: index.content_set(),

@@ -310,6 +310,15 @@ impl SessionModel {
                 assert_eq!(self.clock, poll.version.sequence, "poll cursor skips a commit");
                 assert_eq!(self.state, poll.state, "modeled and published state diverged");
             }
+            ChangeOutcome::ImpactOnly { .. } => {
+                // Impact-only polls intentionally omit exact commit bodies; resync the
+                // oracle against the fixture just as a Reset does.
+                self.facts = scan_fixture(&self.root);
+                self.freshness.clear();
+                self.freshness.insert(PathBuf::new(), poll.state.freshness);
+                self.clock = poll.version.sequence;
+                self.state = poll.state;
+            }
             ChangeOutcome::Idle => {
                 assert_eq!(self.clock, poll.version.sequence, "idle poll advanced the model clock");
                 assert_eq!(self.state, poll.state, "idle poll changed modeled state");
@@ -554,6 +563,12 @@ impl ContractCoverage {
                             self.key("projection.lookup");
                             self.observe_knowledge(value);
                         }
+                        ProjectionResult::LookupMany(values) => {
+                            self.key("projection.lookup_many");
+                            for value in values {
+                                self.observe_knowledge(value);
+                            }
+                        }
                         ProjectionResult::RollUp(value) => {
                             self.key("projection.rollup");
                             self.observe_knowledge(value);
@@ -611,6 +626,7 @@ impl ContractCoverage {
                             self.observe_commit(commit);
                         }
                     }
+                    ChangeOutcome::ImpactOnly { .. } => self.key("changes.impact_only"),
                     ChangeOutcome::Idle => self.key("changes.idle"),
                     ChangeOutcome::Reset { .. } => self.key("changes.reset"),
                 }

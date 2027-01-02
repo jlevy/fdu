@@ -815,6 +815,32 @@ pub struct DiscoveryProgress {
     pub directories_complete: u64,
 }
 
+/// Durable live-observation status of an opened root, independent of
+/// [`LifecyclePhase`], [`Coverage`], [`Freshness`], and the bounded retained [`Issue`]
+/// ring.
+///
+/// A manual [`crate::OpenedIndex::refresh`] can make [`IndexState::freshness`]
+/// [`Freshness::Fresh`] at an instant, and later issues can evict earlier entries from
+/// the bounded diagnostics ring, without erasing that live observation is
+/// [`Self::Unavailable`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+#[non_exhaustive]
+pub enum ObservationState {
+    /// The root was opened without live filesystem observation enabled.
+    #[default]
+    Disabled,
+    /// Live observation was requested and is starting or completing handoff.
+    Starting,
+    /// Live filesystem observation is actively tracking mutations.
+    Active,
+    /// Live filesystem observation could not start or stopped after a recoverable backend
+    /// failure. Retained data remains readable and manual refreshes continue to work.
+    Unavailable {
+        /// Stable category describing why live observation is unavailable.
+        reason: IssueKind,
+    },
+}
+
 /// Coherent public state captured at an index commit boundary.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct IndexState {
@@ -826,6 +852,8 @@ pub struct IndexState {
     pub freshness: Freshness,
     /// Weakest source represented by this first implementation.
     pub source: Source,
+    /// Durable live-observation status, never cleared by manual refresh or issue eviction.
+    pub observation: ObservationState,
     /// Stable counters advanced only by committed discovery and reconciliation work.
     pub progress: DiscoveryProgress,
     /// Bounded diagnostic evidence counts at this version.
@@ -834,6 +862,8 @@ pub struct IndexState {
 
 /// Maximum native projections accepted by one coherent read.
 pub const MAX_READ_PROJECTIONS: usize = 16;
+/// Maximum relative paths accepted by one [`ReadProjection::LookupMany`] projection.
+pub const MAX_LOOKUP_PATHS: usize = 1_024;
 /// Maximum rows returned by one page projection.
 pub const MAX_PAGE_ROWS: usize = 4_096;
 /// Maximum deterministic work allowance accepted by one page projection.
@@ -1019,6 +1049,15 @@ impl EntryPath {
         Self::Native(path.into())
     }
 
+    /// Validate that this relative path does not escape the root, without allocating for
+    /// already-validated [`PortablePath`] inputs.
+    pub(crate) fn validate_relative(&self) -> Result<()> {
+        match self {
+            Self::Portable(_) => Ok(()),
+            Self::Native(path) => crate::scan::normalize_subtree(path).map(|_| ()),
+        }
+    }
+
     /// Resolve to a normalized relative native path inside the root.
     pub(crate) fn to_native_normalized(&self) -> Result<PathBuf> {
         match self {
@@ -1167,17 +1206,45 @@ pub enum Knowledge<T> {
     },
 }
 
+/// What [`ReadProjection::Continue`] does when the opened index has committed a newer
+/// version since the previous page.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+#[non_exhaustive]
+pub enum ContinuePolicy {
+    /// Refuse with [`Error::ContinuationStale`] whenever the index version moved.
+    ///
+    /// The default: every page of the chain came from one exact committed version.
+    #[default]
+    Fail,
+    /// Resume from the stored ordering position at the current live version.
+    ///
+    /// Returned pages mark [`TreePage::mixed_versions`] / [`FlatPage::mixed_versions`]
+    /// whenever the chain crossed a version boundary, and retain `first_version` beside
+    /// `page_version` so live clients can follow `changes(after = first_version)` and
+    /// reconcile without treating a mixed chain as an exact single-version snapshot.
+    ///
+    /// For [`ReadProjection::Tree`], directory-first partitioning means replacing directory
+    /// `a` with file `a` after an earlier page emitted directory `a` can visit file `a` in
+    /// the non-directory partition on a later page. Consumers should apply path-keyed
+    /// replacement semantics (replacing any prior entry at that `portable_path` and
+    /// evicting prior children when a directory becomes a non-directory). Progress is
+    /// guaranteed under finite churn; unbounded insertions strictly ahead of the cursor
+    /// can prevent termination.
+    Resume,
+}
+
 /// One fdu-native projection requested under a coherent read boundary.
 ///
 /// Non-exhaustive, so a later projection, such as a lookup of many paths, is an additive
 /// change: a match outside this crate carries a wildcard arm, and every variant is still
-/// built as written. [`Self::Lookup`], [`Self::RollUp`], [`Self::Tree`], and
-/// [`Self::Continue`] are non-exhaustive too, so a field one gains later, such as a tree
-/// page's row shape, is an additive change: code outside the engine builds them with
-/// [`Self::lookup`], [`Self::rollup`], [`Self::tree`], and [`Self::continue_from`], and
-/// matches them with `..`. A later field
-/// is set through a new constructor that takes it: outside this crate a built variant's
-/// field is reached only through a pattern (`if let … = &mut`), never assigned by name.
+/// built as written. [`Self::Lookup`], [`Self::LookupMany`], [`Self::RollUp`],
+/// [`Self::Tree`], and [`Self::Continue`] are non-exhaustive too, so a field one gains
+/// later, such as a tree page's row shape, is an additive change: code outside the engine
+/// builds them with [`Self::lookup`], [`Self::lookup_many`], [`Self::rollup`],
+/// [`Self::tree`], [`Self::continue_from`], and [`Self::continue_with_policy`], and
+/// matches them with `..`. A later field is set through a new constructor that takes it:
+/// outside this crate a built variant's field is reached only through a pattern
+/// (`if let … = &mut`), never assigned by name.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 #[allow(clippy::large_enum_variant)]
@@ -1191,6 +1258,16 @@ pub enum ReadProjection {
         path: EntryPath,
         /// Whether to compute opt-in 0-based `ignored_from` provenance on the returned row.
         include_ignored_from: bool,
+    },
+    /// Look up up to [`MAX_LOOKUP_PATHS`] relative paths at one coherent version.
+    ///
+    /// Built outside the engine with [`Self::lookup_many`].
+    #[non_exhaustive]
+    LookupMany {
+        /// Validated portable or literal native paths relative to the opened root.
+        paths: Vec<EntryPath>,
+        /// Compact or full retained row shape, including optional `ignored_from`.
+        shape: RowShape,
     },
     /// Return both maintained aggregate partitions for one directory.
     ///
@@ -1247,13 +1324,16 @@ pub enum ReadProjection {
     Report(ReportRequest),
     /// Resume a tree or flat page from handle-local retained traversal state.
     ///
-    /// Built outside the engine with [`Self::continue_from`].
+    /// Built outside the engine with [`Self::continue_from`] or
+    /// [`Self::continue_with_policy`].
     #[non_exhaustive]
     Continue {
         /// Opaque continuation returned by a prior page.
         continuation: ContinuationId,
         /// Bounds for this page; query identity remains in the handle.
         page: PageRequest,
+        /// How to handle a version change since the prior page.
+        on_moved: ContinuePolicy,
     },
     /// Return fixed-size owner, scope, and retained-issue diagnostics.
     Diagnostics,
@@ -1269,6 +1349,16 @@ impl ReadProjection {
     /// provenance ([`Self::Lookup`]).
     pub fn lookup_with_ignored_from(path: impl Into<EntryPath>) -> Self {
         Self::Lookup { path: path.into(), include_ignored_from: true }
+    }
+
+    /// Look up up to [`MAX_LOOKUP_PATHS`] paths relative to the opened root at one coherent
+    /// version ([`Self::LookupMany`]).
+    pub fn lookup_many<I, P>(paths: I, shape: RowShape) -> Self
+    where
+        I: IntoIterator<Item = P>,
+        P: Into<EntryPath>,
+    {
+        Self::LookupMany { paths: paths.into_iter().map(Into::into).collect(), shape }
     }
 
     /// Return both maintained aggregate partitions for one directory ([`Self::RollUp`]).
@@ -1297,9 +1387,20 @@ impl ReadProjection {
         Self::Tree { path: path.into(), depth, include_ignored, include_ignored_from: true, page }
     }
 
-    /// Resume the page chain `continuation` names, bounded by `page` ([`Self::Continue`]).
+    /// Resume the page chain `continuation` names, bounded by `page`, failing if the
+    /// index version moved ([`Self::Continue`]).
     pub const fn continue_from(continuation: ContinuationId, page: PageRequest) -> Self {
-        Self::Continue { continuation, page }
+        Self::Continue { continuation, page, on_moved: ContinuePolicy::Fail }
+    }
+
+    /// Resume the page chain `continuation` names, bounded by `page`, under `on_moved`
+    /// ([`Self::Continue`]).
+    pub const fn continue_with_policy(
+        continuation: ContinuationId,
+        page: PageRequest,
+        on_moved: ContinuePolicy,
+    ) -> Self {
+        Self::Continue { continuation, page, on_moved }
     }
 }
 
@@ -1321,8 +1422,8 @@ pub struct ReadDiagnostics {
 
 /// One structural page of a directory's descendants, to the requested depth.
 ///
-/// Non-exhaustive, so a later field, such as the version the page was read at, is an
-/// additive change: code outside the engine reads its fields; only the engine builds one.
+/// Non-exhaustive, so a later field is an additive change: code outside the engine reads
+/// its fields; only the engine builds one.
 #[derive(Clone, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub struct TreePage {
@@ -1331,10 +1432,16 @@ pub struct TreePage {
     /// Portable rows in breadth-first level order; each parent's children are
     /// directories-first in canonical byte order.
     pub rows: Vec<EntryValue>,
-    /// Opaque continuation when another page exists at this version.
+    /// Opaque continuation when another page exists.
     pub next: Option<ContinuationId>,
     /// Whether this directory's complete in-scope child set is known.
     pub complete: bool,
+    /// Version at which page 1 of this chain was read.
+    pub first_version: EngineVersion,
+    /// Exact version at which this page was read.
+    pub page_version: EngineVersion,
+    /// Whether this page or any earlier page in the chain crossed a version boundary.
+    pub mixed_versions: bool,
 }
 
 /// Retained fields copied into portable page rows.
@@ -1369,15 +1476,21 @@ impl RowShape {
 
 /// One portable flat-entry page.
 ///
-/// Non-exhaustive, so a later field, such as the version the page was read at, is an
-/// additive change: code outside the engine reads its fields; only the engine builds one.
+/// Non-exhaustive, so a later field is an additive change: code outside the engine reads
+/// its fields; only the engine builds one.
 #[derive(Clone, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub struct FlatPage {
     /// Rows in complete canonical POSIX-relative UTF-8 byte order.
     pub rows: Vec<EntryValue>,
-    /// Opaque continuation when another matching row exists at this version.
+    /// Opaque continuation when another matching row exists.
     pub next: Option<ContinuationId>,
+    /// Version at which page 1 of this chain was read.
+    pub first_version: EngineVersion,
+    /// Exact version at which this page was read.
+    pub page_version: EngineVersion,
+    /// Whether this page or any earlier page in the chain crossed a version boundary.
+    pub mixed_versions: bool,
 }
 
 /// Product count whose exactness is explicit.
@@ -1514,6 +1627,8 @@ pub enum ProjectionRefusal {
 pub enum ProjectionResult {
     /// Three-valued retained-entry lookup.
     Lookup(Knowledge<EntryValue>),
+    /// Three-valued batched retained-entry lookups in request path order.
+    LookupMany(Vec<Knowledge<EntryValue>>),
     /// Three-valued directory roll-up lookup.
     RollUp(Knowledge<crate::index::PartitionRollUpSummary>),
     /// Three-valued structural tree page.
@@ -1547,6 +1662,19 @@ pub struct ReadResponse {
     pub change_cursor: EngineVersion,
 }
 
+/// What payload one [`crate::OpenedIndex::changes`] poll returns when commits arrived.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+#[non_exhaustive]
+pub enum ChangeDetail {
+    /// Return every included exact [`Commit`] plus their combined [`Impact`]
+    /// ([`ChangeOutcome::Changes`]).
+    #[default]
+    Commits,
+    /// Fold the included commits' [`Impact`] in place without cloning commit bodies
+    /// ([`ChangeOutcome::ImpactOnly`]).
+    Impact,
+}
+
 /// Input to one blocking opened-root journal poll.
 ///
 /// Non-exhaustive, so a later field is an additive change: code outside the engine builds
@@ -1562,30 +1690,62 @@ pub struct ChangeRequest {
     pub after: EngineVersion,
     /// Maximum time to wait when the journal has not advanced.
     pub timeout: std::time::Duration,
+    /// Maximum commits to include in one poll, or unlimited when `None`.
+    pub max_commits: Option<std::num::NonZeroU32>,
+    /// Whether to return exact commits or only their folded [`Impact`].
+    pub detail: ChangeDetail,
 }
 
 impl ChangeRequest {
     /// A poll for commits after `after`, waiting at most `timeout` for one.
     pub const fn new(after: EngineVersion, timeout: std::time::Duration) -> Self {
-        Self { after, timeout }
+        Self { after, timeout, max_commits: None, detail: ChangeDetail::Commits }
+    }
+
+    /// Limit this poll to at most `max_commits` retained commits.
+    #[must_use]
+    pub const fn with_max_commits(mut self, max_commits: std::num::NonZeroU32) -> Self {
+        self.max_commits = Some(max_commits);
+        self
+    }
+
+    /// Choose whether this poll returns exact commits or only their folded [`Impact`].
+    #[must_use]
+    pub const fn with_detail(mut self, detail: ChangeDetail) -> Self {
+        self.detail = detail;
+        self
     }
 }
 
 /// Journal outcome at one coherent terminal version and state.
 ///
-/// Non-exhaustive, and so is each variant with named fields, so a later outcome or field,
-/// such as a bounded or impact-only poll's, is an additive change: a match outside this
-/// crate carries a wildcard arm and reads a variant's fields with `..`; only the engine
-/// builds one.
+/// Non-exhaustive, and so is each variant with named fields, so a later outcome or field
+/// is an additive change: a match outside this crate carries a wildcard arm and reads a
+/// variant's fields with `..`; only the engine builds one.
 #[derive(Clone, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum ChangeOutcome {
-    /// Every retained exact commit after the requested version, oldest first.
+    /// Every included exact commit after the requested version, oldest first.
     #[non_exhaustive]
     Changes {
         /// Exact engine commits; consumers invalidate and coherently reread projections.
         commits: Vec<Commit>,
         /// Bounded union of the commits' answer invalidations.
+        impact: Impact,
+    },
+    /// Folded invalidation guidance across one or more commits after `after`, without
+    /// cloning commit bodies (returned when [`ChangeRequest::detail`] is
+    /// [`ChangeDetail::Impact`]).
+    #[non_exhaustive]
+    ImpactOnly {
+        /// Exact version of the first commit folded into `impact`.
+        first_version: EngineVersion,
+        /// Exact version of the last commit folded into `impact` (equals
+        /// [`ChangePoll::version`]).
+        last_version: EngineVersion,
+        /// Number of commits folded into `impact`.
+        commit_count: u64,
+        /// Bounded union of the included commits' answer invalidations.
         impact: Impact,
     },
     /// No newer commit arrived before the timeout, or before the poll's
@@ -1601,19 +1761,26 @@ pub enum ChangeOutcome {
 
 /// Result of one opened-root journal poll.
 ///
-/// Non-exhaustive, so a later field, such as the start of an impact poll's version range,
-/// is an additive change: code outside the engine reads its fields; only the engine builds
-/// one.
+/// Non-exhaustive, so a later field is an additive change: code outside the engine reads
+/// its fields; only the engine builds one.
 #[derive(Clone, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub struct ChangePoll {
-    /// Cursor to use for the next poll; unchanged for [`ChangeOutcome::Idle`].
+    /// Cursor to use for the next poll; equals [`Self::version`] for non-idle polls and
+    /// is unchanged for [`ChangeOutcome::Idle`].
     pub cursor: EngineVersion,
-    /// Exact terminal version captured with the outcome and state.
+    /// Exact version of the last commit included in this poll (or the current live
+    /// version for [`ChangeOutcome::Idle`] and [`ChangeOutcome::Reset`]).
     pub version: EngineVersion,
-    /// Complete public state at `version`.
+    /// Current live head version of the index when this poll ran.
+    ///
+    /// When `version.sequence < head_version.sequence`, more retained commits are already
+    /// queued behind this bounded cut.
+    pub head_version: EngineVersion,
+    /// Complete public state captured at [`Self::version`] (at the cut, never leaked from
+    /// a later commit in [`Self::head_version`]).
     pub state: IndexState,
-    /// Changes, timeout, or consumer-history recovery.
+    /// Changes, impact-only summary, timeout, or consumer-history recovery.
     pub outcome: ChangeOutcome,
     /// Deterministic journal work performed while assembling the result.
     pub work: Work,
@@ -1695,6 +1862,7 @@ impl Default for IndexState {
             coverage: Coverage::Complete,
             freshness: Freshness::Fresh,
             source: Source::Scanned,
+            observation: ObservationState::Disabled,
             progress: DiscoveryProgress::default(),
             issues: IssueSummary::default(),
         }
@@ -2082,13 +2250,32 @@ pub enum ImpactDomain {
     State,
 }
 
-/// Maximum number of individual dirty paths retained in one commit.
+/// Maximum prefix tombstones retained in [`Impact::removed_subtrees`] before escalating
+/// to [`Impact::all_dirty`].
 ///
-/// When a commit touches more, [`Impact::all_dirty`] is set and the partial list is
-/// discarded. A truncated list would look complete and allow a stale answer to survive.
-pub const MAX_DIRTY_PATHS: usize = 256;
+/// Subtree removals are collapsed to their highest removed root before checking this
+/// bound, so deleting a 500-file directory counts as one root entry rather than 500.
+pub const MAX_REMOVED_SUBTREES: usize = 256;
+/// Maximum exact modified/inserted/reclassified paths retained in
+/// [`Impact::changed_paths`] before escalating to [`Impact::all_dirty`].
+pub const MAX_CHANGED_PATHS: usize = 256;
+/// Maximum aggregate-only ancestor directories retained in [`Impact::ancestor_paths`]
+/// before escalating to [`Impact::all_dirty`].
+pub const MAX_ANCESTOR_PATHS: usize = 256;
+
+// Compile-time proof that the maximum non-`all_dirty` reread set fits in one `LookupMany`
+// projection (`A10`), preventing a bounded impact from ever forcing multi-version splits.
+const _: () = assert!(
+    MAX_REMOVED_SUBTREES + MAX_CHANGED_PATHS + MAX_ANCESTOR_PATHS <= MAX_LOOKUP_PATHS,
+    "structured Impact bounds must fit inside MAX_LOOKUP_PATHS"
+);
 
 /// Bounded invalidation guidance derived from exact effective changes.
+///
+/// Consumers following live deltas apply [`Self::removed_subtrees`] as prefix tombstones
+/// **before** rereading and upserting [`Self::changed_paths`] and refreshing roll-ups for
+/// [`Self::ancestor_paths`]. That order ensures remove-and-recreate within one commit or
+/// merged poll evicts stale descendants before inserting surviving entries.
 ///
 /// Non-exhaustive, so a later field is an additive change: code outside the engine reads
 /// its fields, and builds one only from [`Default`], then by field, as a test oracle does.
@@ -2097,10 +2284,336 @@ pub const MAX_DIRTY_PATHS: usize = 256;
 pub struct Impact {
     /// Answer domains that may have changed, in stable enum order without duplicates.
     pub domains: Vec<ImpactDomain>,
-    /// Exact affected paths and ancestors, unless [`Self::all_dirty`] is set.
-    pub dirty_paths: Vec<PathBuf>,
-    /// Whether the affected path set exceeded the engine's retained-path limit.
+    /// Ordered prefix tombstones naming removed or moved-away roots, collapsed before
+    /// checking [`MAX_REMOVED_SUBTREES`]. Apply before [`Self::changed_paths`].
+    pub removed_subtrees: Vec<PortablePath>,
+    /// Exact inserted, modified, reclassified, or kind-changed entries, bounded by
+    /// [`MAX_CHANGED_PATHS`].
+    ///
+    /// When a lookup returns a non-file entry for a path listed here, file-catalog
+    /// consumers must evict any prior file record at that path unconditionally.
+    pub changed_paths: Vec<PortablePath>,
+    /// Ancestor directories whose aggregates or completeness changed without an exact
+    /// leaf edit of their own, bounded by [`MAX_ANCESTOR_PATHS`].
+    pub ancestor_paths: Vec<PortablePath>,
+    /// Whether any path category exceeded its bound or history required full
+    /// invalidation. When `true`, all three path lists are empty while [`Self::domains`]
+    /// retains every affected domain.
     pub all_dirty: bool,
+}
+
+impl Impact {
+    /// Complete invalidation guidance across every answer domain (used on journal reset).
+    pub(crate) fn full_reset() -> Self {
+        Self {
+            domains: vec![
+                ImpactDomain::Topology,
+                ImpactDomain::Metadata,
+                ImpactDomain::Classification,
+                ImpactDomain::Aggregates,
+                ImpactDomain::Content,
+                ImpactDomain::State,
+            ],
+            removed_subtrees: Vec::new(),
+            changed_paths: Vec::new(),
+            ancestor_paths: Vec::new(),
+            all_dirty: true,
+        }
+    }
+
+    /// Fold a chronologically later [`Impact`] into `self`, preserving prefix-tombstone
+    /// ordering, collapsing overlapping `removed_subtrees` before checking overflow,
+    /// pruning prior `changed_paths` and `ancestor_paths` superseded by later removals,
+    /// and preserving affected [`Self::domains`] even on overflow.
+    pub fn merge(&mut self, other: &Self) {
+        if self.all_dirty || other.all_dirty {
+            let mut mask = impact_domains_mask(&self.domains);
+            mask |= impact_domains_mask(&other.domains);
+            self.domains = impact_domains_from_mask(mask);
+            self.escalate_all_dirty();
+            return;
+        }
+        let mut accumulator = ImpactAccumulator::from_impact(std::mem::take(self));
+        accumulator.fold(other);
+        *self = accumulator.finish();
+    }
+
+    /// Whether `path` equals `prefix` or lies strictly beneath `prefix` in canonical
+    /// portable path order (`""` covers every path; `"src"` covers `"src"` and `"src/a"`,
+    /// never `"src-old"`).
+    pub fn is_subtree_prefix(prefix: &PortablePath, path: &PortablePath) -> bool {
+        let p = prefix.as_str();
+        let target = path.as_str();
+        if p.is_empty() {
+            return true;
+        }
+        target == p
+            || (target.len() > p.len()
+                && target.starts_with(p)
+                && target.as_bytes()[p.len()] == b'/')
+    }
+
+    fn escalate_all_dirty(&mut self) {
+        self.all_dirty = true;
+        self.removed_subtrees.clear();
+        self.changed_paths.clear();
+        self.ancestor_paths.clear();
+    }
+}
+
+pub(crate) const fn impact_domain_bit(domain: ImpactDomain) -> u8 {
+    match domain {
+        ImpactDomain::Topology => 1 << 0,
+        ImpactDomain::Metadata => 1 << 1,
+        ImpactDomain::Classification => 1 << 2,
+        ImpactDomain::Aggregates => 1 << 3,
+        ImpactDomain::Content => 1 << 4,
+        ImpactDomain::State => 1 << 5,
+    }
+}
+
+pub(crate) fn impact_domains_mask(domains: &[ImpactDomain]) -> u8 {
+    let mut mask = 0_u8;
+    for &domain in domains {
+        mask |= impact_domain_bit(domain);
+    }
+    mask
+}
+
+pub(crate) fn impact_domains_from_mask(mask: u8) -> Vec<ImpactDomain> {
+    let mut out = Vec::with_capacity(mask.count_ones() as usize);
+    for domain in [
+        ImpactDomain::Topology,
+        ImpactDomain::Metadata,
+        ImpactDomain::Classification,
+        ImpactDomain::Aggregates,
+        ImpactDomain::Content,
+        ImpactDomain::State,
+    ] {
+        if mask & impact_domain_bit(domain) != 0 {
+            out.push(domain);
+        }
+    }
+    out
+}
+
+/// Single-pass impact folder that keeps persistent `BTreeSet`s and a `u8` domain bitmask
+/// across an entire journal range, avoiding per-commit `Vec` <-> `BTreeSet` rebuilds.
+#[derive(Default)]
+pub(crate) struct ImpactAccumulator {
+    domains: u8,
+    removed: std::collections::BTreeSet<PortablePath>,
+    changed: std::collections::BTreeSet<PortablePath>,
+    ancestors: std::collections::BTreeSet<PortablePath>,
+    all_dirty: bool,
+}
+
+impl ImpactAccumulator {
+    fn from_impact(impact: Impact) -> Self {
+        let domains = impact_domains_mask(&impact.domains);
+        if impact.all_dirty {
+            return Self { domains, all_dirty: true, ..Self::default() };
+        }
+        Self {
+            domains,
+            removed: impact.removed_subtrees.into_iter().collect(),
+            changed: impact.changed_paths.into_iter().collect(),
+            ancestors: impact.ancestor_paths.into_iter().collect(),
+            all_dirty: false,
+        }
+    }
+
+    pub(crate) fn fold(&mut self, other: &Impact) {
+        self.domains |= impact_domains_mask(&other.domains);
+        if self.all_dirty || other.all_dirty {
+            self.escalate_all_dirty();
+            return;
+        }
+
+        // 1. Apply later prefix tombstones first: collapse all of `other.removed_subtrees`
+        //    into `self.removed` before checking `MAX_REMOVED_SUBTREES` so a later parent
+        //    tombstone collapses earlier children before overflow (`A4`), and prune any
+        //    earlier `changed` or `ancestors` entries wiped out by the later removal.
+        for subtree in &other.removed_subtrees {
+            let _ = insert_collapsed_removed_subtree(&mut self.removed, subtree);
+            prune_covered_by_prefix(&mut self.changed, subtree);
+            prune_covered_by_prefix(&mut self.ancestors, subtree);
+        }
+        if self.removed.len() > MAX_REMOVED_SUBTREES {
+            self.escalate_all_dirty();
+            return;
+        }
+
+        // 2. Apply later exact changes. Do not clear `removed`: an earlier or same-commit
+        //    tombstone must still run before the consumer upserts the recreated path.
+        for path in &other.changed_paths {
+            self.ancestors.remove(path);
+            if !self.changed.contains(path) {
+                self.changed.insert(path.clone());
+                if self.changed.len() > MAX_CHANGED_PATHS {
+                    self.escalate_all_dirty();
+                    return;
+                }
+            }
+        }
+
+        // 3. Apply later aggregate-only ancestors not already covered by exact changes or
+        //    still dead beneath a prefix tombstone (a recreated directory is always listed
+        //    in `changed`).
+        for path in &other.ancestor_paths {
+            if !self.changed.contains(path)
+                && !self.ancestors.contains(path)
+                && !is_covered_by_removed(&self.removed, path.as_str())
+            {
+                self.ancestors.insert(path.clone());
+                if self.ancestors.len() > MAX_ANCESTOR_PATHS {
+                    self.escalate_all_dirty();
+                    return;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn finish(self) -> Impact {
+        if self.all_dirty {
+            Impact {
+                domains: impact_domains_from_mask(self.domains),
+                removed_subtrees: Vec::new(),
+                changed_paths: Vec::new(),
+                ancestor_paths: Vec::new(),
+                all_dirty: true,
+            }
+        } else {
+            Impact {
+                domains: impact_domains_from_mask(self.domains),
+                removed_subtrees: self.removed.into_iter().collect(),
+                changed_paths: self.changed.into_iter().collect(),
+                ancestor_paths: self.ancestors.into_iter().collect(),
+                all_dirty: false,
+            }
+        }
+    }
+
+    fn escalate_all_dirty(&mut self) {
+        self.all_dirty = true;
+        self.removed.clear();
+        self.changed.clear();
+        self.ancestors.clear();
+    }
+}
+
+fn prefix_range_bounds(text: &str) -> (String, String) {
+    let mut lower = String::with_capacity(text.len() + 1);
+    lower.push_str(text);
+    lower.push('/');
+    let mut upper = String::with_capacity(text.len() + 1);
+    upper.push_str(text);
+    upper.push('0');
+    (lower, upper)
+}
+
+/// Insert `candidate` into a prefix-collapsed set of removed subtree roots.
+///
+/// Returns `false` without allocating when an existing entry already covers `candidate`.
+/// Otherwise removes any stricter descendants already in `removed`, inserts `candidate`,
+/// and returns `true`.
+pub(crate) fn insert_collapsed_removed_subtree(
+    removed: &mut std::collections::BTreeSet<PortablePath>,
+    candidate: &PortablePath,
+) -> bool {
+    let text = candidate.as_str();
+    if removed.contains("") {
+        return false;
+    }
+    if text.is_empty() {
+        removed.clear();
+        removed.insert(PortablePath::new(String::new()));
+        return true;
+    }
+    // Check every ancestor prefix (and exact match) without allocating.
+    if !removed.is_empty() {
+        let mut end = 0;
+        for segment in text.split('/') {
+            if end > 0 {
+                end += 1;
+            }
+            end += segment.len();
+            if removed.contains(&text[..end]) {
+                return false;
+            }
+        }
+        // Remove any existing stricter descendants strictly inside `[text/, text0)`.
+        let (lower, upper) = prefix_range_bounds(text);
+        let covered: Vec<PortablePath> = removed
+            .range::<str, _>((
+                std::ops::Bound::Included(lower.as_str()),
+                std::ops::Bound::Excluded(upper.as_str()),
+            ))
+            .cloned()
+            .collect();
+        for descendant in covered {
+            removed.remove(&descendant);
+        }
+    }
+    removed.insert(candidate.clone());
+    true
+}
+
+/// Whether `candidate` equals or lies beneath any prefix in `removed`.
+pub(crate) fn is_covered_by_removed(
+    removed: &std::collections::BTreeSet<PortablePath>,
+    candidate: &str,
+) -> bool {
+    if removed.is_empty() {
+        return false;
+    }
+    if removed.contains("") {
+        return true;
+    }
+    if candidate.is_empty() {
+        return false;
+    }
+    let mut end = 0;
+    for segment in candidate.split('/') {
+        if end > 0 {
+            end += 1;
+        }
+        end += segment.len();
+        if removed.contains(&candidate[..end]) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Remove `prefix` and every stricter descendant of `prefix` from `set`.
+pub(crate) fn prune_covered_by_prefix(
+    set: &mut std::collections::BTreeSet<PortablePath>,
+    prefix: &PortablePath,
+) {
+    if set.is_empty() {
+        return;
+    }
+    let text = prefix.as_str();
+    if text.is_empty() {
+        set.clear();
+        return;
+    }
+    set.remove(text);
+    if set.is_empty() {
+        return;
+    }
+    let (lower, upper) = prefix_range_bounds(text);
+    let covered: Vec<PortablePath> = set
+        .range::<str, _>((
+            std::ops::Bound::Included(lower.as_str()),
+            std::ops::Bound::Excluded(upper.as_str()),
+        ))
+        .cloned()
+        .collect();
+    for descendant in covered {
+        set.remove(&descendant);
+    }
 }
 
 /// One observable transition that did not change a retained filesystem entry.
@@ -2240,14 +2753,24 @@ impl Commit {
     /// retained types differ in size by platform, and a recorded journal work count would
     /// otherwise differ with them.
     pub fn retained_cost(&self) -> usize {
+        let impact_paths = self
+            .impact
+            .removed_subtrees
+            .iter()
+            .chain(self.impact.changed_paths.iter())
+            .chain(self.impact.ancestor_paths.iter());
         let paths = self
             .changes
             .iter()
             .map(|change| change.path().as_os_str().len())
             .chain(self.state.iter().map(|transition| transition.path().as_os_str().len()))
-            .chain(self.impact.dirty_paths.iter().map(|path| path.as_os_str().len()))
+            .chain(impact_paths.map(|path| path.as_str().len()))
             .sum::<usize>();
-        let items = self.changes.len() + self.state.len() + self.impact.dirty_paths.len();
+        let items = self.changes.len()
+            + self.state.len()
+            + self.impact.removed_subtrees.len()
+            + self.impact.changed_paths.len()
+            + self.impact.ancestor_paths.len();
         RETAINED_COMMIT_BYTES + items * RETAINED_ITEM_BYTES + paths
     }
 }
@@ -2449,6 +2972,15 @@ pub enum Error {
         /// Projections supplied by the caller.
         attempted: usize,
         /// Maximum projections accepted by one request.
+        limit: usize,
+    },
+
+    /// A batched path lookup exceeded [`MAX_LOOKUP_PATHS`].
+    #[error("lookup_many request contains {attempted} paths; limit is {limit}")]
+    LookupPathLimit {
+        /// Paths supplied by the caller.
+        attempted: usize,
+        /// Maximum paths accepted by one batched lookup.
         limit: usize,
     },
 
@@ -2668,6 +3200,7 @@ impl Error {
             Self::PriorityPathLimit { .. }
             | Self::RefreshPathLimit { .. }
             | Self::ReadProjectionLimit { .. }
+            | Self::LookupPathLimit { .. }
             | Self::PageRowLimit { .. }
             | Self::PageWorkLimit { .. }
             | Self::CountCapLimit { .. }
@@ -2773,6 +3306,7 @@ mod tests {
             match result {
                 // Each is decoded by the binding's `projection_result_dict`.
                 ProjectionResult::Lookup(_)
+                | ProjectionResult::LookupMany(_)
                 | ProjectionResult::RollUp(_)
                 | ProjectionResult::Tree(_)
                 | ProjectionResult::Flat(_)
@@ -2787,6 +3321,7 @@ mod tests {
             match outcome {
                 // Each is decoded by the binding's `change_poll_dict`.
                 ChangeOutcome::Changes { .. }
+                | ChangeOutcome::ImpactOnly { .. }
                 | ChangeOutcome::Idle
                 | ChangeOutcome::Reset { .. } => {}
             }

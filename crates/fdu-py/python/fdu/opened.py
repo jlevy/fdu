@@ -54,17 +54,20 @@ from ._models import (
 __all__ = [
     "DEFAULT_COUNT_CAP",
     "DEFAULT_JOURNAL_CAPACITY_BYTES",
+    "MAX_ANCESTOR_PATHS",
+    "MAX_CHANGED_PATHS",
     "MAX_CONTINUATIONS",
     "MAX_CONTINUATION_RECORD_BYTES",
     "MAX_COUNT_CAP",
-    "MAX_DIRTY_PATHS",
     "MAX_ISSUE_MESSAGE_BYTES",
     "MAX_ISSUE_PATH_BYTES",
+    "MAX_LOOKUP_PATHS",
     "MAX_PAGE_ROWS",
     "MAX_PAGE_WORK",
     "MAX_PRIORITY_PATHS",
     "MAX_READ_PROJECTIONS",
     "MAX_REFRESH_PATHS",
+    "MAX_REMOVED_SUBTREES",
     "MAX_REPORT_VIEWS",
     "MAX_RETAINED_ISSUES",
     "MIN_JOURNAL_CAPACITY_BYTES",
@@ -74,6 +77,7 @@ __all__ = [
     "Bound",
     "ChangeCancel",
     "ChangeCursorUnavailableError",
+    "ChangeDetail",
     "ChangeOutcome",
     "ChangeOutcomeKind",
     "ChangePoll",
@@ -81,6 +85,7 @@ __all__ = [
     "Continuation",
     "ContinuationUnavailableError",
     "Continue",
+    "ContinuePolicy",
     "ControlIdentity",
     "Count",
     "CountKind",
@@ -118,10 +123,14 @@ __all__ = [
     "LimitResult",
     "LimitedProjection",
     "Lookup",
+    "LookupMany",
+    "LookupManyResult",
     "LookupResult",
     "NameClassification",
     "NamePredicate",
     "NamePredicateKind",
+    "ObservationState",
+    "ObservationStateKind",
     "OpenedIndex",
     "OpenedIndexClosedError",
     "OpenedIndexError",
@@ -219,6 +228,8 @@ class OpenedIndexPanicError(OpenedIndexError):
 
 #: Projections one ``read`` accepts.
 MAX_READ_PROJECTIONS: Final[int] = _native.MAX_READ_PROJECTIONS
+#: Paths one ``LookupMany`` projection accepts.
+MAX_LOOKUP_PATHS: Final[int] = _native.MAX_LOOKUP_PATHS
 #: The largest ``Page.limit``.
 MAX_PAGE_ROWS: Final[int] = _native.MAX_PAGE_ROWS
 #: The largest ``max_work`` of a ``Page``, an ``Aggregate``, or a ``ReportProjection``.
@@ -240,8 +251,12 @@ MAX_CONTINUATION_RECORD_BYTES: Final[int] = _native.MAX_CONTINUATION_RECORD_BYTE
 MAX_REFRESH_PATHS: Final[int] = _native.MAX_REFRESH_PATHS
 #: Paths one ``prioritize`` accepts.
 MAX_PRIORITY_PATHS: Final[int] = _native.MAX_PRIORITY_PATHS
-#: Dirty paths one commit's ``Impact`` names; past it, the impact is ``all_dirty``.
-MAX_DIRTY_PATHS: Final[int] = _native.MAX_DIRTY_PATHS
+#: Collapsed prefix tombstones retained in ``Impact.removed_subtrees`` before ``all_dirty``.
+MAX_REMOVED_SUBTREES: Final[int] = _native.MAX_REMOVED_SUBTREES
+#: Exact paths retained in ``Impact.changed_paths`` before ``all_dirty``.
+MAX_CHANGED_PATHS: Final[int] = _native.MAX_CHANGED_PATHS
+#: Ancestor directories retained in ``Impact.ancestor_paths`` before ``all_dirty``.
+MAX_ANCESTOR_PATHS: Final[int] = _native.MAX_ANCESTOR_PATHS
 #: Issues a root retains with detail; ``IssueSummary.omitted`` counts the rest.
 MAX_RETAINED_ISSUES: Final[int] = _native.MAX_RETAINED_ISSUES
 #: UTF-8 bytes retained of one issue's message.
@@ -312,8 +327,30 @@ class CountKind(StrEnum):
     AT_LEAST = "at_least"
 
 
+class ObservationStateKind(StrEnum):
+    DISABLED = "disabled"
+    STARTING = "starting"
+    ACTIVE = "active"
+    UNAVAILABLE = "unavailable"
+
+
+class ContinuePolicy(StrEnum):
+    """What :class:`Continue` does when the index committed a newer version."""
+
+    FAIL = "fail"
+    RESUME = "resume"
+
+
+class ChangeDetail(StrEnum):
+    """What payload :meth:`OpenedIndex.changes` returns when commits arrived."""
+
+    COMMITS = "commits"
+    IMPACT = "impact"
+
+
 class ChangeOutcomeKind(StrEnum):
     CHANGES = "changes"
+    IMPACT_ONLY = "impact_only"
     IDLE = "idle"
     RESET = "reset"
 
@@ -489,6 +526,14 @@ class IssueSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class ObservationState:
+    """Durable live-observation status, independent of freshness and the bounded issues ring."""
+
+    kind: ObservationStateKind
+    reason: IssueKind | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class OpenedState:
     phase: LifecyclePhase
     coverage: CoverageState
@@ -496,6 +541,9 @@ class OpenedState:
     source: ValueSource
     progress: DiscoveryProgress
     issues: IssueSummary
+    observation: ObservationState = field(
+        default_factory=lambda: ObservationState(ObservationStateKind.DISABLED)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -688,6 +736,21 @@ class Lookup:
         return hash((Lookup, _entry_path_key(self.path), self.include_ignored_from))
 
 
+@dataclass(frozen=True, slots=True)
+class LookupMany:
+    """Look up up to :data:`MAX_LOOKUP_PATHS` relative paths at one coherent version."""
+
+    paths: Sequence[PortablePath | Path | str]
+    shape: RowShape = RowShape.FULL
+
+    def __post_init__(self) -> None:
+        raw_paths = cast(object, self.paths)
+        if isinstance(raw_paths, (str, Path, PortablePath)):
+            raise TypeError("LookupMany.paths must be a sequence of paths, not a single path")
+        if not isinstance(cast(object, self.shape), RowShape):
+            raise TypeError("LookupMany.shape must be a RowShape")
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class DirectoryRollUp:
     path: PortablePath | os.PathLike[str] | str = ""
@@ -843,8 +906,22 @@ class ReportProjection:
 
 @dataclass(frozen=True, slots=True)
 class Continue:
+    """Resume a page chain from a prior continuation token.
+
+    Under ``on_moved=ContinuePolicy.RESUME``, a chain may span multiple committed versions
+    and returns ``mixed_versions=True`` beside ``first_version`` and ``page_version``.
+    For ``Tree`` chains, directory-first partitioning means replacing directory ``a`` with
+    file ``a`` mid-chain can visit file ``a`` in the non-directory partition on a later
+    page; consumers should apply path-keyed replacement semantics.
+    """
+
     continuation: Continuation
     page: Page = field(default_factory=Page)
+    on_moved: ContinuePolicy = ContinuePolicy.FAIL
+
+    def __post_init__(self) -> None:
+        if not isinstance(cast(object, self.on_moved), ContinuePolicy):
+            raise TypeError("Continue.on_moved must be a ContinuePolicy")
 
 
 @dataclass(frozen=True, slots=True)
@@ -853,7 +930,15 @@ class Diagnostics:
 
 
 type Projection = (
-    Lookup | DirectoryRollUp | Tree | Flat | Aggregate | ReportProjection | Continue | Diagnostics
+    Lookup
+    | LookupMany
+    | DirectoryRollUp
+    | Tree
+    | Flat
+    | Aggregate
+    | ReportProjection
+    | Continue
+    | Diagnostics
 )
 
 
@@ -870,12 +955,18 @@ class TreePage:
     rows: tuple[Entry, ...]
     next: Continuation | None
     complete: bool
+    first_version: EngineVersion
+    page_version: EngineVersion
+    mixed_versions: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class FlatPage:
     rows: tuple[Entry, ...]
     next: Continuation | None
+    first_version: EngineVersion
+    page_version: EngineVersion
+    mixed_versions: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -911,6 +1002,12 @@ class ReadDiagnostics:
 class LookupResult:
     kind: Literal["lookup"]
     value: Knowledge[Entry]
+
+
+@dataclass(frozen=True, slots=True)
+class LookupManyResult:
+    kind: Literal["lookup_many"]
+    values: tuple[Knowledge[Entry], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -978,6 +1075,7 @@ class RefusedResult:
 
 type ProjectionResult = (
     LookupResult
+    | LookupManyResult
     | RollUpResult
     | TreeResult
     | FlatResult
@@ -1000,9 +1098,32 @@ class ReadResponse:
 
 @dataclass(frozen=True, slots=True)
 class Impact:
+    """Structured invalidation guidance.
+
+    Consumers apply ``removed_subtrees`` as prefix tombstones **before** rereading and
+    upserting ``changed_paths`` and refreshing roll-ups for ``ancestor_paths``.
+    """
+
     domains: tuple[ImpactDomain, ...]
-    dirty_paths: tuple[Path, ...]
+    removed_subtrees: tuple[PortablePath, ...]
+    changed_paths: tuple[PortablePath, ...]
+    ancestor_paths: tuple[PortablePath, ...]
     all_dirty: bool
+
+    @staticmethod
+    def is_subtree_prefix(prefix: PortablePath, path: PortablePath) -> bool:
+        """Whether ``path`` equals ``prefix`` or lies strictly beneath it in portable path order.
+
+        ``""`` covers every path; ``"src"`` covers ``"src"`` and ``"src/a"``, never ``"src-old"``.
+        """
+
+        p = str(prefix)
+        target = str(path)
+        if not p:
+            return True
+        return target == p or (
+            len(target) > len(p) and target.startswith(p) and target[len(p)] == "/"
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1052,12 +1173,16 @@ class ChangeOutcome:
     kind: ChangeOutcomeKind
     commits: tuple[Commit, ...] = ()
     impact: Impact | None = None
+    first_version: EngineVersion | None = None
+    last_version: EngineVersion | None = None
+    commit_count: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class ChangePoll:
     cursor: EngineVersion
     version: EngineVersion
+    head_version: EngineVersion
     state: OpenedState
     outcome: ChangeOutcome
     work: Work
@@ -1135,10 +1260,24 @@ def _coverage(value: object) -> CoverageState:
     )
 
 
+def _observation(value: object) -> ObservationState:
+    raw = _mapping(value, "observation state")
+    reason = raw.get("reason")
+    return ObservationState(
+        kind=ObservationStateKind(str(raw["kind"])),
+        reason=IssueKind(str(reason)) if reason is not None else None,
+    )
+
+
 def _state(value: object) -> OpenedState:
     raw = _mapping(value, "opened state")
     progress = _mapping(raw["progress"], "discovery progress")
     issues = _mapping(raw["issues"], "issue summary")
+    observation = (
+        _observation(raw["observation"])
+        if "observation" in raw
+        else ObservationState(ObservationStateKind.DISABLED)
+    )
     return OpenedState(
         phase=LifecyclePhase(str(raw["phase"])),
         coverage=_coverage(raw["coverage"]),
@@ -1149,6 +1288,7 @@ def _state(value: object) -> OpenedState:
             directories_complete=int(progress["directories_complete"]),
         ),
         issues=IssueSummary(retained=int(issues["retained"]), omitted=int(issues["omitted"])),
+        observation=observation,
     )
 
 
@@ -1269,6 +1409,9 @@ def _tree_page(value: object) -> TreePage:
         rows=tuple(_entry(row) for row in _sequence(raw["rows"], "tree rows")),
         next=_continuation(continuation) if continuation is not None else None,
         complete=bool(raw["complete"]),
+        first_version=_version(raw["first_version"]),
+        page_version=_version(raw["page_version"]),
+        mixed_versions=bool(raw["mixed_versions"]),
     )
 
 
@@ -1278,6 +1421,9 @@ def _flat_page(value: object) -> FlatPage:
     return FlatPage(
         rows=tuple(_entry(row) for row in _sequence(raw["rows"], "flat rows")),
         next=_continuation(continuation) if continuation is not None else None,
+        first_version=_version(raw["first_version"]),
+        page_version=_version(raw["page_version"]),
+        mixed_versions=bool(raw["mixed_versions"]),
     )
 
 
@@ -1313,6 +1459,11 @@ def _projection_result(value: object) -> ProjectionResult:
     payload = raw["value"]
     if kind == "lookup":
         return LookupResult("lookup", _knowledge(payload, _entry))
+    if kind == "lookup_many":
+        return LookupManyResult(
+            "lookup_many",
+            tuple(_knowledge(item, _entry) for item in _sequence(payload, "lookup_many results")),
+        )
     if kind == "rollup":
         return RollUpResult("rollup", _knowledge(payload, _partition_rollup))
     if kind == "tree":
@@ -1383,7 +1534,13 @@ def _impact(value: object) -> Impact:
     raw = _mapping(value, "impact")
     return Impact(
         domains=tuple(ImpactDomain(str(domain)) for domain in raw["domains"]),
-        dirty_paths=tuple(Path(path) for path in raw["dirty_paths"]),
+        removed_subtrees=tuple(
+            PortablePath._from_native(str(path)) for path in raw["removed_subtrees"]
+        ),
+        changed_paths=tuple(PortablePath._from_native(str(path)) for path in raw["changed_paths"]),
+        ancestor_paths=tuple(
+            PortablePath._from_native(str(path)) for path in raw["ancestor_paths"]
+        ),
         all_dirty=bool(raw["all_dirty"]),
     )
 
@@ -1476,9 +1633,13 @@ def _change_poll(value: object) -> ChangePoll:
     outcome = _mapping(raw["outcome"], "change outcome")
     kind = ChangeOutcomeKind(str(outcome["kind"]))
     impact = outcome.get("impact")
+    first_version = outcome.get("first_version")
+    last_version = outcome.get("last_version")
+    commit_count = outcome.get("commit_count")
     return ChangePoll(
         cursor=_version(raw["cursor"]),
         version=_version(raw["version"]),
+        head_version=_version(raw["head_version"]),
         state=_state(raw["state"]),
         outcome=ChangeOutcome(
             kind=kind,
@@ -1487,6 +1648,9 @@ def _change_poll(value: object) -> ChangePoll:
                 for commit in _sequence(outcome.get("commits", []), "change commits")
             ),
             impact=_impact(impact) if impact is not None else None,
+            first_version=_version(first_version) if first_version is not None else None,
+            last_version=_version(last_version) if last_version is not None else None,
+            commit_count=int(commit_count) if commit_count is not None else None,
         ),
         work=_work(raw["work"]),
     )
@@ -1563,6 +1727,12 @@ def _projection_wire(projection: object) -> dict[str, object]:
             "path": _entry_path_wire(projection.path),
             "include_ignored_from": projection.include_ignored_from,
         }
+    if isinstance(projection, LookupMany):
+        return {
+            "kind": "lookup_many",
+            "paths": [_entry_path_wire(path) for path in projection.paths],
+            "shape": projection.shape.value,
+        }
     if isinstance(projection, DirectoryRollUp):
         return {"kind": "rollup", "path": _entry_path_wire(projection.path)}
     if isinstance(projection, Tree):
@@ -1611,6 +1781,7 @@ def _projection_wire(projection: object) -> dict[str, object]:
                 "ordinal": projection.continuation.ordinal,
             },
             "page": _page_wire(projection.page),
+            "on_moved": projection.on_moved.value,
         }
     if isinstance(projection, Diagnostics):
         return {"kind": "diagnostics"}
@@ -1789,8 +1960,15 @@ class OpenedIndex:
         *,
         timeout: float = 0.0,
         cancel: ChangeCancel | None = None,
+        max_commits: int | None = None,
+        detail: ChangeDetail = ChangeDetail.COMMITS,
     ) -> ChangePoll:
-        """Wait up to ``timeout`` seconds for exact commits after ``after``.
+        """Wait up to ``timeout`` seconds for commits or folded impact after ``after``.
+
+        With ``max_commits``, at most that many retained commits are included per call and
+        ``cursor``, ``version``, and ``state`` reflect the exact last included commit while
+        ``head_version`` reports the live index head. With ``detail=ChangeDetail.IMPACT``,
+        impacts are folded in place without cloning commit bodies.
 
         With ``cancel``, the wait also ends, idle and with its cursor unmoved, when that
         :class:`ChangeCancel` is cancelled from another thread; see that class.
@@ -1801,12 +1979,22 @@ class OpenedIndex:
         timeout_ms = math.ceil(timeout * 1_000)
         if timeout_ms > 2**64 - 1:
             raise ValueError("timeout is too large")
+        if max_commits is not None:
+            raw_max = cast(object, max_commits)
+            if isinstance(raw_max, bool) or not isinstance(raw_max, int):
+                raise TypeError("max_commits must be a positive int or None")
+            if raw_max <= 0 or raw_max > 2**32 - 1:
+                raise ValueError("max_commits must be between 1 and 2**32 - 1")
+        if not isinstance(cast(object, detail), ChangeDetail):
+            raise TypeError("detail must be a ChangeDetail")
         return _change_poll(
             _opened_call(
                 self._native.changes,
                 _version_wire(after),
                 timeout_ms=timeout_ms,
                 cancel=cancel._native if cancel is not None else None,
+                max_commits=max_commits,
+                detail=detail.value,
             )
         )
 

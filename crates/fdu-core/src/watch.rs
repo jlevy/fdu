@@ -710,6 +710,8 @@ enum RawMessage {
     Event(notify::Result<notify::Event>),
     Flush(SyncSender<()>),
     Stop,
+    #[cfg(test)]
+    Panic,
 }
 
 /// A live watcher over one tree.
@@ -748,6 +750,14 @@ impl ScriptedSender {
             enqueue_raw(&self.raw, &self.lost, event);
         }
         Ok(())
+    }
+
+    pub(crate) fn stop(&self) {
+        let _ = self.raw.send(RawMessage::Stop);
+    }
+
+    pub(crate) fn panic_worker(&self) {
+        let _ = self.raw.send(RawMessage::Panic);
     }
 }
 
@@ -924,6 +934,13 @@ impl Watcher {
             .map(Some)
     }
 
+    fn worker_stopped_error(&self) -> Error {
+        match self.worker_status.load(Ordering::Acquire) {
+            WORKER_PANICKED => Error::WatchWorkerPanicked,
+            _ => Error::WatchStopped,
+        }
+    }
+
     fn next_intent(&self, timeout: Duration) -> Result<Option<CoalescedIntent>> {
         match self.intents.recv_timeout(timeout) {
             Ok(mut intent) => {
@@ -937,11 +954,15 @@ impl Watcher {
                 Ok(Some(intent))
             }
             Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(RecvTimeoutError::Disconnected) => match self.worker_status.load(Ordering::Acquire)
-            {
-                WORKER_PANICKED => Err(Error::WatchWorkerPanicked),
-                _ => Err(Error::WatchStopped),
-            },
+            Err(RecvTimeoutError::Disconnected) => Err(self.worker_stopped_error()),
+        }
+    }
+
+    /// Check whether the background watch worker is still running without blocking.
+    pub(crate) fn check_alive(&self) -> Result<()> {
+        match self.worker_status.load(Ordering::Acquire) {
+            WORKER_RUNNING => Ok(()),
+            _ => Err(self.worker_stopped_error()),
         }
     }
 
@@ -951,11 +972,11 @@ impl Watcher {
     /// the next barrier advances that marker after the consumer drains queue capacity.
     pub(crate) fn flush_capture(&self) -> Result<()> {
         let Some(control) = self.control.as_ref() else {
-            return Err(Error::WatchStopped);
+            return Err(self.worker_stopped_error());
         };
         let (acknowledge, acknowledged) = sync_channel(0);
-        control.send(RawMessage::Flush(acknowledge)).map_err(|_| Error::WatchStopped)?;
-        acknowledged.recv().map_err(|_| Error::WatchStopped)
+        control.send(RawMessage::Flush(acknowledge)).map_err(|_| self.worker_stopped_error())?;
+        acknowledged.recv().map_err(|_| self.worker_stopped_error())
     }
 
     /// Maximum intents that can represent the raw hints preceding a flush barrier.
@@ -1450,6 +1471,8 @@ fn run_worker(
                 let _ = acknowledge.send(());
             }
             Ok(RawMessage::Stop) => return,
+            #[cfg(test)]
+            Ok(RawMessage::Panic) => panic!("injected fdu-watch worker panic"),
             Err(RecvTimeoutError::Timeout) => {
                 // Quiet for a full step: the batch has settled.
                 if !pending.is_empty()
@@ -4164,6 +4187,8 @@ mod tests {
             panicked.next_observation(Duration::ZERO),
             Err(Error::WatchWorkerPanicked)
         ));
+        assert!(matches!(panicked.check_alive(), Err(Error::WatchWorkerPanicked)));
+        assert!(matches!(panicked.flush_capture(), Err(Error::WatchWorkerPanicked)));
     }
 
     #[test]

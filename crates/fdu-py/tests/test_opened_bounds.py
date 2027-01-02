@@ -21,17 +21,20 @@ from fdu import InvalidArgumentError, _native, opened
 EXPORTED = (
     "DEFAULT_COUNT_CAP",
     "DEFAULT_JOURNAL_CAPACITY_BYTES",
+    "MAX_ANCESTOR_PATHS",
+    "MAX_CHANGED_PATHS",
     "MAX_CONTINUATIONS",
     "MAX_CONTINUATION_RECORD_BYTES",
     "MAX_COUNT_CAP",
-    "MAX_DIRTY_PATHS",
     "MAX_ISSUE_MESSAGE_BYTES",
     "MAX_ISSUE_PATH_BYTES",
+    "MAX_LOOKUP_PATHS",
     "MAX_PAGE_ROWS",
     "MAX_PAGE_WORK",
     "MAX_PRIORITY_PATHS",
     "MAX_READ_PROJECTIONS",
     "MAX_REFRESH_PATHS",
+    "MAX_REMOVED_SUBTREES",
     "MAX_REPORT_VIEWS",
     "MAX_RETAINED_ISSUES",
     "MIN_JOURNAL_CAPACITY_BYTES",
@@ -71,6 +74,16 @@ def test_a_read_takes_exactly_max_read_projections(index: opened.OpenedIndex) ->
     assert len(index.read(*[opened.Diagnostics()] * bound).results) == bound
     message = refusal(lambda: index.read(*[opened.Diagnostics()] * (bound + 1)))
     assert message == f"read request contains {bound + 1} projections; limit is {bound}"
+
+
+def test_lookup_many_takes_exactly_max_lookup_paths(index: opened.OpenedIndex) -> None:
+    bound = opened.MAX_LOOKUP_PATHS
+    paths = tuple(f"missing-{i}" for i in range(bound + 1))
+    result = index.read(opened.LookupMany(paths[:bound])).results[0]
+    assert isinstance(result, opened.LookupManyResult)
+    assert len(result.values) == bound
+    message = refusal(lambda: index.read(opened.LookupMany(paths)))
+    assert message == f"lookup_many request contains {bound + 1} paths; limit is {bound}"
 
 
 def test_a_page_takes_exactly_max_page_rows_and_max_page_work(
