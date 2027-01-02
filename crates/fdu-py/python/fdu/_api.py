@@ -304,6 +304,7 @@ def _query_kwargs(query: Query) -> dict[str, object]:
         "ignored": selection.ignored.value if selection.ignored is not None else None,
         "words_per_page": query.words_per_page,
         "format": query.format.value,
+        "now": query.now,
     }
 
 

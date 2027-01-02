@@ -384,6 +384,19 @@ fdu ~ --kind=file --since=2026-11-11T08:00:00Z --before=2026-11-12T08:00:00Z
 
 A window with no upper bound also admits files written while the walk runs;
 `--before=now` leaves them out.
+To pin the reference instant for relative windows (`--since`, `--before`), tree ages,
+and `--view=ages` across deterministic tests, multi-query scripts, or stale snapshots,
+pass `--now <TIMESTAMP>` (an RFC 3339 timestamp with explicit offset or `@<seconds>`):
+
+```shell
+fdu . --kind=file --time=modified --now=2026-11-12T08:00:00Z --since=24h --view=tree,ages
+```
+
+Because creating a fresh test fixture sets every file’s change time (`ctime`) to the
+real current wall-clock time, pair `--now` with `--time=modified` when testing with
+explicitly backdated `mtime` fixtures.
+`--now` is incompatible with `--watch` (a watch advances its age reference on each
+repaint) and does not alter `provenance.scan_started_at` or `provenance.generated_at`.
 
 The result is data written in the window, not net growth:
 

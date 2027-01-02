@@ -7035,6 +7035,83 @@ mod tests {
     }
 
     #[test]
+    fn same_build_snapshot_reuses_across_two_now_pins_with_wall_clock_provenance() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache_dir = tempfile::tempdir().expect("cache dir");
+        let snap = cache_dir.path().join("pinned.snap");
+        let root = dir.path().canonicalize().expect("canonical");
+        let file_path = root.join("old.txt");
+        fs::write(&file_path, b"payload").expect("write");
+
+        // Warm one snapshot on disk.
+        let tree = Query { views: vec![ViewSpec::Summary, ViewSpec::Ages], ..Query::default() };
+        let (warm_req, warm_del) =
+            split(&root, &config(CachePolicy::On, Some(snap.clone())), &tree);
+        let (warm_report, pending, _) = prepare_report(&warm_req, &warm_del).expect("warm");
+        assert!(pending.join_all().is_empty());
+        assert!(warm_report.status.complete);
+
+        // Reuse the SAME snapshot with two distinct `--now` pins (past and future) and
+        // confirm scan totals stay identical, `age_reference_ns` shifts to each pin, and
+        // `provenance.generated_at` stays near real wall-clock time.
+        let before_wall = std::time::SystemTime::now();
+        let pin_a = "2020-01-01T00:00:00Z";
+        let pin_b = "2035-01-01T00:00:00Z";
+        let mut stale_fixture = config(CachePolicy::Auto, Some(snap));
+        stale_fixture.stale_ok = true;
+
+        let mut reports = Vec::new();
+        for pin in [pin_a, pin_b] {
+            let mut spec = crate::query::RequestSpec::new(&root);
+            spec.read.views = Some("summary,ages");
+            spec.read.now = Some(pin);
+            let request = crate::query::Request::build(
+                &spec,
+                std::time::SystemTime::now(),
+                &crate::query::AxisNames::FIELDS,
+            )
+            .expect("build pinned");
+            let (_, delivery) = split(&root, &stale_fixture, &tree);
+            let (report, pending, _) = prepare_report(&request, &delivery).expect("stale-ok");
+            assert!(pending.join_all().is_empty());
+            assert_eq!(report.provenance.source, crate::query::ReportSource::CacheOnly);
+            assert_eq!(
+                report.age_reference_ns,
+                crate::query::system_time_to_nanos(crate::query::parse_instant(pin).expect("pin"))
+            );
+            assert!(
+                report.provenance.generated_at >= before_wall,
+                "provenance.generated_at must stay real wall clock, not the pinned instant"
+            );
+            reports.push(report);
+        }
+        let (crate::query::Section::Summary(s0), crate::query::Section::Summary(s1)) =
+            (&reports[0].sections[0], &reports[1].sections[0])
+        else {
+            panic!("expected summary sections");
+        };
+        assert_eq!(
+            (s0.files, s0.dirs, s0.bytes),
+            (s1.files, s1.dirs, s1.bytes),
+            "summary totals match"
+        );
+        assert_ne!(
+            reports[0].age_reference_ns, reports[1].age_reference_ns,
+            "pinned age references differ"
+        );
+        let (crate::query::Section::Ages(a0), crate::query::Section::Ages(a1)) =
+            (&reports[0].sections[1], &reports[1].sections[1])
+        else {
+            panic!("expected ages sections");
+        };
+        let counts0: Vec<(u64, u64)> =
+            a0.bands.iter().map(|b| (b.tally.files, b.tally.bytes)).collect();
+        let counts1: Vec<(u64, u64)> =
+            a1.bands.iter().map(|b| (b.tally.files, b.tally.bytes)).collect();
+        assert_ne!(counts0, counts1, "age bands shift with the pinned reference instant");
+    }
+
+    #[test]
     fn summary_fold_replaces_vanished_dir_with_file_and_withholds_snapshot_on_incomplete() {
         // 1. Single-child replacement on `SummaryFold` (Summary view) and `FoldedIndex` (Tree
         // view) plus `--cache on` snapshot write and `--stale-ok` reload (`C2`).

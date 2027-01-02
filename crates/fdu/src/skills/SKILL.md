@@ -250,7 +250,7 @@ There are no subcommands: the grammar is always “report on a path”.
 | --- | --- | --- |
 | Scope | What is scanned and cached? | `PATH...`, `--scan-depth N`, `--one-filesystem`, `--gitignore-budget SIZE\|all`, `--gitignore-line-limit SIZE\|all`, `--no-gitignore`, `--ignored=include\|exclude\|only` |
 | Content | Which file bodies are read beyond what the views imply? | `--analyze none\|lines\|code\|words\|all\|metrics` |
-| Selection | Which entries does this query consider? | `--include`, `--exclude`, `--min-size`, `--since`, `--before`, `--time`, `--kind`, `--depth`, `--min-share`, `--breadth`, `-n/--limit`, `--full`, `--sort`, `--reverse`, `--size`, `--type-mix` |
+| Selection | Which entries does this query consider? | `--include`, `--exclude`, `--min-size`, `--since`, `--before`, `--now`, `--time`, `--kind`, `--depth`, `--min-share`, `--breadth`, `-n/--limit`, `--full`, `--sort`, `--reverse`, `--size`, `--type-mix` |
 | View | Which roll-up is reported? | `--view list,summary,volumes,ages,tree,families,types,extensions,languages,code,documents,largest,recent,files`, or `--view full` |
 | Format | How is it serialized? | `--format text\|tree\|paths\|long\|json\|jsonl\|yaml`, `--color`, `--progress` |
 | Mode | How is work performed? | `--cache auto\|on\|off`, `--stale-ok`, `--cache-dir DIR`, `--watch`, `--workers N` |
@@ -499,8 +499,11 @@ fdu PATH --stale-ok --cache-dir DIR --kind file --since 2026-11-11T08:00:00Z --b
 fdu PATH --stale-ok --cache-dir DIR --kind dir --include node_modules --long
 ```
 
-Give the later windows absolute bounds: a relative bound is measured from each command’s
-own instant, not from the walk.
+Give the later windows absolute bounds, or pass `--now <TIMESTAMP>` (RFC 3339 with an
+offset, or `@<seconds>`) to pin the reference instant for relative `--since`/`--before`
+bounds, rendered ages, and `--view ages` without altering `provenance.generated_at` or
+`provenance.scan_started_at`. Pair `--now` with `--time modified` on freshly created
+test fixtures whose `ctime` is wall-clock now; `--now` is incompatible with `--watch`.
 DIR belongs outside PATH. The default, `~/.cache/fdu` on macOS and Linux and
 `%LOCALAPPDATA%/fdu` on Windows, is inside `~`, and on macOS and Linux inside
 `~/.cache`, so a snapshot left there is itself a file written in the window, on the

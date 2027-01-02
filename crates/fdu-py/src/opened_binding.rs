@@ -21,7 +21,7 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyList, PyModule};
 
-use fdu_core::query::{EntrySelection, Query, Selection};
+use fdu_core::query::{EntrySelection, Selection};
 use fdu_core::{
     ChangeCancel, ChangeOutcome, ChangePoll, ChangeRequest, ContinuationId, CountResult, Coverage,
     CoverageReason, EffectiveChange, EngineVersion, EntryKind, EntryScope, EntryValue, Freshness,
@@ -183,11 +183,12 @@ fn opened_read(
     selection: Option<&Bound<'_, PyDict>>,
     views: Option<Vec<String>>,
     format: Option<&str>,
+    now_pin: Option<&str>,
     words_per_page: u64,
     now: SystemTime,
-) -> PyResult<Query> {
+) -> PyResult<fdu_core::query::Request> {
     let values = SelectionValues::read(selection)?;
-    Ok(super::build_request(
+    super::build_request(
         now,
         super::RequestBasis::Opened,
         views,
@@ -197,6 +198,7 @@ fn opened_read(
         values.min_size.as_deref(),
         values.since.as_deref(),
         values.before.as_deref(),
+        now_pin,
         values.time.as_deref(),
         values.kind,
         values.ignored.as_deref(),
@@ -209,16 +211,23 @@ fn opened_read(
         values.reverse,
         values.size.as_deref(),
         words_per_page,
-    )?
-    .query)
+    )
 }
 
 fn parse_selection(dict: Option<&Bound<'_, PyDict>>, now: SystemTime) -> PyResult<Selection> {
     let Some(dict) = dict else {
         return Ok(Selection::default());
     };
-    Ok(opened_read(Some(dict), None, None, fdu_core::query::Request::DEFAULTS.words_per_page, now)?
-        .selection)
+    Ok(opened_read(
+        Some(dict),
+        None,
+        None,
+        None,
+        fdu_core::query::Request::DEFAULTS.words_per_page,
+        now,
+    )?
+    .query
+    .selection)
 }
 
 fn parse_entry_selection(
@@ -357,11 +366,26 @@ fn parse_report(dict: &Bound<'_, PyDict>) -> PyResult<fdu_core::ReportRequest> {
     // drifts tomorrow, and this one already said `words_per_page must be positive` where
     // every other route said `invalid words_per_page "0"`.
     let format: Option<String> = optional_string(dict, "format")?;
-    let query =
-        opened_read(selection.as_ref(), views, format.as_deref(), words_per_page, generated_at)?;
-    // The instant this read resolves against, which is also what it reports as its
-    // `generated_at`; the wire field keeps its name.
-    Ok(fdu_core::ReportRequest::new(query, generated_at, required(dict, "max_work")?.extract()?))
+    let now_pin: Option<String> = optional_string(dict, "now")?;
+    let request = opened_read(
+        selection.as_ref(),
+        views,
+        format.as_deref(),
+        now_pin.as_deref(),
+        words_per_page,
+        generated_at,
+    )?;
+    // `generated_at` remains the report's `provenance.generated_at`; when `Query.now`
+    // pinned a reference instant, carry it in `age_reference`.
+    let mut report_request = fdu_core::ReportRequest::new(
+        request.query,
+        generated_at,
+        required(dict, "max_work")?.extract()?,
+    );
+    if now_pin.is_some() {
+        report_request.age_reference = Some(request.now);
+    }
+    Ok(report_request)
 }
 
 fn parse_projection(value: Bound<'_, PyAny>, now: SystemTime) -> PyResult<ReadProjection> {

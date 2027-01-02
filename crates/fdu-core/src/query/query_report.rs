@@ -584,6 +584,16 @@ pub struct AxisNames {
 }
 
 impl AxisNames {
+    /// How this surface spells the reference-time axis (`"--now"` on the CLI, `"now"` in
+    /// Rust and Python).
+    ///
+    /// Exposed as a method rather than a struct field so `AxisNames` keeps its exhaustive
+    /// field layout on `0.8.x`.
+    #[must_use]
+    pub const fn now_axis(&self) -> &'static str {
+        if !self.since.is_empty() && self.since.as_bytes()[0] == b'-' { "--now" } else { "now" }
+    }
+
     /// How the command line spells them.
     ///
     /// `ignored` names the CLI's one `--ignored` value; the two specific selection

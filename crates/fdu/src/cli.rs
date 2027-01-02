@@ -343,7 +343,10 @@ WHAT WAS WRITTEN RECENTLY
   --view summary, and where the selection admits files alone each is what --kind
   file with the --since/--before window it names selects. Machine output adds each
   band's edges and the cumulative total of it and every newer band. Without --kind
-  file a window admits whole directories, which the bands never do.
+  file a window admits whole directories, which the bands never do. Pass
+  --now <TIMESTAMP> (RFC 3339 with offset or @<seconds>) to pin the reference
+  instant for relative windows and ages without moving wall-clock provenance
+  (one-shot reports only).
 
 HOW FULL THE DISK IS
   fdu PATH --view volumes
@@ -367,7 +370,7 @@ SIX AXES, AND EVERY OPTION BELONGS TO EXACTLY ONE
   Content    --analyze none|lines|code|words|all|metrics
              which file bodies are read beyond what the views imply
   Selection  --include, --exclude, --min-size, --kind   which entries are considered
-             --since, --before, --time, --sort, --reverse
+             --since, --before, --now, --time, --sort, --reverse
              --depth, --limit, --breadth, --min-share, --full
              --size, --type-mix
   View       list,summary,volumes,ages,tree,families,types,extensions,languages,code,
@@ -733,6 +736,10 @@ pub struct Cli {
     /// Report only entries whose time is before this.
     #[arg(long, value_name = "WHEN", help_heading = "SELECTION")]
     pub before: Option<String>,
+
+    /// Pin the reference instant for relative windows (--since/--before) and ages, as an RFC 3339 stamp or @epoch.
+    #[arg(long, value_name = "TIMESTAMP", help_heading = "SELECTION")]
+    pub now: Option<String>,
 
     /// Which clock every time reads: changed (default) or modified.
     ///
@@ -1861,6 +1868,7 @@ impl Cli {
         spec.read.min_size = self.min_size.as_deref();
         spec.read.since = self.since.as_deref();
         spec.read.before = self.before.as_deref();
+        spec.read.now = self.now.as_deref();
         spec.read.time = self.time.as_deref();
         spec.read.kinds = self.kind.as_deref();
         spec.read.ignored = self.ignored.as_deref();
@@ -2958,6 +2966,7 @@ mod tests {
             min_size: None,
             since: None,
             before: None,
+            now: None,
             time: None,
             kind: None,
             ignored: None,
@@ -5176,5 +5185,107 @@ mod tests {
         let after_last_frame = text.rsplit_once(ERASE_LINE).map(|(_, rest)| rest);
         assert_eq!(after_last_frame, Some(""), "nothing follows the erase:\n{text:?}");
         assert!(!text.contains("fdu:"), "a closed pipe is reported to nobody:\n{text:?}");
+    }
+
+    #[test]
+    fn cli_now_pins_age_reference_keeps_wall_clock_provenance_and_refuses_watch_and_extract() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("fixed.txt");
+        std::fs::write(&file, b"hello").expect("write");
+        let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .expect("open")
+            .set_modified(mtime)
+            .expect("set mtime");
+
+        let before = std::time::SystemTime::now();
+        let pin = "2023-11-14T23:13:20Z"; // exactly 3600s after 1_700_000_000
+        let args = [
+            "fdu",
+            "--cache=off",
+            "--format=json",
+            "--view=files,ages",
+            "--kind=file",
+            "--time=modified",
+            "--now",
+            pin,
+            "--since=2h",
+            dir.path().to_str().expect("utf8"),
+        ]
+        .map(OsString::from);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let status = run_with_io(
+            &args,
+            &mut out,
+            &mut err,
+            false,
+            &TerminalFacts::default(),
+            ProgressIo::inert(),
+        );
+        assert_eq!(status, 0, "stderr: {}", String::from_utf8_lossy(&err));
+        let doc: serde_json::Value = serde_json::from_slice(&out).expect("json");
+        assert_eq!(doc["age_reference_ns"].as_i64(), Some(1_700_003_600_000_000_000));
+        let files = doc["reports"][0]["files"].as_array().expect("files rows");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0]["age_ns"].as_i64(), Some(3_600_000_000_000));
+        let generated_at = fdu_core::query::parse_instant(
+            doc["provenance"]["generated_at"].as_str().expect("str"),
+        )
+        .expect("parse generated_at");
+        assert!(
+            generated_at >= before - std::time::Duration::from_secs(2),
+            "generated_at must stay real wall clock"
+        );
+
+        // Relative `--now` rejected naming `--now`.
+        let err_text = query_error(&Cli { now: Some("2h".to_string()), ..cli() });
+        assert!(err_text.contains("--now"), "{err_text}");
+        assert!(!err_text.contains("`now`"), "{err_text}");
+
+        // `--now` refused on `--extract`.
+        let extract_args = [
+            "fdu",
+            "--extract=metadata-graph",
+            "--format=json",
+            "--now",
+            pin,
+            dir.path().to_str().expect("utf8"),
+        ]
+        .map(OsString::from);
+        let mut extract_out = Vec::new();
+        let mut extract_err = Vec::new();
+        let extract_status = run_with_io(
+            &extract_args,
+            &mut extract_out,
+            &mut extract_err,
+            false,
+            &TerminalFacts::default(),
+            ProgressIo::inert(),
+        );
+        assert_eq!(extract_status, 2);
+        assert!(String::from_utf8_lossy(&extract_err).contains("--now"));
+
+        // `--now` refused on `--watch`.
+        #[cfg(feature = "watch")]
+        {
+            let watch_args = ["fdu", "--watch", "--now", pin, dir.path().to_str().expect("utf8")]
+                .map(OsString::from);
+            let mut watch_out = Vec::new();
+            let mut watch_err = Vec::new();
+            let watch_status = run_with_io(
+                &watch_args,
+                &mut watch_out,
+                &mut watch_err,
+                false,
+                &TerminalFacts::default(),
+                ProgressIo::inert(),
+            );
+            assert_eq!(watch_status, 2);
+            let watch_text = String::from_utf8_lossy(&watch_err);
+            assert!(watch_text.contains("--now") && watch_text.contains("--watch"), "{watch_text}");
+        }
     }
 }

@@ -185,6 +185,7 @@ impl PyIndex {
         min_size = None,
         since = None,
         before = None,
+        now = None,
         time = None,
         kind = None,
         ignored = None,
@@ -209,6 +210,7 @@ impl PyIndex {
         min_size: Option<&str>,
         since: Option<&str>,
         before: Option<&str>,
+        now: Option<&str>,
         time: Option<&str>,
         kind: Option<Vec<String>>,
         ignored: Option<&str>,
@@ -231,6 +233,7 @@ impl PyIndex {
             min_size,
             since,
             before,
+            now,
             time,
             kind,
             ignored,
@@ -261,6 +264,7 @@ impl PyIndex {
         min_size = None,
         since = None,
         before = None,
+        now = None,
         time = None,
         kind = None,
         ignored = None,
@@ -285,6 +289,7 @@ impl PyIndex {
         min_size: Option<&str>,
         since: Option<&str>,
         before: Option<&str>,
+        now: Option<&str>,
         time: Option<&str>,
         kind: Option<Vec<String>>,
         ignored: Option<&str>,
@@ -311,6 +316,7 @@ impl PyIndex {
             min_size,
             since,
             before,
+            now,
             time,
             kind,
             ignored,
@@ -534,6 +540,7 @@ impl PyIndex {
         min_size: Option<&str>,
         since: Option<&str>,
         before: Option<&str>,
+        now: Option<&str>,
         time: Option<&str>,
         kind: Option<Vec<String>>,
         ignored: Option<&str>,
@@ -547,11 +554,11 @@ impl PyIndex {
         size: Option<&str>,
         words_per_page: u64,
     ) -> PyResult<Report> {
-        // `now` is the report's own generated_at as well as the clock the time bounds are
-        // resolved against, so both come from one reading rather than two.
-        let now = SystemTime::now();
+        // `generated_at` is the report's own provenance timestamp and default reference
+        // clock when `now` is not pinned.
+        let generated_at = SystemTime::now();
         let request = build_request(
-            now,
+            generated_at,
             RequestBasis::Held(&self.basis),
             views,
             format,
@@ -560,6 +567,7 @@ impl PyIndex {
             min_size,
             since,
             before,
+            now,
             time,
             kind,
             ignored,
@@ -587,7 +595,8 @@ impl PyIndex {
         } else {
             observe()
         };
-        fdu_core::query::report(&self.inner, &request, now, capacity.as_ref()).map_err(to_py_err)
+        fdu_core::query::report(&self.inner, &request, generated_at, capacity.as_ref())
+            .map_err(to_py_err)
     }
 }
 
@@ -901,6 +910,7 @@ fn build_request(
     min_size: Option<&str>,
     since: Option<&str>,
     before: Option<&str>,
+    now_pin: Option<&str>,
     time: Option<&str>,
     kind: Option<Vec<String>>,
     ignored: Option<&str>,
@@ -936,6 +946,7 @@ fn build_request(
     spec.min_size = min_size;
     spec.since = since;
     spec.before = before;
+    spec.now = now_pin;
     spec.time = time;
     spec.kinds = kinds.as_deref();
     spec.ignored = ignored;
@@ -1044,6 +1055,7 @@ impl PyOneShot {
     min_size = None,
     since = None,
     before = None,
+    now = None,
     time = None,
     kind = None,
     ignored = None,
@@ -1082,6 +1094,7 @@ fn report_once(
     min_size: Option<&str>,
     since: Option<&str>,
     before: Option<&str>,
+    now: Option<&str>,
     time: Option<&str>,
     kind: Option<Vec<String>>,
     ignored: Option<&str>,
@@ -1095,9 +1108,8 @@ fn report_once(
     size: Option<&str>,
     words_per_page: u64,
 ) -> PyResult<PyOneShot> {
-    // One instant for the whole request: the report's `generated_at` and the clock its time
-    // bounds resolve against come from one reading rather than two.
-    let now = SystemTime::now();
+    // One wall-clock instant for provenance and the unpinned default reference clock.
+    let generated_at = SystemTime::now();
     let scan_depth = max_depth.map(|depth| depth.to_string());
     // Several roots share one request, built for the first and rooted at each by the
     // engine; an empty list is the engine's refusal, after the request's own.
@@ -1112,7 +1124,7 @@ fn report_once(
     // Refused before any scan, in the API's own names; the engine refuses the same request
     // with the same typed value for a Rust caller.
     let request = build_request(
-        now,
+        generated_at,
         RequestBasis::Fresh(Box::new(fresh)),
         views,
         format,
@@ -1121,6 +1133,7 @@ fn report_once(
         min_size,
         since,
         before,
+        now,
         time,
         kind,
         ignored,

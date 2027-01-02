@@ -174,6 +174,7 @@ class Args:
         self.min_size: str | None = None
         self.since: str | None = None
         self.before: str | None = None
+        self.now: str | None = None
         self.time: fdu.TimeBasis | None = None
         self.kinds: list[fdu.EntryKind] = []
         self.depth: fdu.Bound | int | None = None
@@ -260,6 +261,8 @@ def parse_args(argv: list[str]) -> Args:
             args.since = take()
         elif flag == "--before":
             args.before = take()
+        elif flag == "--now":
+            args.now = take()
         elif flag == "--time":
             args.time = parse_time(take())
         elif flag == "--kind":
@@ -396,6 +399,7 @@ def build_query(args: Args) -> fdu.Query:
         selection=selection,
         words_per_page=args.words_per_page,
         format=args.format,
+        now=args.now,
     )
 
 

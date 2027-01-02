@@ -1261,3 +1261,32 @@ def test_type_mix_on_non_directory_view_names_requested_bound(tmp_path: Path) ->
                 ),
                 cache=fdu.CachePolicy.OFF,
             )
+
+
+def test_query_now_defaults_positional_compat_and_wire_helpers() -> None:
+    from fdu._api import _query_kwargs
+    from fdu.opened import ReportProjection, _projection_wire, _selection_wire
+
+    assert fdu.Query().now is None
+    positional = fdu.Query((fdu.View.SUMMARY,), fdu.Selection(), 300, fdu.Format.JSON)
+    assert positional.now is None
+    assert positional.format is fdu.Format.JSON
+
+    pinned = fdu.Query(
+        views=(fdu.View.SUMMARY, fdu.View.AGES),
+        selection=fdu.Selection(since="1h"),
+        now="2026-08-10T18:22:31Z",
+    )
+    kwargs = _query_kwargs(pinned)
+    assert kwargs["now"] == "2026-08-10T18:22:31Z"
+
+    selection_wire = _selection_wire(pinned.selection)
+    assert "now" not in selection_wire
+
+    projection_wire = _projection_wire(ReportProjection(query=pinned))
+    request_wire = projection_wire["request"]
+    assert isinstance(request_wire, dict)
+    assert request_wire["now"] == "2026-08-10T18:22:31Z"
+    selection_in_request = request_wire["selection"]
+    assert isinstance(selection_in_request, dict)
+    assert "now" not in selection_in_request

@@ -15,6 +15,7 @@ report: fdu.Report = index.report(
     fdu.Query(
         views=(fdu.View.SUMMARY, fdu.View.TYPES),
         selection=fdu.Selection(limit=10, size=fdu.SizeMetric.APPARENT),
+        now="2026-08-10T18:22:31Z",
     )
 )
 
@@ -86,6 +87,9 @@ live_read: opened.ReadResponse = live.read(
             exclude_ignored=True,
             logical_extensions=(".py",),
         )
+    ),
+    opened.ReportProjection(
+        query=fdu.Query(views=(fdu.View.SUMMARY, fdu.View.AGES), now="2026-08-10T18:22:31Z")
     ),
     opened.Diagnostics(),
 )

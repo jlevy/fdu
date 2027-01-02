@@ -665,6 +665,10 @@ class Query:
     words_per_page: int = _native.DEFAULT_WORDS_PER_PAGE
     #: Select the report projection before reading; the default retains the directory tree.
     format: Format = Format.TEXT
+    #: Pin the reference instant for relative time windows (``since``/``before``) and ages,
+    #: as an RFC 3339 timestamp with explicit offset or ``@<seconds>``. Provenance
+    #: timestamps (``scan_started_at``, ``generated_at``) stay wall-clock instants.
+    now: str | None = None
 
     def __post_init__(self) -> None:
         # A lone `View` is a `StrEnum` and therefore an iterable string, so passing one
