@@ -106,9 +106,10 @@ pub enum ExtensionLevel {
     /// Raw final dotted component (preserving `.tar.*`), fdu's historical default.
     #[default]
     Raw,
-    /// Name-owned logical extension from [`NameClassification::logical_extension`].
+    /// Name-owned logical extension from [`crate::classify::NameClassification::logical_extension`].
     Logical,
-    /// Registry-declared canonical extension from [`NameClassification::canonical_extension`].
+    /// Registry-declared canonical extension from
+    /// [`crate::classify::NameClassification::canonical_extension`].
     Canonical,
 }
 

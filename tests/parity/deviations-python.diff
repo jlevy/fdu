@@ -1948,7 +1948,7 @@ PASS [ROOT]/tests/parity/.corpus/cli-row-measures.tryscript.md
 FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
   ✗ The Guide Is Reachable Without a Root
     Expected exit code 0, got 2
-@@ -1,365 +1,1 @@
+@@ -1,362 +1,1 @@
 -fdu — a fast du replacement, with .gitignore-aware sizes and code and
 -document counts, for the command line, Python, and Rust.
 -
@@ -2179,11 +2179,8 @@ FAIL [ROOT]/tests/parity/.corpus/cli-surface.tryscript.md
 -  Content    --analyze none|lines|code|words|all|metrics
 -             which file bodies are read beyond what the views imply
 -  Selection  --include, --exclude, --min-size, --max-size, --kind
--             --since, --before, --time, --subtree, --subtree-include-self
--             --path-prefix, --directory-metrics, --ancestor-name, --exact-name
--             --logical-ext, --terminal-ext, --kind-id, --family-id, --group-id
--             --extension-level, --ignored-from, --sort, --reverse
--             --depth, --limit, --breadth, --min-share, --full
+-             --since, --before, --time, --subtree, --extension-level
+-             --sort, --reverse, --depth, --limit, --breadth, --min-share, --full
 -             --size, --type-mix
 -  View       list,summary,volumes,ages,tree,families,types,extensions,languages,code,
 -             documents,largest,recent,files,full
