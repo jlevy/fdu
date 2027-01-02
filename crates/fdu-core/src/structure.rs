@@ -13,6 +13,10 @@ use std::fmt;
 use std::path::Path;
 
 #[cfg(feature = "structure")]
+mod structure_c_cpp;
+mod structure_c_header;
+mod structure_c_lex;
+#[cfg(feature = "structure")]
 mod structure_js_ts;
 #[cfg(feature = "structure")]
 mod structure_lean;
@@ -23,6 +27,7 @@ mod structure_python;
 #[cfg(feature = "structure")]
 mod structure_rust;
 
+pub(crate) use structure_c_header::classify_c_or_cpp_header;
 #[cfg(feature = "structure")]
 pub(crate) use structure_preflight::check_recursion_preflight;
 
@@ -44,6 +49,10 @@ pub enum StructureLanguage {
     Rust,
     /// Lean 4 (`.lean`, `.hlean`).
     Lean,
+    /// C (`.c`, and `.h` headers classified as C).
+    C,
+    /// C++ (`.cc`, `.cpp`, `.cxx`, `.hh`, `.hpp`, `.hxx`, `.ipp`, `.tpp`, `.ixx`, `.cppm`, `.c++`, `.h++`, and `.h` headers classified as C++).
+    Cpp,
 }
 
 impl StructureLanguage {
@@ -56,6 +65,8 @@ impl StructureLanguage {
         Self::Tsx,
         Self::Rust,
         Self::Lean,
+        Self::C,
+        Self::Cpp,
     ];
 
     /// Canonical lowercase identifier used in wire output and CLI options.
@@ -68,10 +79,12 @@ impl StructureLanguage {
             Self::Tsx => "tsx",
             Self::Rust => "rust",
             Self::Lean => "lean",
+            Self::C => "c",
+            Self::Cpp => "cpp",
         }
     }
 
-    /// Parse a canonical name or common alias (`py`, `js`, `ts`, `rs`, `lean4`).
+    /// Parse a canonical name or common alias (`py`, `js`, `ts`, `rs`, `lean4`, `c++`, `cxx`, `cc`, `hpp`).
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "python" | "py" => Some(Self::Python),
@@ -81,8 +94,15 @@ impl StructureLanguage {
             "tsx" => Some(Self::Tsx),
             "rust" | "rs" => Some(Self::Rust),
             "lean" | "lean4" => Some(Self::Lean),
+            "c" => Some(Self::C),
+            "cpp" | "c++" | "cxx" | "cc" | "hpp" => Some(Self::Cpp),
             _ => None,
         }
+    }
+
+    /// True when `path` is a `.h` header whose dialect (C or C++) depends on source contents.
+    pub(crate) fn is_ambiguous_c_header(path: &Path) -> bool {
+        path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("h"))
     }
 
     /// Infer the structure dialect from the file extension alone without allocating or
@@ -112,6 +132,25 @@ impl StructureLanguage {
             Some(Self::Tsx)
         } else if ext.eq_ignore_ascii_case("lean") || ext.eq_ignore_ascii_case("hlean") {
             Some(Self::Lean)
+        } else if ext.eq_ignore_ascii_case("c") || ext.eq_ignore_ascii_case("h") {
+            // Match `.c`/`.h` ASCII case-insensitively (aligning with `file-types.toml` so
+            // case-insensitive macOS/Windows and case-sensitive Linux classify paths identically;
+            // legacy Unix uppercase `.C` C++ files are intentionally not split from `.c`).
+            Some(Self::C)
+        } else if ext.eq_ignore_ascii_case("cc")
+            || ext.eq_ignore_ascii_case("cpp")
+            || ext.eq_ignore_ascii_case("cxx")
+            || ext.eq_ignore_ascii_case("hh")
+            || ext.eq_ignore_ascii_case("hpp")
+            || ext.eq_ignore_ascii_case("hxx")
+            || ext.eq_ignore_ascii_case("ipp")
+            || ext.eq_ignore_ascii_case("tpp")
+            || ext.eq_ignore_ascii_case("ixx")
+            || ext.eq_ignore_ascii_case("cppm")
+            || ext.eq_ignore_ascii_case("c++")
+            || ext.eq_ignore_ascii_case("h++")
+        {
+            Some(Self::Cpp)
         } else {
             None
         }
@@ -122,6 +161,10 @@ impl StructureLanguage {
     /// Uses the final extension first so dialect distinctions (`.jsx` vs `.js`, `.tsx` vs
     /// `.ts`, `.pyi` vs `.py`) are preserved faithfully, falling back to `file_type` for
     /// extensionless files such as shebang scripts.
+    ///
+    /// By extension alone, `.h` maps to [`StructureLanguage::C`]; prepared graph export
+    /// (`PreparedCapture::write_graph`) disambiguates `.h` between [`StructureLanguage::C`]
+    /// and [`StructureLanguage::Cpp`] from verified source bytes instead.
     pub fn from_path_and_type(path: &Path, file_type: &str) -> Option<Self> {
         if let Some(lang) = Self::from_path_extension(path) {
             return Some(lang);
@@ -132,6 +175,8 @@ impl StructureLanguage {
             "typescript" => Some(Self::TypeScript),
             "rust" => Some(Self::Rust),
             "lean" => Some(Self::Lean),
+            "c" => Some(Self::C),
+            "cpp" => Some(Self::Cpp),
             _ => None,
         }
     }
@@ -153,13 +198,13 @@ pub enum EntityKind {
     Class,
     /// Interface declaration (TypeScript `interface`).
     Interface,
-    /// Trait declaration (Rust `trait`).
+    /// Trait or concept declaration (Rust `trait`, C++20 `concept`).
     Trait,
     /// Struct or Lean `structure` declaration.
     Struct,
     /// Enum or Lean `inductive` declaration.
     Enum,
-    /// Union declaration (Rust `union`).
+    /// Union declaration (Rust, C, and C++ `union`).
     Union,
     /// Type alias declaration (`type`, `abbrev`, PEP 695 `type`).
     TypeAlias,
@@ -227,9 +272,9 @@ impl fmt::Display for EntityKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum RelationKind {
-    /// Module or symbol import (`import`, `from ... import`, `use`).
+    /// Module or header import (`import`, `from ... import`, `use`, `#include`).
     Imports,
-    /// Class or interface inheritance (`extends`, Python class bases).
+    /// Class, struct, or interface inheritance (`extends`, Python/C++ base classes).
     Inherits,
     /// Trait or interface implementation (`implements`, `impl Trait for Type`).
     Implements,
@@ -384,7 +429,11 @@ pub struct ExtractionLimits {
     pub max_entities_per_file: usize,
     /// Maximum relations admitted from a single file (default: 10,000).
     pub max_relations_per_file: usize,
-    /// Maximum source files extracted in one export (default: 100,000).
+    /// Maximum candidate source files attempted in one export (default: 100,000).
+    ///
+    /// Counts candidate read attempts, including ambiguous `.h` headers read for C-versus-C++
+    /// dialect classification that are subsequently marked `inapplicable` under a single-dialect
+    /// filter.
     pub max_total_files: usize,
     /// Maximum cumulative entities across one export (default: 2,000,000).
     pub max_total_entities: usize,
@@ -522,7 +571,8 @@ impl StructureRegistry {
     /// Create a registry populated with all compiled-in extractors.
     ///
     /// With the `structure` build feature enabled, registers Python, JavaScript/JSX,
-    /// TypeScript/TSX, Rust, and Lean 4 extractors. Without it, returns an empty registry.
+    /// TypeScript/TSX, Rust, Lean 4, C, and C++ extractors. Without it, returns an empty
+    /// registry.
     pub fn builtin() -> Self {
         #[cfg_attr(not(feature = "structure"), allow(unused_mut))]
         let mut registry = Self::new();
@@ -538,6 +588,7 @@ impl StructureRegistry {
                 Some(BuiltinExtractor::Rust),
             );
             registry.register_internal(Box::new(structure_lean::LeanExtractor), None);
+            registry.register_internal(Box::new(structure_c_cpp::CCppExtractor), None);
         }
         registry
     }
@@ -714,6 +765,21 @@ mod tests {
             StructureLanguage::from_path_and_type(Path::new("Main.lean"), "lean"),
             Some(StructureLanguage::Lean)
         );
+        assert_eq!(
+            StructureLanguage::from_path_and_type(Path::new("kernel.c"), "c"),
+            Some(StructureLanguage::C)
+        );
+        assert_eq!(
+            StructureLanguage::from_path_and_type(Path::new("widget.hpp"), "cpp"),
+            Some(StructureLanguage::Cpp)
+        );
+        assert_eq!(
+            StructureLanguage::from_path_and_type(Path::new("mod.cppm"), "unknown"),
+            Some(StructureLanguage::Cpp)
+        );
+        assert_eq!(StructureLanguage::from_name("c++"), Some(StructureLanguage::Cpp));
+        assert_eq!(StructureLanguage::from_name("cxx"), Some(StructureLanguage::Cpp));
+        assert_eq!(StructureLanguage::from_name("c"), Some(StructureLanguage::C));
         assert_eq!(
             StructureLanguage::from_path_and_type(Path::new("script"), "python"),
             Some(StructureLanguage::Python)

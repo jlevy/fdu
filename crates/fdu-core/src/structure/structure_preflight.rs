@@ -49,7 +49,7 @@ pub(crate) fn check_recursion_preflight(
         }
         StructureLanguage::Jsx | StructureLanguage::Tsx => Flavor::JsTs { allow_jsx: true },
         StructureLanguage::Rust => Flavor::Rust,
-        StructureLanguage::Lean => return Ok(()),
+        StructureLanguage::Lean | StructureLanguage::C | StructureLanguage::Cpp => return Ok(()),
     };
     scan_preflight(source, flavor)
 }

@@ -28,9 +28,9 @@
 //!   to request analysis and read the totals through [`Index::content_rollup`].
 //! - Use [`prepare_capture`] and [`PreparedCapture::write_graph`] to stream
 //!   `fdu.graph/1` metadata or multi-language code-structure exports. Enable the `structure`
-//!   build feature for the built-in Python, JavaScript/JSX, TypeScript/TSX, Rust, and Lean 4
-//!   extractors, or register custom [`structure::StructureExtractor`] implementations in a
-//!   [`structure::StructureRegistry`].
+//!   build feature for the built-in Python, JavaScript/JSX, TypeScript/TSX, Rust, Lean 4,
+//!   C, and C++ extractors, or register custom [`structure::StructureExtractor`]
+//!   implementations in a [`structure::StructureRegistry`].
 //! - Use [`OpenedIndex`] to query a tree during discovery or to refresh it later.
 //!   Enable the `watch` build feature if you need native filesystem notifications.
 //!   Request observation through [`OpenOptions`].
