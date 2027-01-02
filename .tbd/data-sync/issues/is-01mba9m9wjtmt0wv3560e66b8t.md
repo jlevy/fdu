@@ -5,7 +5,7 @@ title: "Phase 2: three-surface reference time --now / ReadSpec.now / Query.now (
 kind: task
 status: in_progress
 priority: 2
-version: 3
+version: 4
 spec_path: docs/project/specs/active/plan-2027-01-01-vanished-entries-and-now-reference.md
 delegate: antigravity-36c26c3e@spud10.local
 labels: []
@@ -16,7 +16,11 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2027-01-02T04:13:22.191Z
-updated_at: 2027-01-02T10:40:47.797Z
+updated_at: 2027-01-02T13:32:01.692Z
 started_at: 2027-01-02T06:35:47.986Z
 ---
 Add parse_instant (with i64-nanos bounds check and non-ASCII parse_timestamp fix), ReadSpec.now, AxisNames::now_axis, Request.now_pinned / RequestError::WatchNow, CLI --now, Python Query.now: str | None = None, parity_cli wiring, honest ctime docs, and golden/unit tests. Zero schema or SemVer break. Credit @Jhon-L-Smith (#518).
+
+## Notes
+
+PR #533 (https://github.com/jlevy/fdu/pull/533, branch feat/three-surface-now-reference, head 8bade229c65b6653a64afe9fe2dede2c7fb9e2bf) — READY FOR MERGE (awaiting confirm-session). Local make check + make cross-lint + make semver-check green; CI 21/21 green. Review A (senior round 1, #pullrequestreview-6589565440) addressed with marked disposition (#issuecomment-8307110096); Review B (follow-up round 2, #pullrequestreview-6590088857) verdict: Approve (0 findings).

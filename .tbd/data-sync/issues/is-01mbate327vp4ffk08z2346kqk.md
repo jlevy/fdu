@@ -3,9 +3,9 @@ type: is
 id: is-01mbate327vp4ffk08z2346kqk
 title: "Address Review A on PR #532 (senior, round 1)"
 kind: task
-status: in_progress
+status: closed
 priority: 2
-version: 10
+version: 11
 spec_path: docs/project/specs/active/plan-2027-01-01-vanished-entries-and-now-reference.md
 delegate: antigravity-36c26c3e@spud10.local
 labels: []
@@ -22,7 +22,12 @@ child_order_hints:
   - is-01mbate7zxkn1ehb6qkmmkhqtd
 hold: null
 hold_until: null
+review: null
 created_at: 2027-01-02T09:07:04.390Z
-updated_at: 2027-01-02T09:07:12.272Z
+updated_at: 2027-01-02T11:43:21.188Z
 started_at: 2027-01-02T09:07:12.271Z
+closed_at: 2027-01-02T11:43:21.188Z
+close_reason: "Fixed in PR #532 commit 2581e7ef, verified 21/21 CI green"
+resolution: null
+duplicate_of: null
 ---
