@@ -343,6 +343,13 @@ fn active_producers<'a>(
     producers
 }
 
+#[derive(Clone, Copy)]
+enum DispatchTarget {
+    Fixed(StructureLanguage),
+    /// `.h` header whose final dialect (`C` or `Cpp`) is resolved from verified bytes.
+    AmbiguousCHeader,
+}
+
 struct ExtractionTask<'a> {
     slot: usize,
     /// The file's size, as the parallel window and queue count it: zero when it exceeds
@@ -350,9 +357,7 @@ struct ExtractionTask<'a> {
     source_bytes: usize,
     types: &'a crate::classify::TypeRegistry,
     candidate: AnalysisCandidate,
-    language: StructureLanguage,
-    /// True for `.h` headers whose final dialect (`C` or `Cpp`) is resolved from verified bytes.
-    ambiguous_c_header: bool,
+    target: DispatchTarget,
 }
 
 enum WorkerResult {
@@ -660,24 +665,20 @@ fn dispatch_language(
     index: &crate::Index,
     active_languages: &[StructureLanguage],
     registry: &StructureRegistry,
-) -> Option<(StructureLanguage, bool)> {
+) -> Option<DispatchTarget> {
     if StructureLanguage::is_ambiguous_c_header(path) {
         let can_c = active_languages.contains(&StructureLanguage::C)
             && registry.extractor_for(StructureLanguage::C).is_some();
         let can_cpp = active_languages.contains(&StructureLanguage::Cpp)
             && registry.extractor_for(StructureLanguage::Cpp).is_some();
-        if can_c || can_cpp {
-            let fallback = if can_c { StructureLanguage::C } else { StructureLanguage::Cpp };
-            return Some((fallback, true));
-        }
-        return None;
+        return (can_c || can_cpp).then_some(DispatchTarget::AmbiguousCHeader);
     }
     let language = StructureLanguage::from_path_extension(path).or_else(|| {
         let classification = index.classify(path);
         StructureLanguage::from_path_and_type(path, classification.file_type.as_str())
     })?;
     if active_languages.contains(&language) && registry.extractor_for(language).is_some() {
-        Some((language, false))
+        Some(DispatchTarget::Fixed(language))
     } else {
         None
     }
@@ -696,52 +697,50 @@ fn run_extraction_task(
         read_verified_source_into(task.types, &task.candidate, limits.max_file_bytes, source_buf);
     let outcome = match read_result {
         Ok(()) => {
-            let resolved_lang = if task.ambiguous_c_header {
-                let detected = crate::structure::classify_c_or_cpp_header(source_buf);
-                if !active_languages.contains(&detected) {
-                    source_buf.clear();
-                    if source_buf.capacity() > MAX_RETAINED_SOURCE_BUFFER_BYTES {
-                        *source_buf = Vec::new();
-                    }
-                    return FileOutcome::Inapplicable;
+            let resolved_lang = match task.target {
+                DispatchTarget::Fixed(language) => Some(language),
+                DispatchTarget::AmbiguousCHeader => {
+                    let detected = crate::structure::classify_c_or_cpp_header(source_buf);
+                    active_languages.contains(&detected).then_some(detected)
                 }
-                detected
+            };
+            if let Some(resolved_lang) = resolved_lang {
+                let extracted = {
+                    #[cfg(feature = "structure")]
+                    {
+                        match registry.extractor_with_builtin_for(resolved_lang) {
+                            Some((_, Some(BuiltinExtractor::Rust))) => {
+                                rust_worker.extract_owned(resolved_lang, source_buf, limits)
+                            }
+                            Some((_, Some(BuiltinExtractor::JsTs))) => {
+                                js_ts_worker.extract(resolved_lang, source_buf, limits)
+                            }
+                            Some((extractor, None)) => {
+                                extractor.extract(resolved_lang, source_buf, limits)
+                            }
+                            None => FileOutcome::Inapplicable,
+                        }
+                    }
+                    #[cfg(not(feature = "structure"))]
+                    {
+                        match registry.extractor_for(resolved_lang) {
+                            Some(extractor) => extractor.extract(resolved_lang, source_buf, limits),
+                            None => FileOutcome::Inapplicable,
+                        }
+                    }
+                };
+                match extracted {
+                    FileOutcome::Admitted(structure) if structure.language != resolved_lang => {
+                        FileOutcome::Unsupported(format!(
+                            "extractor returned language '{}' for file resolved as '{}'",
+                            structure.language.as_str(),
+                            resolved_lang.as_str()
+                        ))
+                    }
+                    other => other,
+                }
             } else {
-                task.language
-            };
-            let extracted = {
-                #[cfg(feature = "structure")]
-                {
-                    match registry.extractor_with_builtin_for(resolved_lang) {
-                        Some((_, Some(BuiltinExtractor::Rust))) => {
-                            rust_worker.extract_owned(resolved_lang, source_buf, limits)
-                        }
-                        Some((_, Some(BuiltinExtractor::JsTs))) => {
-                            js_ts_worker.extract(resolved_lang, source_buf, limits)
-                        }
-                        Some((extractor, None)) => {
-                            extractor.extract(resolved_lang, source_buf, limits)
-                        }
-                        None => FileOutcome::Inapplicable,
-                    }
-                }
-                #[cfg(not(feature = "structure"))]
-                {
-                    match registry.extractor_for(resolved_lang) {
-                        Some(extractor) => extractor.extract(resolved_lang, source_buf, limits),
-                        None => FileOutcome::Inapplicable,
-                    }
-                }
-            };
-            match extracted {
-                FileOutcome::Admitted(structure) if structure.language != resolved_lang => {
-                    FileOutcome::Unsupported(format!(
-                        "extractor returned language '{}' for file resolved as '{}'",
-                        structure.language.as_str(),
-                        resolved_lang.as_str()
-                    ))
-                }
-                other => other,
+                FileOutcome::Inapplicable
             }
         }
         Err(VerifiedSourceRefusal::ByteLimit | VerifiedSourceRefusal::Allocation) => {
@@ -814,9 +813,7 @@ fn write_structure_capture(
                 return Ok::<_, io::Error>(());
             }
             let index = entry.root.index();
-            let Some((language, ambiguous_c_header)) =
-                dispatch_language(entry.path, index, &languages, registry)
-            else {
+            let Some(target) = dispatch_language(entry.path, index, &languages, registry) else {
                 state.coverage.inapplicable_files += 1;
                 return Ok(());
             };
@@ -834,8 +831,7 @@ fn write_structure_capture(
                 source_bytes: 0,
                 types: index.types(),
                 candidate,
-                language,
-                ambiguous_c_header,
+                target,
             };
             let outcome = run_extraction_task(
                 &task,
@@ -1034,7 +1030,7 @@ fn write_structure_capture(
                     .expect("inventory root present");
                 let index = roots[root_idx].index();
                 let action = match dispatch_language(entry.path, index, &languages, registry) {
-                    Some((language, ambiguous_c_header)) => {
+                    Some(target) => {
                         if attempted_files >= limits.max_total_files as u64 {
                             WindowAction::Capped
                         } else if let Some(candidate) =
@@ -1065,8 +1061,7 @@ fn write_structure_capture(
                                 source_bytes,
                                 types: index.types(),
                                 candidate,
-                                language,
-                                ambiguous_c_header,
+                                target,
                             });
                             WindowAction::Extracted { slot, source_bytes }
                         } else {
@@ -1512,8 +1507,7 @@ mod tests {
             source_bytes,
             types: index.types(),
             candidate: index.graph_source_candidate(id, Path::new("a.py")).expect("candidate"),
-            language: StructureLanguage::Python,
-            ambiguous_c_header: false,
+            target: DispatchTarget::Fixed(StructureLanguage::Python),
         };
         let sizes = [384 * KIB, 384 * KIB, 400 * KIB];
         for round in 0..20 {

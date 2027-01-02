@@ -46,7 +46,7 @@ fn extract_metadata_graph_streams_jsonl_and_json_without_reading_source() {
 
 #[cfg(feature = "structure")]
 #[test]
-fn extract_graph_polyglot_covers_python_js_jsx_ts_tsx_rust_and_lean() {
+fn extract_graph_polyglot_covers_python_js_jsx_ts_tsx_rust_lean_c_and_cpp() {
     let dir = tempfile::tempdir().expect("tempdir");
     fs::write(
         dir.path().join("app.py"),
@@ -184,7 +184,7 @@ fn extract_graph_polyglot_covers_python_js_jsx_ts_tsx_rust_and_lean() {
     assert_eq!(fdoc["summary"]["coverage"]["inapplicable_files"], Value::from(10));
 
     // `.h` disambiguation respects `--graph-lang=c` vs `--graph-lang=cpp` with exact file,
-    // entity, parent, language, span, and edge tuples in both JSON and JSONL encodings.
+    // entity, parent, language, span-bounds, and edge tuples in both JSON and JSONL encodings.
     let extract_tuples = |nodes: &[Value], edges: &[Value]| {
         let mut file_by_key = std::collections::HashMap::new();
         for n in nodes {
@@ -211,6 +211,14 @@ fn extract_graph_polyglot_covers_python_js_jsx_ts_tsx_rust_and_lean() {
             .map(|n| {
                 let fk = n["file"].as_str().expect("entity file");
                 let has_parent = n["parent"].as_str().is_some_and(|p| p != fk);
+                let b0 = n["byte_span"][0].as_u64().expect("byte_span[0]");
+                let b1 = n["byte_span"][1].as_u64().expect("byte_span[1]");
+                let n0 = n["name_span"][0].as_u64().expect("name_span[0]");
+                let n1 = n["name_span"][1].as_u64().expect("name_span[1]");
+                let l0 = n["line_span"][0].as_u64().expect("line_span[0]");
+                let l1 = n["line_span"][1].as_u64().expect("line_span[1]");
+                assert!(b0 <= n0 && n0 < n1 && n1 <= b1, "invalid byte/name spans on {n}");
+                assert!(1 <= l0 && l0 <= l1, "invalid line_span on {n}");
                 (
                     file_by_key.get(fk).cloned().unwrap_or_default(),
                     n["kind"].as_str().expect("entity kind").to_owned(),
@@ -293,24 +301,31 @@ fn extract_graph_polyglot_covers_python_js_jsx_ts_tsx_rust_and_lean() {
         ]
     );
 
-    // JSONL encoding matches the exact C++-only tuples.
-    let cpp_jsonl = Command::new(fdu_bin())
-        .args(["--cache=off", "--extract=graph", "--graph-lang=cpp", "--format=jsonl"])
-        .arg(dir.path())
-        .output()
-        .expect("run cpp-only jsonl");
-    assert!(cpp_jsonl.status.success());
-    let mut j_nodes = Vec::new();
-    let mut j_edges = Vec::new();
-    for line in String::from_utf8_lossy(&cpp_jsonl.stdout).lines() {
-        let rec: Value = serde_json::from_str(line).expect("jsonl line");
-        match rec["record"].as_str() {
-            Some("node") => j_nodes.push(rec["node"].clone()),
-            Some("edge") => j_edges.push(rec["edge"].clone()),
-            _ => {}
+    // JSONL encoding matches the exact C-only and C++-only tuples.
+    for (lang_flag, expected) in [("c", (c_ents, c_edges)), ("cpp", (cpp_ents, cpp_edges))] {
+        let jsonl = Command::new(fdu_bin())
+            .args([
+                "--cache=off",
+                "--extract=graph",
+                &format!("--graph-lang={lang_flag}"),
+                "--format=jsonl",
+            ])
+            .arg(dir.path())
+            .output()
+            .expect("run jsonl");
+        assert!(jsonl.status.success());
+        let mut j_nodes = Vec::new();
+        let mut j_edges = Vec::new();
+        for line in String::from_utf8_lossy(&jsonl.stdout).lines() {
+            let rec: Value = serde_json::from_str(line).expect("jsonl line");
+            match rec["record"].as_str() {
+                Some("node") => j_nodes.push(rec["node"].clone()),
+                Some("edge") => j_edges.push(rec["edge"].clone()),
+                _ => {}
+            }
         }
+        assert_eq!(extract_tuples(&j_nodes, &j_edges), expected);
     }
-    assert_eq!(extract_tuples(&j_nodes, &j_edges), (cpp_ents, cpp_edges));
 }
 
 #[cfg(feature = "structure")]
